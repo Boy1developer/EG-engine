@@ -1,0 +1,50 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace eg {
+
+enum class ObjectType : std::uint8_t {
+    Cube,
+    Capsule,
+};
+
+struct Vec3 {
+    float x = 0.0F;
+    float y = 0.0F;
+    float z = 0.0F;
+};
+
+struct Transform {
+    Vec3 position{};
+    Vec3 rotation{};
+    Vec3 scale{1.0F, 1.0F, 1.0F};
+};
+
+struct SceneObject {
+    std::uint64_t id = 0;
+    ObjectType type = ObjectType::Cube;
+    std::string name;
+    Transform transform{};
+};
+
+class Scene {
+public:
+    SceneObject& AddObject(ObjectType type);
+    bool RemoveObject(std::uint64_t id);
+    SceneObject* FindObject(std::uint64_t id);
+    const SceneObject* FindObject(std::uint64_t id) const;
+
+    std::vector<SceneObject>& Objects() { return m_objects; }
+    const std::vector<SceneObject>& Objects() const { return m_objects; }
+
+private:
+    std::vector<SceneObject> m_objects;
+    std::uint64_t m_nextId = 1;
+    std::uint32_t m_cubeCount = 0;
+    std::uint32_t m_capsuleCount = 0;
+};
+
+} // namespace eg

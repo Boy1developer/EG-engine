@@ -1,0 +1,2 @@
+#define IDI_EG_ENGINE_ICON 101
+IDI_EG_ENGINE_ICON ICON "@CMAKE_CURRENT_SOURCE_DIR@/assets/eg-engine-icon.ico"

@@ -1,0 +1,31 @@
+# CMake build directories and generated files
+/build/
+/cmake-build-*/
+/out/
+/_deps/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CMakeUserPresets.json
+
+# Compiled binaries and debug symbols
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.exe
+*.pdb
+*.ilk
+
+# IDE and local machine files
+.vs/
+.idea/
+*.user
+*.suo
+*.VC.db
+
+# Zig outputs
+.zig-cache/
+zig-out/
