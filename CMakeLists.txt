@@ -54,6 +54,7 @@ if(EG_ENGINE_FETCH_IMGUI)
 
     add_library(eg_editor_panels STATIC
         src/editor/EditorPanels.cpp
+        src/editor/SceneViewportRenderer.cpp
     )
     target_include_directories(eg_editor_panels PUBLIC include)
     target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui)
@@ -68,6 +69,7 @@ if(EG_ENGINE_FETCH_IMGUI)
         target_link_libraries(eg_engine_editor PRIVATE
             eg_editor_panels
             d3d11
+            d3dcompiler
             dxgi
             dwmapi
             imm32

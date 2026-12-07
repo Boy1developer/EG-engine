@@ -2,6 +2,8 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+
 namespace eg::editor {
 namespace {
 
@@ -29,7 +31,7 @@ bool DrawVec3(const char* label, float values[3])
 
 } // namespace
 
-void EditorPanels::Draw(Scene& scene)
+void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
     ImGui::SetNextWindowSize(ImVec2(1200.0F, 760.0F), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("EG Engine Editor")) {
@@ -46,7 +48,7 @@ void EditorPanels::Draw(Scene& scene)
         ImGui::TableNextColumn();
         DrawObjectList(scene);
         ImGui::TableNextColumn();
-        DrawViewport();
+        DrawViewport(scene, viewport, context);
         ImGui::TableNextColumn();
         DrawProperties(scene);
         ImGui::EndTable();
@@ -83,12 +85,26 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::EndChild();
 }
 
-void EditorPanels::DrawViewport()
+void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
     ImGui::BeginChild("SceneViewport", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
     ImGui::TextUnformatted("Scene");
     ImGui::Separator();
-    ImGui::TextDisabled("3D scene viewport (Diligent Engine renderer will be connected here)");
+    ImGui::TextDisabled("Right-drag: orbit   |   Mouse wheel: zoom");
+    const ImVec2 size = ImGui::GetContentRegionAvail();
+    if (size.x > 1.0F && size.y > 1.0F) {
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+            const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right);
+            m_cameraYaw += delta.x * 0.008F;
+            m_cameraPitch = std::clamp(m_cameraPitch - delta.y * 0.008F, -1.35F, 1.35F);
+            ImGui::ResetMouseDragDelta(ImGuiMouseButton_Right);
+        }
+        if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0F)
+            m_cameraDistance = std::clamp(m_cameraDistance * (1.0F - ImGui::GetIO().MouseWheel * 0.12F), 1.5F, 40.0F);
+        viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y),
+                        m_cameraYaw, m_cameraPitch, m_cameraDistance);
+        ImGui::Image(reinterpret_cast<ImTextureID>(viewport.Texture()), size);
+    }
     ImGui::EndChild();
 }
 

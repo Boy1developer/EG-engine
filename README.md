@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor application now opens the Dear ImGui panels, but the center viewport is still a placeholder. Diligent 3D rendering, Jolt physics, and Event Sheet scripting are planned work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules. The first viewport renderer uses Direct3D 11; Diligent Engine integration, Jolt physics, and Event Sheet scripting remain planned work.
 
 ---
 
@@ -46,11 +46,12 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - The initial object types are **Cube** and **Capsule**.
 - Right-click the object list to add an object. New objects start at `(0, 0, 0)` with unit scale and become selected automatically.
 - The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes.
-- Dear ImGui panels are arranged as an object list, a central viewport area, and a properties inspector.
+- The center viewport renders the scene in 3D. Right-drag to orbit the camera and use the mouse wheel to zoom.
+- Dear ImGui panels are arranged as an object list, a central viewport, and a properties inspector.
 
 ### 🚧 Planned engine features
 
-- Diligent Engine rendering and a working 3D viewport.
+- Integrate Diligent Engine as the production 3D renderer.
 - Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
 - Scene saving, loading, and additional object types.
@@ -59,7 +60,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The current executable opens the editor panels; the 3D viewport is not implemented yet.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The current executable opens the editor with a working Direct3D 11 scene viewport.
 
 ### Download the GitHub build
 
@@ -98,7 +99,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` libraries. On this initial version, Direct3D 11 presents the Dear ImGui editor UI; it is not used to render the 3D scene. Diligent Engine remains the planned 3D renderer.
+The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` libraries. Direct3D 11 presents Dear ImGui and renders the initial scene viewport. Diligent Engine remains the intended production renderer.
 
 ---
 
@@ -108,8 +109,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | --- | --- | --- |
 | Core language | C++20 | In use |
 | Editor UI | Dear ImGui | In use |
-| Initial Windows UI host | Win32 + Direct3D 11 | Presents the editor panels only |
-| 3D rendering | Diligent Engine | Planned |
+| Windows editor host and initial viewport | Win32 + Direct3D 11 | In use |
+| Production 3D rendering | Diligent Engine | Planned; initial viewport uses Direct3D 11 |
 | Physics | Jolt Physics | Planned |
 | Visual game logic | Event Sheets | Planned |
 | Custom scripting | C++ | Planned, optional for engine users |
@@ -121,9 +122,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | Path | Contents |
 | --- | --- |
 | `include/eg/engine/` | Scene objects and transform types |
-| `include/eg/editor/` | Editor panel interface |
+| `include/eg/editor/` | Editor panels and viewport renderer interfaces |
 | `src/engine/` | Scene implementation |
-| `src/editor/` | Dear ImGui editor panels |
+| `src/editor/` | Dear ImGui editor panels and Direct3D 11 scene rendering |
 | `assets/` | Engine logo and Windows icon |
 | `resources/` | Windows icon resource template |
 | `scripts/` | Local build helper |
@@ -143,7 +144,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 **Planned**
 
 - [ ] Add the editor window and application entry point
-- [ ] Render the 3D viewport with Diligent Engine
+- [x] Render cubes and capsules in an orbitable 3D viewport\n- [ ] Integrate Diligent Engine as the production renderer
 - [ ] Connect Jolt Physics to scene objects
 - [ ] Save and load scenes
 - [ ] Add Event Sheet editing

@@ -184,6 +184,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     ImGui_ImplWin32_Init(window);
     ImGui_ImplDX11_Init(g_device, g_context);
+    eg::editor::SceneViewportRenderer viewport;
+    if (!viewport.Initialize(g_device)) {
+        MessageBoxW(window, L"Could not initialize the 3D scene viewport.", L"EG Engine", MB_ICONERROR);
+        ImGui_ImplDX11_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        ReleaseGraphicsDevice();
+        DestroyWindow(window);
+        UnregisterClassW(className, instance);
+        return 1;
+    }
     g_imguiReady = true;
 
     ShowWindow(window, showCommand);
@@ -208,7 +219,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
-        editor.Draw(scene);
+        editor.Draw(scene, viewport, g_context);
         ImGui::Render();
 
         constexpr float clearColor[] = {0.075F, 0.085F, 0.11F, 1.0F};
