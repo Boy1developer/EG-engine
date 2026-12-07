@@ -1,4 +1,3 @@
-#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
@@ -10,6 +9,12 @@
 #include <eg/editor/EditorPanels.hpp>
 
 #include <cstdint>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
+    HWND window,
+    UINT message,
+    WPARAM wParam,
+    LPARAM lParam);
 
 namespace {
 
