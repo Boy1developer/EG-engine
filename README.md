@@ -9,6 +9,7 @@
 An open-source engine project with an Event Sheet workflow as its primary scripting option and C++ available for custom code.
 
 ![Status](https://img.shields.io/badge/status-early%20prototype-orange?style=for-the-badge)
+[![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 ![Language](https://img.shields.io/badge/language-C%2B%2B20-blue?style=for-the-badge&logo=cplusplus)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=for-the-badge&logo=windows)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
@@ -21,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is at an early prototype stage. The repository currently contains the scene data model and Dear ImGui editor panels. It does not yet produce a standalone editor application; the window, 3D viewport, Diligent renderer, and Jolt physics integration are still to be built.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor application now opens the Dear ImGui panels, but the center viewport is still a placeholder. Diligent 3D rendering, Jolt physics, and Event Sheet scripting are planned work.
 
 ---
 
@@ -58,7 +59,18 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-The current build compiles the engine foundation and editor panel libraries. It does **not** create an `.exe` yet.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The current executable opens the editor panels; the 3D viewport is not implemented yet.
+
+### Download the GitHub build
+
+1. Open the [Actions page](https://github.com/Boy1developer/EG-engine/actions).
+2. Select the latest successful **Build Windows Editor** run.
+3. Download the `EGEngine-windows-x64` artifact and unzip it.
+4. Run `EGEngine.exe`.
+
+The artifact is a development build retained by GitHub Actions for 14 days. It is not a stable release.
+
+You can also run the same workflow manually from the **Actions** tab by choosing **Build Windows Editor** and selecting **Run workflow**.
 
 ### Requirements
 
@@ -67,7 +79,7 @@ The current build compiles the engine foundation and editor panel libraries. It 
 - Python available as `python`
 - Internet access during the first build to fetch Dear ImGui
 
-The build script uses Zig as the C++ compiler and Ninja as the build tool, so Visual Studio is not required. Install them for your user account with:
+To build locally without Visual Studio, the PowerShell helper uses Zig as the C++ compiler and Ninja as the build tool. Install them for your user account with:
 
 ```powershell
 python -m pip install --user ziglang ninja
@@ -86,7 +98,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The build produces the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` static libraries.
+The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` libraries. On this initial version, Direct3D 11 presents the Dear ImGui editor UI; it is not used to render the 3D scene. Diligent Engine remains the planned 3D renderer.
 
 ---
 
@@ -95,7 +107,8 @@ The build produces the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` stat
 | Component | Selection | Status |
 | --- | --- | --- |
 | Core language | C++20 | In use |
-| Editor UI | Dear ImGui | Panel code in place; app host pending |
+| Editor UI | Dear ImGui | In use |
+| Initial Windows UI host | Win32 + Direct3D 11 | Presents the editor panels only |
 | 3D rendering | Diligent Engine | Planned |
 | Physics | Jolt Physics | Planned |
 | Visual game logic | Event Sheets | Planned |

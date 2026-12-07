@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(WIN32)
+if(WIN32 AND MSVC)
     configure_file(resources/EGEngineIcon.rc.in
                    "${CMAKE_CURRENT_BINARY_DIR}/EGEngineIcon.rc" @ONLY)
     function(eg_engine_set_app_icon target_name)
@@ -57,4 +57,26 @@ if(EG_ENGINE_FETCH_IMGUI)
     )
     target_include_directories(eg_editor_panels PUBLIC include)
     target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui)
+
+    if(WIN32)
+        add_executable(eg_engine_editor WIN32
+            src/editor/WinMain.cpp
+            ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+            ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+        )
+        target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
+        target_link_libraries(eg_engine_editor PRIVATE
+            eg_editor_panels
+            d3d11
+            dxgi
+            dwmapi
+            imm32
+        )
+        target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+        set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+
+        if(MSVC)
+            eg_engine_set_app_icon(eg_engine_editor)
+        endif()
+    endif()
 endif()

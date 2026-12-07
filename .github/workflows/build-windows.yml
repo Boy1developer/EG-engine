@@ -1,0 +1,33 @@
+name: Build Windows Editor
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build x64 editor
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build release executable
+        run: cmake --build build --config Release --target eg_engine_editor --parallel
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: EGEngine-windows-x64
+          path: build/Release/EGEngine.exe
+          if-no-files-found: error
+          retention-days: 14

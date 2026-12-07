@@ -16,4 +16,4 @@ Thanks for your interest in EG Engine. The project is an early prototype, so des
 
 ## Building
 
-See [Build from Source](README.md#build-from-source). The repository currently builds the scene foundation and editor panel libraries; the standalone application and renderer are still in development.
+See [Build from Source](README.md#-build-from-source). The Windows editor opens the Dear ImGui panels; its 3D viewport and Diligent renderer are still in development.
