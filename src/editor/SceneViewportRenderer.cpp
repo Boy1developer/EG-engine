@@ -184,17 +184,28 @@ bool SceneViewportRenderer::CreateTarget(int width,int height)
 }
 
 void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,int width,int height,
-                                  Vec3 cameraPosition,float yaw,float pitch)
+                                  const EditorCamera& camera)
 {
     width=(std::max)(width,1);height=(std::max)(height,1);
     if(width!=m_width||height!=m_height){if(!CreateTarget(width,height))return;m_width=width;m_height=height;}
     const float clear[]={0.075F,0.09F,0.12F,1};ctx->ClearRenderTargetView(m_target.Get(),clear);ctx->ClearDepthStencilView(m_depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
     ctx->OMSetRenderTargets(1,m_target.GetAddressOf(),m_depthView.Get());D3D11_VIEWPORT vp{0,0,static_cast<float>(width),static_cast<float>(height),0,1};ctx->RSSetViewports(1,&vp);
     ctx->OMSetDepthStencilState(m_depthState.Get(),0);ctx->RSSetState(m_rasterizerState.Get());ctx->OMSetBlendState(nullptr,nullptr,0xffffffffU);
+    const Vec3 cameraPosition = camera.Position();
+    const Vec3 cameraForward = camera.Forward();
     const XMVECTOR eye=XMVectorSet(cameraPosition.x,cameraPosition.y,cameraPosition.z,1);
-    const XMVECTOR forward=XMVectorSet(std::sin(yaw)*std::cos(pitch),std::sin(pitch),-std::cos(yaw)*std::cos(pitch),0);
+    const XMVECTOR forward=XMVectorSet(cameraForward.x,cameraForward.y,cameraForward.z,0);
     const XMMATRIX view=XMMatrixLookToLH(eye,forward,XMVectorSet(0,1,0,0));
-    const XMMATRIX proj=XMMatrixPerspectiveFovLH(XM_PIDIV4,static_cast<float>(width)/height,0.05F,500.0F);
+    const CameraSettings& settings = camera.Settings();
+    const float aspect = static_cast<float>(width)/height;
+    const XMMATRIX perspective = XMMatrixPerspectiveFovLH(
+        XMConvertToRadians(settings.fieldOfViewDegrees), aspect, settings.nearClip, settings.farClip);
+    const XMMATRIX orthographic = XMMatrixOrthographicLH(
+        settings.orthographicSize * aspect, settings.orthographicSize,
+        settings.nearClip, settings.farClip);
+    const float projectionBlend = camera.ProjectionBlend();
+    const XMMATRIX proj = perspective * (1.0F - projectionBlend) + orthographic * projectionBlend;
+    m_orthographic = camera.Projection() == CameraProjection::Orthographic;
     XMStoreFloat4x4(&m_view,view); XMStoreFloat4x4(&m_projection,proj);
     m_cameraPosition={cameraPosition.x,cameraPosition.y,cameraPosition.z};
     ctx->IASetInputLayout(m_inputLayout.Get());ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(m_vertexShader.Get(),nullptr,0);ctx->PSSetShader(m_pixelShader.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,m_constants.GetAddressOf());
@@ -216,7 +227,12 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene,float screenX,float
     const XMMATRIX inverseView=XMMatrixInverse(nullptr,view);
     const XMVECTOR viewDirection=XMVector3Normalize(XMVectorSet(ndcX/m_projection._11,
                                                                  ndcY/m_projection._22,1,0));
-    const XMVECTOR worldOrigin=XMVectorSet(m_cameraPosition.x,m_cameraPosition.y,m_cameraPosition.z,1);
+    const XMVECTOR viewOrigin = m_orthographic
+        ? XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 0.0F, 1.0F)
+        : XMVectorZero();
+    const XMVECTOR worldOrigin = m_orthographic
+        ? XMVector3TransformCoord(viewOrigin, inverseView)
+        : XMVectorSet(m_cameraPosition.x,m_cameraPosition.y,m_cameraPosition.z,1);
     const XMVECTOR worldDirection=XMVector3Normalize(XMVector3TransformNormal(viewDirection,inverseView));
     XMFLOAT3 rayOrigin{},rayDirection{}; XMStoreFloat3(&rayOrigin,worldOrigin); XMStoreFloat3(&rayDirection,worldDirection);
     float nearestWorld=FLT_MAX; std::uint64_t selected=0;
@@ -245,8 +261,75 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene,float screenX,float
     return selected;
 }
 
+void SceneViewportRenderer::DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
+                                           float viewportWidth, float viewportHeight)
+{
+    constexpr float gizmoSize = 112.0F;
+    const Vec3 position = camera.Position();
+    const Vec3 forward = camera.Forward();
+    const XMVECTOR eye = XMVectorSet(position.x, position.y, position.z, 1.0F);
+    const XMVECTOR direction = XMVectorSet(forward.x, forward.y, forward.z, 0.0F);
+    const XMMATRIX view = XMMatrixLookToLH(eye, direction, XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
+    const ImVec2 location(viewportX + viewportWidth - gizmoSize - 10.0F, viewportY + 10.0F);
+    ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
+    XMFLOAT4X4 viewStorage{};
+    XMStoreFloat4x4(&viewStorage, view);
+    ImGuizmo::ViewManipulate(&viewStorage._11, camera.OrbitDistance(), location,
+                             ImVec2(gizmoSize, gizmoSize), IM_COL32(25, 29, 36, 210));
+    m_viewGizmoHovered = ImGuizmo::IsViewManipulateHovered();
+    const XMMATRIX manipulatedView = XMLoadFloat4x4(&viewStorage);
+    const XMMATRIX inverseView = XMMatrixInverse(nullptr, manipulatedView);
+    XMFLOAT3 newPosition{};
+    XMStoreFloat3(&newPosition, inverseView.r[3]);
+    const XMVECTOR newForwardVector = XMVector3Normalize(XMVector3TransformNormal(
+        XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F), inverseView));
+    XMFLOAT3 newForward{};
+    XMStoreFloat3(&newForward, newForwardVector);
+    camera.SetPose({newPosition.x, newPosition.y, newPosition.z},
+                   {newForward.x, newForward.y, newForward.z});
+}
+
+void SceneViewportRenderer::ApplySelectionTransform(SceneObject& object, const SceneObject& primary,
+                                                       const Transform& primaryBefore,
+                                                       const Transform& objectBefore,
+                                                       const Vec3 groupPivot)
+{
+    const Vec3 translationDelta{primary.transform.position.x - primaryBefore.position.x,
+                                primary.transform.position.y - primaryBefore.position.y,
+                                primary.transform.position.z - primaryBefore.position.z};
+    const Vec3 previousOffset{objectBefore.position.x - groupPivot.x,
+                              objectBefore.position.y - groupPivot.y,
+                              objectBefore.position.z - groupPivot.z};
+    const float scaleRatioX = primary.transform.scale.x /
+        (std::abs(primaryBefore.scale.x) < 1.0e-5F ? 1.0F : primaryBefore.scale.x);
+    const float scaleRatioY = primary.transform.scale.y /
+        (std::abs(primaryBefore.scale.y) < 1.0e-5F ? 1.0F : primaryBefore.scale.y);
+    const float scaleRatioZ = primary.transform.scale.z /
+        (std::abs(primaryBefore.scale.z) < 1.0e-5F ? 1.0F : primaryBefore.scale.z);
+    const XMMATRIX rotationDelta = XMMatrixRotationRollPitchYaw(
+        XMConvertToRadians(primary.transform.rotation.x - primaryBefore.rotation.x),
+        XMConvertToRadians(primary.transform.rotation.y - primaryBefore.rotation.y),
+        XMConvertToRadians(primary.transform.rotation.z - primaryBefore.rotation.z));
+    XMVECTOR offset = XMVectorSet(previousOffset.x * scaleRatioX,
+                                  previousOffset.y * scaleRatioY,
+                                  previousOffset.z * scaleRatioZ, 0.0F);
+    offset = XMVector3TransformNormal(offset, rotationDelta);
+    XMFLOAT3 rotatedOffset{};
+    XMStoreFloat3(&rotatedOffset, offset);
+    object.transform.position = {groupPivot.x + translationDelta.x + rotatedOffset.x,
+                                 groupPivot.y + translationDelta.y + rotatedOffset.y,
+                                 groupPivot.z + translationDelta.z + rotatedOffset.z};
+    object.transform.rotation = {objectBefore.rotation.x + primary.transform.rotation.x - primaryBefore.rotation.x,
+                                 objectBefore.rotation.y + primary.transform.rotation.y - primaryBefore.rotation.y,
+                                 objectBefore.rotation.z + primary.transform.rotation.z - primaryBefore.rotation.z};
+    object.transform.scale = {objectBefore.scale.x * scaleRatioX,
+                              objectBefore.scale.y * scaleRatioY,
+                              objectBefore.scale.z * scaleRatioZ};
+}
+
 bool SceneViewportRenderer::Manipulate(SceneObject& object,float viewportX,float viewportY,
-                                       float width,float height,int operation)
+                                       float width,float height,int operation,bool localSpace,
+                                       bool snapEnabled,float moveSnap,float rotateSnap,float scaleSnap)
 {
     if(width<=0.0F||height<=0.0F) return false;
     const auto& t=object.transform;
@@ -254,11 +337,18 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object,float viewportX,float
         XMMatrixRotationRollPitchYaw(XMConvertToRadians(t.rotation.x),XMConvertToRadians(t.rotation.y),XMConvertToRadians(t.rotation.z))*
         XMMatrixTranslation(t.position.x,t.position.y,t.position.z);
     XMFLOAT4X4 objectMatrix{}; XMStoreFloat4x4(&objectMatrix,world);
-    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetOrthographic(m_orthographic);
     ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
     ImGuizmo::SetRect(viewportX,viewportY,width,height);
+    const float snapValues[] = {moveSnap, moveSnap, moveSnap};
+    const float rotateSnapValues[] = {rotateSnap, rotateSnap, rotateSnap};
+    const float scaleSnapValues[] = {scaleSnap, scaleSnap, scaleSnap};
+    const float* snap = operation == ImGuizmo::ROTATE ? rotateSnapValues
+        : operation == ImGuizmo::SCALE ? scaleSnapValues : snapValues;
     const bool changed=ImGuizmo::Manipulate(&m_view._11,&m_projection._11,
-        static_cast<ImGuizmo::OPERATION>(operation),ImGuizmo::WORLD,&objectMatrix._11);
+        static_cast<ImGuizmo::OPERATION>(operation),
+        localSpace ? ImGuizmo::LOCAL : ImGuizmo::WORLD, &objectMatrix._11,
+        nullptr, snapEnabled ? snap : nullptr);
     if(changed) {
         float translation[3]{},rotation[3]{},scale[3]{};
         ImGuizmo::DecomposeMatrixToComponents(&objectMatrix._11,translation,rotation,scale);

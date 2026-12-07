@@ -45,6 +45,14 @@ if(EG_ENGINE_FETCH_IMGUI)
     FetchContent_MakeAvailable(imgui)
 
     FetchContent_Declare(
+        directxmath
+        GIT_REPOSITORY https://github.com/microsoft/DirectXMath.git
+        GIT_TAG oct2024
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(directxmath)
+
+    FetchContent_Declare(
         imguizmo
         GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
         GIT_TAG 1.10
@@ -62,11 +70,13 @@ if(EG_ENGINE_FETCH_IMGUI)
     target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
 
     add_library(eg_editor_panels STATIC
+        src/editor/EditorCamera.cpp
+        src/editor/EditorHistory.cpp
         src/editor/EditorPanels.cpp
         src/editor/SceneViewportRenderer.cpp
     )
     target_include_directories(eg_editor_panels PUBLIC include)
-    target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo)
+    target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
 
     if(WIN32)
         add_executable(eg_engine_editor WIN32
@@ -78,13 +88,20 @@ if(EG_ENGINE_FETCH_IMGUI)
         target_link_libraries(eg_engine_editor PRIVATE
             eg_editor_panels
             d3d11
-            d3dcompiler
             dxgi
             dwmapi
             imm32
         )
+        if(MSVC)
+            target_link_libraries(eg_engine_editor PRIVATE d3dcompiler)
+        else()
+            target_link_libraries(eg_engine_editor PRIVATE d3dcompiler_47)
+        endif()
         target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
         set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+        if(NOT MSVC)
+            target_link_options(eg_engine_editor PRIVATE -municode)
+        endif()
 
         if(MSVC)
             eg_engine_set_app_icon(eg_engine_editor)

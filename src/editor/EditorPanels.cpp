@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace eg::editor {
 namespace {
@@ -32,6 +33,12 @@ bool DrawVec3(const char* label, float values[3])
 }
 
 } // namespace
+
+void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
+{
+    m_rawMouseDeltaX += deltaX;
+    m_rawMouseDeltaY += deltaY;
+}
 
 void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
@@ -82,12 +89,44 @@ void EditorPanels::DrawObjectList(Scene& scene)
     }
 
     ImGui::TextDisabled("Right-click to add an object");
+    ImGui::TextDisabled("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
     for (const auto& object : scene.Objects()) {
-        const bool selected = object.id == m_selectedObjectId;
+        const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
+            m_selectedObjectIds.end() || object.id == m_selectedObjectId;
         ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
-        if (ImGui::Selectable(object.name.c_str(), selected))
-            m_selectedObjectId = object.id;
+        if (ImGui::Selectable(object.name.c_str(), selected)) {
+            if (ImGui::GetIO().KeyCtrl) {
+                const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id);
+                if (it == m_selectedObjectIds.end()) {
+                    m_selectedObjectIds.push_back(object.id);
+                    m_selectedObjectId = object.id;
+                } else {
+                    m_selectedObjectIds.erase(it);
+                    if (m_selectedObjectId == object.id)
+                        m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+                }
+            } else if (ImGui::GetIO().KeyShift && m_selectedObjectId != 0) {
+                auto first = std::find_if(scene.Objects().begin(), scene.Objects().end(),
+                    [this](const SceneObject& entry) { return entry.id == m_selectedObjectId; });
+                auto last = std::find_if(scene.Objects().begin(), scene.Objects().end(),
+                    [&object](const SceneObject& entry) { return entry.id == object.id; });
+                if (first != scene.Objects().end() && last != scene.Objects().end()) {
+                    if (first > last) std::swap(first, last);
+                    m_selectedObjectIds.clear();
+                    for (auto it = first; it <= last; ++it) m_selectedObjectIds.push_back(it->id);
+                }
+            } else {
+                m_selectedObjectId = object.id;
+                m_selectedObjectIds = {object.id};
+            }
+        }
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            const Vec3 center = object.transform.position;
+            const float radius = 0.5F * (std::max)({std::abs(object.transform.scale.x),
+                std::abs(object.transform.scale.y), std::abs(object.transform.scale.z)});
+            m_camera.Focus(center, radius);
+        }
         ImGui::PopID();
     }
     ImGui::EndChild();
@@ -95,61 +134,247 @@ void EditorPanels::DrawObjectList(Scene& scene)
 
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
+    ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
-    if (ImGui::RadioButton("Move", m_gizmoMode == GizmoMode::Translate)) m_gizmoMode = GizmoMode::Translate;
+    const auto toolButton = [this](const char* label, const GizmoMode mode) {
+        if (ImGui::Selectable(label, m_gizmoMode == mode, ImGuiSelectableFlags_None, ImVec2(48.0F, 0.0F)))
+            m_gizmoMode = mode;
+        ImGui::SameLine();
+    };
+    toolButton("Q Hand", GizmoMode::Hand);
+    toolButton("W Move", GizmoMode::Translate);
+    toolButton("E Rotate", GizmoMode::Rotate);
+    toolButton("R Scale", GizmoMode::Scale);
+    toolButton("T Universal", GizmoMode::Universal);
+    if (ImGui::Button(m_localSpace ? "Local" : "Global")) m_localSpace = !m_localSpace;
     ImGui::SameLine();
-    if (ImGui::RadioButton("Rotate", m_gizmoMode == GizmoMode::Rotate)) m_gizmoMode = GizmoMode::Rotate;
+    if (ImGui::Button(m_useCenterPivot ? "Center" : "Pivot")) m_useCenterPivot = !m_useCenterPivot;
     ImGui::SameLine();
-    if (ImGui::RadioButton("Scale", m_gizmoMode == GizmoMode::Scale)) m_gizmoMode = GizmoMode::Scale;
+    if (ImGui::Button(m_camera.Projection() == CameraProjection::Perspective ? "Perspective" : "Orthographic"))
+        m_camera.ToggleProjection();
     ImGui::SameLine();
-    ImGui::TextDisabled("Hold right mouse + WASD to fly");
+    if (ImGui::Button("Camera Settings")) ImGui::OpenPopup("CameraSettingsPopup");
+    if (ImGui::BeginPopup("CameraSettingsPopup")) {
+        CameraSettings& settings = m_camera.Settings();
+        ImGui::DragFloat("Speed", &settings.moveSpeed, 0.1F, 0.1F, 500.0F);
+        ImGui::DragFloat("Acceleration", &settings.acceleration, 0.1F, 0.1F, 100.0F);
+        ImGui::Checkbox("Smoothing", &settings.smoothing);
+        ImGui::DragFloat("Field of view", &settings.fieldOfViewDegrees, 0.5F, 10.0F, 120.0F);
+        ImGui::DragFloat("Near clip", &settings.nearClip, 0.01F, 0.01F, 10.0F);
+        ImGui::DragFloat("Far clip", &settings.farClip, 1.0F, 10.0F, 10000.0F);
+        settings.nearClip = (std::max)(settings.nearClip, 0.01F);
+        settings.farClip = (std::max)(settings.farClip, settings.nearClip + 0.01F);
+        ImGui::DragFloat("Orthographic size", &settings.orthographicSize, 0.1F, 0.05F, 10000.0F);
+        ImGui::Checkbox("Invert Y", &settings.invertY);
+        ImGui::DragFloat("Orbit sensitivity", &settings.orbitSensitivity, 0.001F, 0.001F, 0.1F);
+        ImGui::DragFloat("Pan sensitivity", &settings.panSensitivity, 0.01F, 0.01F, 10.0F);
+        if (ImGui::Button("Reset Camera")) m_camera.Reset();
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Snapping")) ImGui::OpenPopup("SnapSettingsPopup");
+    if (ImGui::BeginPopup("SnapSettingsPopup")) {
+        ImGui::Checkbox("Enable snap", &m_snapEnabled);
+        ImGui::DragFloat("Gizmo size", &m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F);
+        ImGui::DragFloat("Move", &m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
+        ImGui::DragFloat("Rotate", &m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F);
+        ImGui::DragFloat("Scale", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("Right mouse + WASD: fly | MMB: pan | Alt+LMB: orbit");
+
     const ImVec2 size = ImGui::GetContentRegionAvail();
     if (size.x > 1.0F && size.y > 1.0F) {
         const ImVec2 viewportPosition = ImGui::GetCursorScreenPos();
         const ImVec2 viewportBottomRight(viewportPosition.x + size.x, viewportPosition.y + size.y);
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
-            ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight)) {
-            m_cameraLooking = true;
-        }
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) m_cameraLooking = false;
+        const bool viewportHovered = ImGui::IsWindowHovered() &&
+            ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight) &&
+            !ImGui::IsAnyItemActive();
         ImGuiIO& io = ImGui::GetIO();
-        const float deltaTime = (std::min)(io.DeltaTime, 0.05F);
-        const float cosPitch = std::cos(m_cameraPitch);
-        const Vec3 forward{std::sin(m_cameraYaw) * cosPitch, std::sin(m_cameraPitch),
-                           -std::cos(m_cameraYaw) * cosPitch};
-        const Vec3 right{std::cos(m_cameraYaw), 0.0F, std::sin(m_cameraYaw)};
-        if (m_cameraLooking) {
-            m_cameraYaw += io.MouseDelta.x * 0.003F;
-            m_cameraPitch = std::clamp(m_cameraPitch - io.MouseDelta.y * 0.003F, -1.5F, 1.5F);
-            const float step = 5.0F * deltaTime;
-            if (ImGui::IsKeyDown(ImGuiKey_W)) { m_cameraPosition.x += forward.x*step; m_cameraPosition.y += forward.y*step; m_cameraPosition.z += forward.z*step; }
-            if (ImGui::IsKeyDown(ImGuiKey_S)) { m_cameraPosition.x -= forward.x*step; m_cameraPosition.y -= forward.y*step; m_cameraPosition.z -= forward.z*step; }
-            if (ImGui::IsKeyDown(ImGuiKey_D)) { m_cameraPosition.x += right.x*step; m_cameraPosition.z += right.z*step; }
-            if (ImGui::IsKeyDown(ImGuiKey_A)) { m_cameraPosition.x -= right.x*step; m_cameraPosition.z -= right.z*step; }
-            if (ImGui::IsKeyDown(ImGuiKey_E)) m_cameraPosition.y += step;
-            if (ImGui::IsKeyDown(ImGuiKey_Q)) m_cameraPosition.y -= step;
+        const bool cameraInputAllowed = !io.WantTextInput;
+        const float deltaTime = (std::min)(io.DeltaTime, 0.1F);
+
+        CameraInput input{};
+        input.deltaTime = deltaTime;
+        input.viewportHeight = size.y;
+        input.viewportHovered = viewportHovered;
+        input.rightPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        input.rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        input.leftPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        input.leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        input.middlePressed = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+        input.middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+        input.alt = io.KeyAlt;
+        input.control = io.KeyCtrl;
+        input.shift = io.KeyShift;
+        input.gizmoOver = ImGuizmo::IsOver();
+        input.gizmoUsing = ImGuizmo::IsUsing();
+        input.handTool = m_gizmoMode == GizmoMode::Hand;
+        input.scroll = (viewportHovered || m_camera.IsFlying()) ? io.MouseWheel : 0.0F;
+        input.mouseDeltaX = m_camera.IsFlying() ? m_rawMouseDeltaX : io.MouseDelta.x;
+        input.mouseDeltaY = m_camera.IsFlying() ? m_rawMouseDeltaY : io.MouseDelta.y;
+        if (cameraInputAllowed) {
+            if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_F) && m_selectedObjectId != 0) {
+                if (const SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
+                    const float radius = 0.5F * (std::max)({std::abs(selected->transform.scale.x),
+                        std::abs(selected->transform.scale.y), std::abs(selected->transform.scale.z)});
+                    m_camera.Focus(selected->transform.position, radius);
+                }
+            }
+            if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_P))
+                m_camera.ToggleProjection();
+            input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
+            input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
+            input.moveLeft = ImGui::IsKeyDown(ImGuiKey_A);
+            input.moveRight = ImGui::IsKeyDown(ImGuiKey_D);
+            input.moveDown = ImGui::IsKeyDown(ImGuiKey_Q);
+            input.moveUp = ImGui::IsKeyDown(ImGuiKey_E);
         }
-        viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y),
-                        m_cameraPosition, m_cameraYaw, m_cameraPitch);
+        m_camera.Update(input);
+        if (cameraInputAllowed && viewportHovered) {
+            const bool command = io.KeyCtrl || io.KeySuper;
+            if (command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) m_history.Redo(scene);
+            else if (command && ImGui::IsKeyPressed(ImGuiKey_Z)) m_history.Undo(scene);
+            if (command && ImGui::IsKeyPressed(ImGuiKey_Y)) m_history.Redo(scene);
+            if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
+                if (SceneObject* original = scene.FindObject(m_selectedObjectId)) {
+                    SceneObject& copy = scene.AddObject(original->type);
+                    copy.transform = original->transform;
+                    copy.transform.position.x += 1.0F;
+                    m_selectedObjectId = copy.id;
+                    m_selectedObjectIds = {copy.id};
+                }
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
+                const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
+                    ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
+                for (const std::uint64_t id : ids) scene.RemoveObject(id);
+                m_selectedObjectId = 0;
+                m_selectedObjectIds.clear();
+            }
+        }
+        m_rawMouseDeltaX = 0.0F;
+        m_rawMouseDeltaY = 0.0F;
+
+        viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y), m_camera);
         ImGui::Image(reinterpret_cast<ImTextureID>(viewport.Texture()), size);
-        const bool viewportHovered = ImGui::IsItemHovered();
+        const bool viewportImageHovered = ImGui::IsItemHovered();
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-        if (viewportHovered && io.MouseWheel != 0.0F) {
-            const float zoom = io.MouseWheel * 0.8F;
-            m_cameraPosition.x += forward.x*zoom; m_cameraPosition.y += forward.y*zoom; m_cameraPosition.z += forward.z*zoom;
+        viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x, size.y);
+        const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
+        if (cameraInputAllowed && viewportHovered && !m_camera.IsFlying()) {
+            const bool command = io.KeyCtrl || io.KeySuper;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
+            if (ImGui::IsKeyPressed(ImGuiKey_W)) m_gizmoMode = GizmoMode::Translate;
+            if (ImGui::IsKeyPressed(ImGuiKey_E)) m_gizmoMode = GizmoMode::Rotate;
+            if (ImGui::IsKeyPressed(ImGuiKey_R)) m_gizmoMode = GizmoMode::Scale;
+            if (ImGui::IsKeyPressed(ImGuiKey_T)) m_gizmoMode = GizmoMode::Universal;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_L)) m_localSpace = !m_localSpace;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
-            int operation = ImGuizmo::TRANSLATE;
-            if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
-            if (m_gizmoMode == GizmoMode::Scale) operation = ImGuizmo::SCALE;
-            viewport.Manipulate(*selected, viewportPosition.x, viewportPosition.y, size.x, size.y, operation);
+            if (m_gizmoMode != GizmoMode::Hand) {
+                int operation = ImGuizmo::TRANSLATE;
+                if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
+                if (m_gizmoMode == GizmoMode::Scale) operation = ImGuizmo::SCALE;
+                if (m_gizmoMode == GizmoMode::Universal) operation = ImGuizmo::UNIVERSAL;
+                ImGuizmo::SetGizmoSizeClipSpace(m_gizmoSettings.screenSize);
+                const bool usingGizmo = ImGuizmo::IsUsing();
+                const bool startingGizmo = ImGuizmo::IsOver() && io.MouseClicked[ImGuiMouseButton_Left];
+                if ((startingGizmo || usingGizmo) && !m_gizmoWasUsing) {
+                    m_gizmoBefore.clear();
+                    const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
+                        ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
+                    for (const std::uint64_t id : ids) {
+                        if (const SceneObject* item = scene.FindObject(id))
+                            m_gizmoBefore.push_back({id, item->transform});
+                    }
+                }
+                const bool transformChanged = viewport.Manipulate(*selected, viewportPosition.x,
+                    viewportPosition.y, size.x, size.y, operation, m_localSpace,
+                    m_snapEnabled || io.KeyCtrl, m_gizmoSettings.moveSnap,
+                    m_gizmoSettings.rotateSnapDegrees, m_gizmoSettings.scaleSnap);
+                const bool gizmoStillUsing = ImGuizmo::IsUsing();
+                if (gizmoStillUsing || transformChanged) {
+                    const Transform primaryBefore = [&]() {
+                        for (const TransformState& state : m_gizmoBefore)
+                            if (state.objectId == selected->id) return state.transform;
+                        return selected->transform;
+                    }();
+                    Vec3 groupPivot = primaryBefore.position;
+                    if (m_useCenterPivot && !m_gizmoBefore.empty()) {
+                        groupPivot = {};
+                        for (const TransformState& state : m_gizmoBefore) {
+                            groupPivot.x += state.transform.position.x;
+                            groupPivot.y += state.transform.position.y;
+                            groupPivot.z += state.transform.position.z;
+                        }
+                        const float count = static_cast<float>(m_gizmoBefore.size());
+                        groupPivot.x /= count;
+                        groupPivot.y /= count;
+                        groupPivot.z /= count;
+                    }
+                    for (const std::uint64_t id : m_selectedObjectIds) {
+                        if (id == selected->id) continue;
+                        const auto before = std::find_if(m_gizmoBefore.begin(), m_gizmoBefore.end(),
+                            [id](const TransformState& state) { return state.objectId == id; });
+                        if (before != m_gizmoBefore.end()) {
+                            if (SceneObject* item = scene.FindObject(id))
+                                viewport.ApplySelectionTransform(*item, *selected, primaryBefore,
+                                                                 before->transform, groupPivot);
+                        }
+                    }
+                }
+                const bool usingGizmoAfter = gizmoStillUsing;
+                if (!usingGizmoAfter && m_gizmoWasUsing) {
+                    std::vector<TransformState> after;
+                    for (const TransformState& before : m_gizmoBefore) {
+                        if (const SceneObject* item = scene.FindObject(before.objectId))
+                            after.push_back({before.objectId, item->transform});
+                    }
+                    m_history.Push(m_gizmoBefore, std::move(after));
+                    m_gizmoBefore.clear();
+                }
+                m_gizmoWasUsing = usingGizmoAfter;
+            }
         }
-        if (selectClick && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+        if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
+            !input.alt && !input.control && !io.KeyShift && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
             const ImVec2 mouse = io.MousePos;
             m_selectedObjectId = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
                                                viewportPosition.y, size.x, size.y);
+            m_selectedObjectIds = m_selectedObjectId == 0
+                ? std::vector<std::uint64_t>{} : std::vector<std::uint64_t>{m_selectedObjectId};
+        }
+        if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
+            (input.control || io.KeyShift) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+            const ImVec2 mouse = io.MousePos;
+            const std::uint64_t hit = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
+                                                     viewportPosition.y, size.x, size.y);
+            const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
+            if (hit != 0 && it == m_selectedObjectIds.end()) {
+                m_selectedObjectIds.push_back(hit);
+                m_selectedObjectId = hit;
+            } else if (it != m_selectedObjectIds.end()) {
+                m_selectedObjectIds.erase(it);
+                if (m_selectedObjectId == hit)
+                    m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+            }
+        }
+
+        if (m_camera.SpeedOverlayVisible()) {
+            const ImVec2 overlayPosition(viewportPosition.x + 12.0F, viewportPosition.y + 12.0F);
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            drawList->AddRectFilled(overlayPosition, ImVec2(overlayPosition.x + 138.0F,
+                                     overlayPosition.y + 28.0F), IM_COL32(20, 24, 30, 210), 5.0F);
+            char speedText[48]{};
+            std::snprintf(speedText, sizeof(speedText), "Speed: %.1f", m_camera.Speed());
+            drawList->AddText(ImVec2(overlayPosition.x + 8.0F, overlayPosition.y + 6.0F),
+                              IM_COL32(240, 244, 248, 255), speedText);
         }
     }
+    ImGui::EndChild();
 }
 
 void EditorPanels::DrawProperties(Scene& scene)

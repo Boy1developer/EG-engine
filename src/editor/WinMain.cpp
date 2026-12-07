@@ -25,6 +25,8 @@ ID3D11DeviceContext* g_context = nullptr;
 IDXGISwapChain* g_swapChain = nullptr;
 ID3D11RenderTargetView* g_renderTarget = nullptr;
 bool g_imguiReady = false;
+eg::editor::EditorPanels* g_editor = nullptr;
+bool g_cursorCaptured = false;
 
 void ReleaseRenderTarget()
 {
@@ -103,10 +105,34 @@ void ReleaseGraphicsDevice()
 
 LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    if (message == WM_INPUT && g_editor != nullptr) {
+        UINT size = 0;
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size,
+                            sizeof(RAWINPUTHEADER)) == 0 && size > 0) {
+            alignas(RAWINPUT) BYTE buffer[sizeof(RAWINPUT) + sizeof(RAWMOUSE)]{};
+            if (size <= sizeof(buffer) &&
+                GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buffer, &size,
+                                sizeof(RAWINPUTHEADER)) == size) {
+                const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer);
+                if (raw->header.dwType == RIM_TYPEMOUSE && g_cursorCaptured)
+                    g_editor->AddRawMouseDelta(static_cast<float>(raw->data.mouse.lLastX),
+                                               static_cast<float>(raw->data.mouse.lLastY));
+            }
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
     if (g_imguiReady && ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam))
         return 1;
 
     switch (message) {
+    case WM_KILLFOCUS:
+        if (g_cursorCaptured) {
+            g_cursorCaptured = false;
+            ClipCursor(nullptr);
+            while (ShowCursor(TRUE) < 0) {}
+        }
+        break;
     case WM_SIZE:
         if (g_swapChain != nullptr && wParam != SIZE_MINIMIZED) {
             if (g_context != nullptr)
@@ -184,6 +210,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     ImGui_ImplWin32_Init(window);
     ImGui_ImplDX11_Init(g_device, g_context);
+    RAWINPUTDEVICE rawMouse{};
+    rawMouse.usUsagePage = 0x01;
+    rawMouse.usUsage = 0x02;
+    rawMouse.dwFlags = 0;
+    rawMouse.hwndTarget = window;
+    RegisterRawInputDevices(&rawMouse, 1, sizeof(rawMouse));
     eg::editor::SceneViewportRenderer viewport;
     if (!viewport.Initialize(g_device)) {
         MessageBoxW(window, L"Could not initialize the 3D scene viewport.", L"EG Engine", MB_ICONERROR);
@@ -202,6 +234,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     eg::Scene scene;
     eg::editor::EditorPanels editor;
+    g_editor = &editor;
     MSG message{};
     bool running = true;
     while (running) {
@@ -220,6 +253,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
         editor.Draw(scene, viewport, g_context);
+        const bool captureMouse = editor.IsCameraCapturingMouse();
+        if (captureMouse != g_cursorCaptured) {
+            g_cursorCaptured = captureMouse;
+            if (captureMouse) {
+                RECT client{};
+                GetClientRect(window, &client);
+                POINT topLeft{client.left, client.top};
+                POINT bottomRight{client.right, client.bottom};
+                ClientToScreen(window, &topLeft);
+                ClientToScreen(window, &bottomRight);
+                RECT clip{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+                ClipCursor(&clip);
+                while (ShowCursor(FALSE) >= 0) {}
+            } else {
+                ClipCursor(nullptr);
+                while (ShowCursor(TRUE) < 0) {}
+            }
+        }
         ImGui::Render();
 
         constexpr float clearColor[] = {0.075F, 0.085F, 0.11F, 1.0F};
@@ -230,6 +281,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
 
     g_imguiReady = false;
+    g_editor = nullptr;
+    if (g_cursorCaptured) {
+        ClipCursor(nullptr);
+        while (ShowCursor(TRUE) < 0) {}
+        g_cursorCaptured = false;
+    }
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

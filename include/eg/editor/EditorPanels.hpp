@@ -1,16 +1,28 @@
 #pragma once
 
 #include <eg/engine/Scene.hpp>
+#include <eg/editor/EditorCamera.hpp>
+#include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 
 #include <cstdint>
+#include <vector>
 
 namespace eg::editor {
+
+struct GizmoSettings {
+    float screenSize = 0.12F;
+    float moveSnap = 0.5F;
+    float rotateSnapDegrees = 15.0F;
+    float scaleSnap = 0.1F;
+};
 
 class EditorPanels {
 public:
     void Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context);
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
+    void AddRawMouseDelta(float deltaX, float deltaY);
+    bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
 
 private:
     void DrawObjectList(Scene& scene);
@@ -18,11 +30,18 @@ private:
     void DrawProperties(Scene& scene);
 
     std::uint64_t m_selectedObjectId = 0;
-    enum class GizmoMode { Translate, Rotate, Scale };
-    float m_cameraYaw = 0.0F;
-    float m_cameraPitch = -0.22F;
-    Vec3 m_cameraPosition{0.0F, 1.5F, 6.0F};
-    bool m_cameraLooking = false;
+    enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };
+    EditorCamera m_camera;
+    bool m_localSpace = false;
+    bool m_useCenterPivot = true;
+    bool m_snapEnabled = false;
+    GizmoSettings m_gizmoSettings{};
+    EditorHistory m_history;
+    std::vector<std::uint64_t> m_selectedObjectIds;
+    std::vector<TransformState> m_gizmoBefore;
+    bool m_gizmoWasUsing = false;
+    float m_rawMouseDeltaX = 0.0F;
+    float m_rawMouseDeltaY = 0.0F;
     GizmoMode m_gizmoMode = GizmoMode::Translate;
 };
 

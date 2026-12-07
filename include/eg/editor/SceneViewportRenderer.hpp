@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/Scene.hpp>
+#include <eg/editor/EditorCamera.hpp>
 
 #include <DirectXMath.h>
 #include <d3d11.h>
@@ -17,11 +18,18 @@ public:
     };
     bool Initialize(ID3D11Device* device);
     void Render(ID3D11DeviceContext* context, const Scene& scene, int width, int height,
-                Vec3 cameraPosition, float yaw, float pitch);
+                const EditorCamera& camera);
     std::uint64_t Pick(const Scene& scene, float screenX, float screenY,
                        float viewportX, float viewportY, float width, float height) const;
+    void DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
+                       float viewportWidth, float viewportHeight);
+    void ApplySelectionTransform(SceneObject& object, const SceneObject& primary,
+                                 const Transform& primaryBefore, const Transform& objectBefore,
+                                 Vec3 groupPivot);
     bool Manipulate(SceneObject& object, float viewportX, float viewportY,
-                    float width, float height, int operation);
+                    float width, float height, int operation, bool localSpace,
+                    bool snapEnabled, float moveSnap, float rotateSnap, float scaleSnap);
+    bool IsViewGizmoHovered() const { return m_viewGizmoHovered; }
     ID3D11ShaderResourceView* Texture() const { return m_colorView.Get(); }
 
 private:
@@ -45,6 +53,8 @@ private:
     Mesh m_capsule;
     int m_width = 0;
     int m_height = 0;
+    bool m_orthographic = false;
+    bool m_viewGizmoHovered = false;
 };
 
 } // namespace eg::editor

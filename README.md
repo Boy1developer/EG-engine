@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules. The first viewport renderer uses Direct3D 11. Object picking, ImGuizmo transform controls, and fly-camera navigation are available; Diligent Engine integration, Jolt physics, and Event Sheet scripting remain planned work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules, rendered by the initial Direct3D 11 renderer. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent Engine integration, Jolt physics, scene persistence, and Event Sheet scripting remain planned work.
 
 ---
 
@@ -32,7 +32,7 @@ EG Engine is being developed as a C++ 3D game engine with an editor that lets cr
 
 - **Event Sheets** for creating game behavior without requiring C++.
 - **C++ scripting** as an optional way to add custom behavior and deeper control.
-- A 3D scene editor for creating and editing objects.
+- A 3D scene editor for creating and editing objects, with a Unity-inspired scene viewport.
 
 The first editor layout has three panels: an object list on the left, a scene viewport in the center, and an object properties panel on the right.
 
@@ -46,9 +46,14 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - The initial object types are **Cube** and **Capsule**.
 - Right-click the object list to add an object. New objects start at `(0, 0, 0)` with unit scale and become selected automatically.
 - The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes.
-- Click a mesh in the viewport to select it; the object list and properties inspector stay synchronized.
-- Use Move, Rotate, and Scale gizmos to edit the selected object directly in the viewport.
-- Hold the right mouse button and use WASD to fly the camera; Q/E move vertically and the wheel moves forward or backward.
+- Click a mesh in the viewport to select it; Ctrl/Shift selection is available for working with multiple objects, and the object list and properties inspector stay synchronized.
+- Use the Q/Hand, W/Move, E/Rotate, R/Scale, and T/Universal toolbar tools; Local/Global space, Pivot/Center options, and configurable transform snapping are available.
+- Select multiple objects with Ctrl-click or a Shift range in the hierarchy; transform the selection together in the viewport.
+- Undo/redo completed gizmo transform drags with Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Ctrl+D duplicates the selection and Delete removes it.
+- Right mouse + WASD flies the camera; Q/E move vertically, Shift increases speed, and Ctrl/Alt slows down. Scroll while flying adjusts speed; the viewport shows the updated speed briefly.
+- Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
+- Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
+- Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
 - The editor content fills the application window without an extra titled ImGui window.
 
 ### 🚧 Planned engine features
@@ -80,7 +85,7 @@ You can also run the same workflow manually from the **Actions** tab by choosing
 - Windows 64-bit
 - CMake 3.24 or newer
 - Python available as `python`
-- Internet access during the first build to fetch Dear ImGui and ImGuizmo
+- Internet access during the first build to fetch Dear ImGui, ImGuizmo, and DirectXMath
 
 To build locally without Visual Studio, the PowerShell helper uses Zig as the C++ compiler and Ninja as the build tool. Install them for your user account with:
 
@@ -111,7 +116,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | --- | --- | --- |
 | Core language | C++20 | In use |
 | Editor UI | Dear ImGui | In use |
-| Viewport gizmos | ImGuizmo | In use |
+| Viewport gizmos | ImGuizmo | In use; includes transform tools and View Manipulate orientation control |
+| Camera math | DirectXMath | In use; fetched header-only by CMake |
 | Windows editor host and initial viewport | Win32 + Direct3D 11 | In use |
 | Production 3D rendering | Diligent Engine | Planned; initial viewport uses Direct3D 11 |
 | Physics | Jolt Physics | Planned |
@@ -125,9 +131,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | Path | Contents |
 | --- | --- |
 | `include/eg/engine/` | Scene objects and transform types |
-| `include/eg/editor/` | Editor panels and viewport renderer interfaces |
+| `include/eg/editor/` | Editor camera, command history, panels, and viewport renderer interfaces |
 | `src/engine/` | Scene implementation |
-| `src/editor/` | Dear ImGui editor panels and Direct3D 11 scene rendering |
+| `src/editor/` | Editor camera and history logic, Dear ImGui panels, Win32 input host, and Direct3D 11 scene rendering |
 | `assets/` | Engine logo and Windows icon |
 | `resources/` | Windows icon resource template |
 | `scripts/` | Local build helper |
@@ -143,8 +149,13 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] C++20 scene object model with stable IDs and transforms
 - [x] Cube and Capsule creation from the object list
 - [x] Select objects by clicking them in the scene view
-- [x] Move, Rotate, and Scale gizmos for the selected object
-- [x] Fly the camera with right mouse plus WASD
+- [x] Q/Hand, W/Move, E/Rotate, R/Scale, and T/Universal gizmo tools with Local/Global mode
+- [x] Transform snapping controls and configurable screen-space gizmo sizing
+- [x] Ctrl/Shift multi-selection in the hierarchy and viewport transform propagation
+- [x] Bounded undo/redo history for completed gizmo transform operations
+- [x] Perspective/orthographic camera modes, camera settings, focus, and View Gizmo
+- [x] Fly, orbit, pan, and zoom editor-camera controls with raw mouse capture during fly
+- [x] Duplicate and delete selected objects
 - [x] Dear ImGui object list and properties panel
 - [x] Zig and CMake build path without Visual Studio
 
@@ -153,6 +164,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Render cubes and capsules in the 3D viewport
 - [x] Add viewport object picking and Move/Rotate/Scale gizmos
 - [x] Add right mouse plus WASD fly-camera controls
+- [x] Add editor camera navigation, projection settings, and view orientation controls
+- [x] Add scene gizmo toolbar, snapping, multi-selection, and transform undo/redo
+- [ ] Add box selection and undo/redo coverage for object creation, deletion, duplication, and property edits; add custom axis-hover and drag-delta feedback beyond ImGuizmo's built-in visuals
 - [ ] Integrate Diligent Engine as the production renderer
 - [ ] Connect Jolt Physics to scene objects
 - [ ] Save and load scenes
