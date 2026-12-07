@@ -120,7 +120,7 @@ bool SceneViewportRenderer::CreateTarget(int width,int height)
 
 void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,int width,int height,float yaw,float pitch,float distance)
 {
-    width=std::max(width,1);height=std::max(height,1);
+    width=(std::max)(width,1);height=(std::max)(height,1);
     if(width!=m_width||height!=m_height){if(!CreateTarget(width,height))return;m_width=width;m_height=height;}
     const float clear[]={0.075F,0.09F,0.12F,1};ctx->ClearRenderTargetView(m_target.Get(),clear);ctx->ClearDepthStencilView(m_depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
     ctx->OMSetRenderTargets(1,m_target.GetAddressOf(),m_depthView.Get());D3D11_VIEWPORT vp{0,0,static_cast<float>(width),static_cast<float>(height),0,1};ctx->RSSetViewports(1,&vp);
