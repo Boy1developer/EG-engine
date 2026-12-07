@@ -18,9 +18,12 @@ private:
     void DrawProperties(Scene& scene);
 
     std::uint64_t m_selectedObjectId = 0;
-    float m_cameraYaw = 0.8F;
-    float m_cameraPitch = 0.35F;
-    float m_cameraDistance = 6.0F;
+    enum class GizmoMode { Translate, Rotate, Scale };
+    float m_cameraYaw = 0.0F;
+    float m_cameraPitch = -0.22F;
+    Vec3 m_cameraPosition{0.0F, 1.5F, 6.0F};
+    bool m_cameraLooking = false;
+    GizmoMode m_gizmoMode = GizmoMode::Translate;
 };
 
 } // namespace eg::editor

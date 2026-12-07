@@ -2,9 +2,12 @@
 
 #include <DirectXMath.h>
 #include <d3dcompiler.h>
+#include <imgui.h>
+#include <ImGuizmo.h>
 
 #include <array>
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -79,6 +82,68 @@ bool MakeMesh(ID3D11Device* device, const std::vector<Vertex>& vertices,
     if (FAILED(device->CreateBuffer(&desc,&data,&mesh.indices))) return false;
     mesh.indexCount=static_cast<UINT>(indices.size()); return true;
 }
+
+bool RayBox(DirectX::XMFLOAT3 origin, DirectX::XMFLOAT3 direction,
+            DirectX::XMFLOAT3 minimum, DirectX::XMFLOAT3 maximum, float& hit)
+{
+    float nearT = 0.0F;
+    float farT = FLT_MAX;
+    const float o[] = {origin.x, origin.y, origin.z};
+    const float d[] = {direction.x, direction.y, direction.z};
+    const float lo[] = {minimum.x, minimum.y, minimum.z};
+    const float hi[] = {maximum.x, maximum.y, maximum.z};
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(d[axis]) < 1.0e-6F) {
+            if (o[axis] < lo[axis] || o[axis] > hi[axis]) return false;
+            continue;
+        }
+        float a = (lo[axis] - o[axis]) / d[axis];
+        float b = (hi[axis] - o[axis]) / d[axis];
+        if (a > b) std::swap(a, b);
+        nearT = (std::max)(nearT, a);
+        farT = (std::min)(farT, b);
+        if (nearT > farT) return false;
+    }
+    hit = nearT;
+    return farT >= 0.0F;
+}
+
+bool RaySphere(DirectX::XMFLOAT3 origin, DirectX::XMFLOAT3 direction,
+               DirectX::XMFLOAT3 center, float radius, float& hit)
+{
+    const float x = origin.x - center.x, y = origin.y - center.y, z = origin.z - center.z;
+    const float b = x*direction.x + y*direction.y + z*direction.z;
+    const float c = x*x + y*y + z*z - radius*radius;
+    const float discriminant = b*b - c;
+    if (discriminant < 0.0F) return false;
+    const float t = -b - std::sqrt(discriminant);
+    hit = t >= 0.0F ? t : -b + std::sqrt(discriminant);
+    return hit >= 0.0F;
+}
+
+bool RayCapsule(DirectX::XMFLOAT3 origin, DirectX::XMFLOAT3 direction, float& hit)
+{
+    float nearest = FLT_MAX;
+    const float a = direction.x*direction.x + direction.z*direction.z;
+    if (a > 1.0e-6F) {
+        const float b = origin.x*direction.x + origin.z*direction.z;
+        const float c = origin.x*origin.x + origin.z*origin.z - 0.25F;
+        const float disc = b*b - a*c;
+        if (disc >= 0.0F) {
+            const float t0 = (-b - std::sqrt(disc))/a;
+            const float t1 = (-b + std::sqrt(disc))/a;
+            const float y0 = origin.y + t0*direction.y;
+            const float y1 = origin.y + t1*direction.y;
+            if (t0 >= 0.0F && y0 >= -0.5F && y0 <= 0.5F) nearest=t0;
+            else if (t1 >= 0.0F && y1 >= -0.5F && y1 <= 0.5F) nearest=t1;
+        }
+    }
+    float capHit=0.0F;
+    if (RaySphere(origin,direction,{0,-0.5F,0},0.5F,capHit)) nearest=(std::min)(nearest,capHit);
+    if (RaySphere(origin,direction,{0,0.5F,0},0.5F,capHit)) nearest=(std::min)(nearest,capHit);
+    hit=nearest;
+    return nearest < FLT_MAX;
+}
 } // namespace
 
 bool SceneViewportRenderer::Initialize(ID3D11Device* device)
@@ -118,16 +183,20 @@ bool SceneViewportRenderer::CreateTarget(int width,int height)
     return SUCCEEDED(m_device->CreateTexture2D(&color,nullptr,&m_depth))&&SUCCEEDED(m_device->CreateDepthStencilView(m_depth.Get(),nullptr,&m_depthView));
 }
 
-void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,int width,int height,float yaw,float pitch,float distance)
+void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,int width,int height,
+                                  Vec3 cameraPosition,float yaw,float pitch)
 {
     width=(std::max)(width,1);height=(std::max)(height,1);
     if(width!=m_width||height!=m_height){if(!CreateTarget(width,height))return;m_width=width;m_height=height;}
     const float clear[]={0.075F,0.09F,0.12F,1};ctx->ClearRenderTargetView(m_target.Get(),clear);ctx->ClearDepthStencilView(m_depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
     ctx->OMSetRenderTargets(1,m_target.GetAddressOf(),m_depthView.Get());D3D11_VIEWPORT vp{0,0,static_cast<float>(width),static_cast<float>(height),0,1};ctx->RSSetViewports(1,&vp);
     ctx->OMSetDepthStencilState(m_depthState.Get(),0);ctx->RSSetState(m_rasterizerState.Get());ctx->OMSetBlendState(nullptr,nullptr,0xffffffffU);
-    const XMVECTOR eye=XMVectorSet(distance*std::cos(pitch)*std::sin(yaw),distance*std::sin(pitch),distance*std::cos(pitch)*std::cos(yaw),1);
-    const XMMATRIX view=XMMatrixLookAtLH(eye,XMVectorZero(),XMVectorSet(0,1,0,0));
+    const XMVECTOR eye=XMVectorSet(cameraPosition.x,cameraPosition.y,cameraPosition.z,1);
+    const XMVECTOR forward=XMVectorSet(std::sin(yaw)*std::cos(pitch),std::sin(pitch),-std::cos(yaw)*std::cos(pitch),0);
+    const XMMATRIX view=XMMatrixLookToLH(eye,forward,XMVectorSet(0,1,0,0));
     const XMMATRIX proj=XMMatrixPerspectiveFovLH(XM_PIDIV4,static_cast<float>(width)/height,0.05F,500.0F);
+    XMStoreFloat4x4(&m_view,view); XMStoreFloat4x4(&m_projection,proj);
+    m_cameraPosition={cameraPosition.x,cameraPosition.y,cameraPosition.z};
     ctx->IASetInputLayout(m_inputLayout.Get());ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(m_vertexShader.Get(),nullptr,0);ctx->PSSetShader(m_pixelShader.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,m_constants.GetAddressOf());
     for(const auto& obj:scene.Objects()){
         const XMMATRIX world=XMMatrixScaling(obj.transform.scale.x,obj.transform.scale.y,obj.transform.scale.z)*XMMatrixRotationRollPitchYaw(XMConvertToRadians(obj.transform.rotation.x),XMConvertToRadians(obj.transform.rotation.y),XMConvertToRadians(obj.transform.rotation.z))*XMMatrixTranslation(obj.transform.position.x,obj.transform.position.y,obj.transform.position.z);
@@ -135,5 +204,68 @@ void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,i
         const Mesh& mesh=obj.type==ObjectType::Cube?m_cube:m_capsule;const UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);ctx->IASetIndexBuffer(mesh.indices.Get(),DXGI_FORMAT_R32_UINT,0);ctx->DrawIndexed(mesh.indexCount,0,0);
     }
     ctx->OMSetRenderTargets(0,nullptr,nullptr);
+}
+
+std::uint64_t SceneViewportRenderer::Pick(const Scene& scene,float screenX,float screenY,
+                                          float viewportX,float viewportY,float width,float height) const
+{
+    if(width<=0.0F||height<=0.0F) return 0;
+    const float ndcX=((screenX-viewportX)/width)*2.0F-1.0F;
+    const float ndcY=1.0F-((screenY-viewportY)/height)*2.0F;
+    const XMMATRIX view=XMLoadFloat4x4(&m_view);
+    const XMMATRIX inverseView=XMMatrixInverse(nullptr,view);
+    const XMVECTOR viewDirection=XMVector3Normalize(XMVectorSet(ndcX/m_projection._11,
+                                                                 ndcY/m_projection._22,1,0));
+    const XMVECTOR worldOrigin=XMVectorSet(m_cameraPosition.x,m_cameraPosition.y,m_cameraPosition.z,1);
+    const XMVECTOR worldDirection=XMVector3Normalize(XMVector3TransformNormal(viewDirection,inverseView));
+    XMFLOAT3 rayOrigin{},rayDirection{}; XMStoreFloat3(&rayOrigin,worldOrigin); XMStoreFloat3(&rayDirection,worldDirection);
+    float nearestWorld=FLT_MAX; std::uint64_t selected=0;
+    for(const SceneObject& object:scene.Objects()) {
+        const auto& t=object.transform;
+        if(std::abs(t.scale.x)<1.0e-6F||std::abs(t.scale.y)<1.0e-6F||std::abs(t.scale.z)<1.0e-6F) continue;
+        const XMMATRIX world=XMMatrixScaling(t.scale.x,t.scale.y,t.scale.z)*
+            XMMatrixRotationRollPitchYaw(XMConvertToRadians(t.rotation.x),XMConvertToRadians(t.rotation.y),XMConvertToRadians(t.rotation.z))*
+            XMMatrixTranslation(t.position.x,t.position.y,t.position.z);
+        const XMMATRIX inverseWorld=XMMatrixInverse(nullptr,world);
+        XMFLOAT3 localOrigin{},localDirection{};
+        XMStoreFloat3(&localOrigin,XMVector3TransformCoord(worldOrigin,inverseWorld));
+        XMStoreFloat3(&localDirection,XMVector3Normalize(XMVector3TransformNormal(worldDirection,inverseWorld)));
+        float localHit=0.0F;
+        const bool hit=object.type==ObjectType::Cube
+            ? RayBox(localOrigin,localDirection,{-0.5F,-0.5F,-0.5F},{0.5F,0.5F,0.5F},localHit)
+            : RayCapsule(localOrigin,localDirection,localHit);
+        if(!hit) continue;
+        const XMVECTOR localPoint=XMVectorSet(localOrigin.x+localDirection.x*localHit,
+                                               localOrigin.y+localDirection.y*localHit,
+                                               localOrigin.z+localDirection.z*localHit,1);
+        const XMVECTOR worldPoint=XMVector3TransformCoord(localPoint,world);
+        const float worldHit=XMVectorGetX(XMVector3Dot(XMVectorSubtract(worldPoint,worldOrigin),worldDirection));
+        if(worldHit>=0.0F&&worldHit<nearestWorld){nearestWorld=worldHit;selected=object.id;}
+    }
+    return selected;
+}
+
+bool SceneViewportRenderer::Manipulate(SceneObject& object,float viewportX,float viewportY,
+                                       float width,float height,int operation)
+{
+    if(width<=0.0F||height<=0.0F) return false;
+    const auto& t=object.transform;
+    const XMMATRIX world=XMMatrixScaling(t.scale.x,t.scale.y,t.scale.z)*
+        XMMatrixRotationRollPitchYaw(XMConvertToRadians(t.rotation.x),XMConvertToRadians(t.rotation.y),XMConvertToRadians(t.rotation.z))*
+        XMMatrixTranslation(t.position.x,t.position.y,t.position.z);
+    XMFLOAT4X4 objectMatrix{}; XMStoreFloat4x4(&objectMatrix,world);
+    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
+    ImGuizmo::SetRect(viewportX,viewportY,width,height);
+    const bool changed=ImGuizmo::Manipulate(&m_view._11,&m_projection._11,
+        static_cast<ImGuizmo::OPERATION>(operation),ImGuizmo::WORLD,&objectMatrix._11);
+    if(changed) {
+        float translation[3]{},rotation[3]{},scale[3]{};
+        ImGuizmo::DecomposeMatrixToComponents(&objectMatrix._11,translation,rotation,scale);
+        object.transform.position={translation[0],translation[1],translation[2]};
+        object.transform.rotation={rotation[0],rotation[1],rotation[2]};
+        object.transform.scale={scale[0],scale[1],scale[2]};
+    }
+    return changed;
 }
 } // namespace eg::editor

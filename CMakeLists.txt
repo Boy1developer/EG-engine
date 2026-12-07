@@ -44,6 +44,15 @@ if(EG_ENGINE_FETCH_IMGUI)
     )
     FetchContent_MakeAvailable(imgui)
 
+    FetchContent_Declare(
+        imguizmo
+        GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+        GIT_TAG 1.10
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(imguizmo)
+    target_link_libraries(imguizmo PUBLIC eg_imgui)
+
     add_library(eg_imgui STATIC
         ${imgui_SOURCE_DIR}/imgui.cpp
         ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -57,7 +66,7 @@ if(EG_ENGINE_FETCH_IMGUI)
         src/editor/SceneViewportRenderer.cpp
     )
     target_include_directories(eg_editor_panels PUBLIC include)
-    target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui)
+    target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo)
 
     if(WIN32)
         add_executable(eg_engine_editor WIN32

@@ -1,8 +1,10 @@
 #include <eg/editor/EditorPanels.hpp>
 
 #include <imgui.h>
+#include <ImGuizmo.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace eg::editor {
 namespace {
@@ -33,11 +35,17 @@ bool DrawVec3(const char* label, float values[3])
 
 void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
-    ImGui::SetNextWindowSize(ImVec2(1200.0F, 760.0F), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("EG Engine Editor")) {
-        ImGui::End();
-        return;
-    }
+    ImGuizmo::BeginFrame();
+    const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(mainViewport->WorkPos);
+    ImGui::SetNextWindowSize(mainViewport->WorkSize);
+    ImGui::SetNextWindowViewport(mainViewport->ID);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0F);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0F);
+    constexpr ImGuiWindowFlags rootFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
+        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings;
+    ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
     if (ImGui::BeginTable("EditorLayout", 3,
                           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
@@ -54,6 +62,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
         ImGui::EndTable();
     }
     ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
 void EditorPanels::DrawObjectList(Scene& scene)
@@ -87,25 +96,61 @@ void EditorPanels::DrawObjectList(Scene& scene)
 
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
-    ImGui::BeginChild("SceneViewport", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
     ImGui::TextUnformatted("Scene");
-    ImGui::Separator();
-    ImGui::TextDisabled("Right-drag: orbit   |   Mouse wheel: zoom");
+    if (ImGui::RadioButton("Move", m_gizmoMode == GizmoMode::Translate)) m_gizmoMode = GizmoMode::Translate;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Rotate", m_gizmoMode == GizmoMode::Rotate)) m_gizmoMode = GizmoMode::Rotate;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Scale", m_gizmoMode == GizmoMode::Scale)) m_gizmoMode = GizmoMode::Scale;
+    ImGui::SameLine();
+    ImGui::TextDisabled("Hold right mouse + WASD to fly");
     const ImVec2 size = ImGui::GetContentRegionAvail();
     if (size.x > 1.0F && size.y > 1.0F) {
-        if (ImGui::IsWindowHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
-            const ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right);
-            m_cameraYaw += delta.x * 0.008F;
-            m_cameraPitch = std::clamp(m_cameraPitch - delta.y * 0.008F, -1.35F, 1.35F);
-            ImGui::ResetMouseDragDelta(ImGuiMouseButton_Right);
+        const ImVec2 viewportPosition = ImGui::GetCursorScreenPos();
+        const ImVec2 viewportBottomRight(viewportPosition.x + size.x, viewportPosition.y + size.y);
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+            ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight)) {
+            m_cameraLooking = true;
         }
-        if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0.0F)
-            m_cameraDistance = std::clamp(m_cameraDistance * (1.0F - ImGui::GetIO().MouseWheel * 0.12F), 1.5F, 40.0F);
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) m_cameraLooking = false;
+        ImGuiIO& io = ImGui::GetIO();
+        const float deltaTime = (std::min)(io.DeltaTime, 0.05F);
+        const float cosPitch = std::cos(m_cameraPitch);
+        const Vec3 forward{std::sin(m_cameraYaw) * cosPitch, std::sin(m_cameraPitch),
+                           -std::cos(m_cameraYaw) * cosPitch};
+        const Vec3 right{std::cos(m_cameraYaw), 0.0F, std::sin(m_cameraYaw)};
+        if (m_cameraLooking) {
+            m_cameraYaw += io.MouseDelta.x * 0.003F;
+            m_cameraPitch = std::clamp(m_cameraPitch - io.MouseDelta.y * 0.003F, -1.5F, 1.5F);
+            const float step = 5.0F * deltaTime;
+            if (ImGui::IsKeyDown(ImGuiKey_W)) { m_cameraPosition.x += forward.x*step; m_cameraPosition.y += forward.y*step; m_cameraPosition.z += forward.z*step; }
+            if (ImGui::IsKeyDown(ImGuiKey_S)) { m_cameraPosition.x -= forward.x*step; m_cameraPosition.y -= forward.y*step; m_cameraPosition.z -= forward.z*step; }
+            if (ImGui::IsKeyDown(ImGuiKey_D)) { m_cameraPosition.x += right.x*step; m_cameraPosition.z += right.z*step; }
+            if (ImGui::IsKeyDown(ImGuiKey_A)) { m_cameraPosition.x -= right.x*step; m_cameraPosition.z -= right.z*step; }
+            if (ImGui::IsKeyDown(ImGuiKey_E)) m_cameraPosition.y += step;
+            if (ImGui::IsKeyDown(ImGuiKey_Q)) m_cameraPosition.y -= step;
+        }
         viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y),
-                        m_cameraYaw, m_cameraPitch, m_cameraDistance);
+                        m_cameraPosition, m_cameraYaw, m_cameraPitch);
         ImGui::Image(reinterpret_cast<ImTextureID>(viewport.Texture()), size);
+        const bool viewportHovered = ImGui::IsItemHovered();
+        const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        if (viewportHovered && io.MouseWheel != 0.0F) {
+            const float zoom = io.MouseWheel * 0.8F;
+            m_cameraPosition.x += forward.x*zoom; m_cameraPosition.y += forward.y*zoom; m_cameraPosition.z += forward.z*zoom;
+        }
+        if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
+            int operation = ImGuizmo::TRANSLATE;
+            if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
+            if (m_gizmoMode == GizmoMode::Scale) operation = ImGuizmo::SCALE;
+            viewport.Manipulate(*selected, viewportPosition.x, viewportPosition.y, size.x, size.y, operation);
+        }
+        if (selectClick && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+            const ImVec2 mouse = io.MousePos;
+            m_selectedObjectId = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
+                                               viewportPosition.y, size.x, size.y);
+        }
     }
-    ImGui::EndChild();
 }
 
 void EditorPanels::DrawProperties(Scene& scene)

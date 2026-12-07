@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules. The first viewport renderer uses Direct3D 11; Diligent Engine integration, Jolt physics, and Event Sheet scripting remain planned work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules. The first viewport renderer uses Direct3D 11. Object picking, ImGuizmo transform controls, and fly-camera navigation are available; Diligent Engine integration, Jolt physics, and Event Sheet scripting remain planned work.
 
 ---
 
@@ -46,8 +46,10 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - The initial object types are **Cube** and **Capsule**.
 - Right-click the object list to add an object. New objects start at `(0, 0, 0)` with unit scale and become selected automatically.
 - The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes.
-- The center viewport renders the scene in 3D. Right-drag to orbit the camera and use the mouse wheel to zoom.
-- Dear ImGui panels are arranged as an object list, a central viewport, and a properties inspector.
+- Click a mesh in the viewport to select it; the object list and properties inspector stay synchronized.
+- Use Move, Rotate, and Scale gizmos to edit the selected object directly in the viewport.
+- Hold the right mouse button and use WASD to fly the camera; Q/E move vertically and the wheel moves forward or backward.
+- The editor content fills the application window without an extra titled ImGui window.
 
 ### 🚧 Planned engine features
 
@@ -78,7 +80,7 @@ You can also run the same workflow manually from the **Actions** tab by choosing
 - Windows 64-bit
 - CMake 3.24 or newer
 - Python available as `python`
-- Internet access during the first build to fetch Dear ImGui
+- Internet access during the first build to fetch Dear ImGui and ImGuizmo
 
 To build locally without Visual Studio, the PowerShell helper uses Zig as the C++ compiler and Ninja as the build tool. Install them for your user account with:
 
@@ -99,7 +101,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` libraries. Direct3D 11 presents Dear ImGui and renders the initial scene viewport. Diligent Engine remains the intended production renderer.
+The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` libraries. Direct3D 11 presents Dear ImGui and renders the initial scene viewport. ImGuizmo provides Move, Rotate, and Scale controls. Diligent Engine remains the intended production renderer.
 
 ---
 
@@ -109,6 +111,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | --- | --- | --- |
 | Core language | C++20 | In use |
 | Editor UI | Dear ImGui | In use |
+| Viewport gizmos | ImGuizmo | In use |
 | Windows editor host and initial viewport | Win32 + Direct3D 11 | In use |
 | Production 3D rendering | Diligent Engine | Planned; initial viewport uses Direct3D 11 |
 | Physics | Jolt Physics | Planned |
@@ -136,15 +139,21 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 
 **In place**
 
+- [x] Full-window editor layout without an extra titled ImGui window
 - [x] C++20 scene object model with stable IDs and transforms
 - [x] Cube and Capsule creation from the object list
+- [x] Select objects by clicking them in the scene view
+- [x] Move, Rotate, and Scale gizmos for the selected object
+- [x] Fly the camera with right mouse plus WASD
 - [x] Dear ImGui object list and properties panel
 - [x] Zig and CMake build path without Visual Studio
 
 **Planned**
 
-- [ ] Add the editor window and application entry point
-- [x] Render cubes and capsules in an orbitable 3D viewport\n- [ ] Integrate Diligent Engine as the production renderer
+- [x] Render cubes and capsules in the 3D viewport
+- [x] Add viewport object picking and Move/Rotate/Scale gizmos
+- [x] Add right mouse plus WASD fly-camera controls
+- [ ] Integrate Diligent Engine as the production renderer
 - [ ] Connect Jolt Physics to scene objects
 - [ ] Save and load scenes
 - [ ] Add Event Sheet editing
