@@ -81,7 +81,6 @@ FetchContent_Declare(
     GIT_SUBMODULES_RECURSE TRUE
     GIT_SHALLOW FALSE
 )
-FetchContent_MakeAvailable(DiligentEngine)
 
 if(EG_ENGINE_FETCH_IMGUI)
     FetchContent_Declare(
@@ -118,6 +117,8 @@ if(EG_ENGINE_FETCH_IMGUI)
         ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     )
     target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
+    add_library(imgui ALIAS eg_imgui)
+    FetchContent_MakeAvailable(DiligentEngine)
 
     add_library(eg_editor_panels STATIC
         src/editor/EditorCamera.cpp
@@ -159,4 +160,6 @@ if(EG_ENGINE_FETCH_IMGUI)
             eg_engine_set_app_icon(eg_engine_editor)
         endif()
     endif()
+else()
+    FetchContent_MakeAvailable(DiligentEngine)
 endif()
