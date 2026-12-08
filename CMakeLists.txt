@@ -15,6 +15,9 @@ option(EG_ENGINE_FETCH_IMGUI "Fetch Dear ImGui for the editor panels" ON)
 # Branch "core": build the editor on top of Wicked Engine (extern/WickedEngine submodule).
 # Wicked bundles its own Jolt, so this mode skips EG's separate Jolt and the old D3D11 editor.
 option(EG_ENGINE_USE_WICKED "Build the Wicked Engine based editor instead of the legacy D3D11 editor" OFF)
+# Evaluation spike: also build Wicked's own Editor target exactly as upstream ships it.
+# Nothing in extern/WickedEngine is modified or copied; we only turn the target on.
+option(EG_ENGINE_BUILD_WICKED_EDITOR "Build Wicked's own editor target (unmodified) next to the EG editor" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -170,10 +173,15 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
         message(FATAL_ERROR "Wicked Engine is missing. Run: git submodule update --init extern/WickedEngine")
     endif()
 
-    # Only the engine library; Wicked's own editor, tests, samples and templates stay off.
-    foreach(wicked_option WICKED_EDITOR WICKED_TESTS WICKED_IMGUI_EXAMPLE WICKED_WINDOWS_TEMPLATE)
+    # Only the engine library by default; Wicked's own editor, tests, samples and templates stay off.
+    foreach(wicked_option WICKED_TESTS WICKED_IMGUI_EXAMPLE WICKED_WINDOWS_TEMPLATE)
         set(${wicked_option} OFF CACHE BOOL "" FORCE)
     endforeach()
+    if(EG_ENGINE_BUILD_WICKED_EDITOR)
+        set(WICKED_EDITOR ON CACHE BOOL "" FORCE)
+    else()
+        set(WICKED_EDITOR OFF CACHE BOOL "" FORCE)
+    endif()
     set(WICKED_ENABLE_SYMLINKS OFF CACHE BOOL "" FORCE)
     # Embed the shaders into the engine library so the built exe does not depend on the
     # submodule's shader sources (and their absolute build-machine path) at run time.

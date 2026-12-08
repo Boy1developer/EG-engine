@@ -42,3 +42,46 @@ jobs:
             build/Release/ImGuiPS.hlsl
           if-no-files-found: error
           retention-days: 14
+
+  wicked-editor-spike:
+    name: Spike - upstream Wicked Editor, unmodified
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository with Wicked Engine
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake
+        run: cmake -S . -B build-spike -G "Visual Studio 17 2022" -A x64 -DEG_ENGINE_USE_WICKED=ON -DEG_ENGINE_BUILD_WICKED_EDITOR=ON
+
+      - name: Build the upstream Editor target
+        run: cmake --build build-spike --config Release --target Editor --parallel
+
+      - name: Stage the spike build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path artifact -Force | Out-Null
+          $exe = Get-ChildItem -Path build-spike -Recurse -Filter Editor.exe | Select-Object -First 1
+          if ($null -eq $exe) { throw "Editor.exe was not produced" }
+          Copy-Item $exe.FullName artifact/Editor.exe
+          Copy-Item (Join-Path $exe.DirectoryName "dxcompiler.dll") artifact/dxcompiler.dll
+          Copy-Item -Recurse extern/WickedEngine/Editor/fonts artifact/fonts
+          Copy-Item -Recurse extern/WickedEngine/Editor/languages artifact/languages
+          $readme = @(
+            "EG Engine - Wicked Editor spike",
+            "",
+            "This is Wicked's own editor, built from extern/WickedEngine without changes.",
+            "It exists only to evaluate the upstream editor before forking it into EG.",
+            "The 488 MB Content folder is not shipped, so the Content Browser starts",
+            "empty and the Terrain window has no assets. Everything else works."
+          )
+          $readme | Set-Content artifact/README.txt
+
+      - name: Upload the spike build
+        uses: actions/upload-artifact@v4
+        with:
+          name: WickedEditor-spike-windows-x64
+          path: artifact
+          if-no-files-found: error
+          retention-days: 14
