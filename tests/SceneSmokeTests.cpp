@@ -1,10 +1,14 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/render/IRenderer.hpp>
 
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
+#include <type_traits>
+
+static_assert(std::is_abstract_v<eg::render::IRenderer>);
 
 namespace {
 

@@ -44,12 +44,16 @@ add_library(eg_engine_core
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
 
+add_library(eg_renderer_interface INTERFACE)
+target_include_directories(eg_renderer_interface INTERFACE include)
+target_link_libraries(eg_renderer_interface INTERFACE eg_engine_core)
+
 if(BUILD_TESTING)
     add_executable(eg_engine_smoke_tests
         tests/SceneSmokeTests.cpp
         src/editor/EditorHistory.cpp
     )
-    target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core)
+    target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
     target_include_directories(eg_engine_smoke_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
     add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
