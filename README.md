@@ -55,7 +55,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Right mouse + WASD flies the camera; Q/E move vertically, Shift increases speed, and Ctrl/Alt slows down. Scroll while flying adjusts speed; the viewport shows the updated speed briefly.
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
-- Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
+- Click an axis of the View Gizmo in the viewport corner to look from that side. New scenes start with a ground, a cube and a capsule. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
 - Dockable Hierarchy, Scene, Inspector, Console and Event Sheet (placeholder) panels; Window > Reset Layout restores the default.
 - The viewport shows a ground grid and outlines selected objects.
 

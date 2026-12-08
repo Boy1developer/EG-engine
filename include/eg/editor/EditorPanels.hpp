@@ -38,6 +38,8 @@ public:
     void AddRawMouseDelta(float deltaX, float deltaY);
     bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
 
+    // Replaces the scene with the starter content (ground, cube, capsule).
+    void NewDefaultScene(Scene& scene);
     void SetFileDialogs(FileDialogs dialogs) { m_dialogs = std::move(dialogs); }
     // Runs a New/Open/Save request. Call between frames: dialogs block.
     void ProcessFileActions(Scene& scene);

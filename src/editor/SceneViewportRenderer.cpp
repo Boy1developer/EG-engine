@@ -346,32 +346,72 @@ std::vector<std::uint64_t> SceneViewportRenderer::PickRect(const Scene& scene, f
     return result;
 }
 
+// Axis indicator in the viewport corner. Clicking an end looks at the pivot from that side.
 void SceneViewportRenderer::DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
-                                           float viewportWidth, float viewportHeight)
+                                           float viewportWidth, float)
 {
-    const float gizmoSize = ImGui::GetFontSize() * 6.0F;
-    const Vec3 position = camera.Position();
-    const Vec3 forward = camera.Forward();
-    const XMVECTOR eye = XMVectorSet(position.x, position.y, position.z, 1.0F);
-    const XMVECTOR direction = XMVectorSet(forward.x, forward.y, forward.z, 0.0F);
-    const XMMATRIX view = XMMatrixLookToLH(eye, direction, XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
-    const ImVec2 location(viewportX + viewportWidth - gizmoSize - 10.0F, viewportY + 10.0F);
-    ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
-    XMFLOAT4X4 viewStorage{};
-    XMStoreFloat4x4(&viewStorage, view);
-    ImGuizmo::ViewManipulate(&viewStorage._11, camera.OrbitDistance(), location,
-                             ImVec2(gizmoSize, gizmoSize), IM_COL32(25, 29, 36, 210));
-    m_viewGizmoHovered = ImGuizmo::IsViewManipulateHovered();
-    const XMMATRIX manipulatedView = XMLoadFloat4x4(&viewStorage);
-    const XMMATRIX inverseView = XMMatrixInverse(nullptr, manipulatedView);
-    XMFLOAT3 newPosition{};
-    XMStoreFloat3(&newPosition, inverseView.r[3]);
-    const XMVECTOR newForwardVector = XMVector3Normalize(XMVector3TransformNormal(
-        XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F), inverseView));
-    XMFLOAT3 newForward{};
-    XMStoreFloat3(&newForward, newForwardVector);
-    camera.SetPose({newPosition.x, newPosition.y, newPosition.z},
-                   {newForward.x, newForward.y, newForward.z});
+    const float unit = ImGui::GetFontSize();
+    const float length = unit * 2.0F;
+    const float knob = unit * 0.55F;
+    const ImVec2 center(viewportX + viewportWidth - length - unit, viewportY + length + unit);
+    const Vec3 right = camera.Right(), up = camera.Up(), forward = camera.Forward();
+    const auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+
+    struct End { Vec3 direction; const char* label; ImU32 color; ImVec2 at; float depth; };
+    const ImU32 red = IM_COL32(214, 76, 84, 255), green = IM_COL32(112, 178, 66, 255),
+                blue = IM_COL32(70, 132, 226, 255);
+    std::array<End, 6> ends{{
+        {{1, 0, 0}, "X", red, {}, 0}, {{-1, 0, 0}, nullptr, red, {}, 0},
+        {{0, 1, 0}, "Y", green, {}, 0}, {{0, -1, 0}, nullptr, green, {}, 0},
+        {{0, 0, 1}, "Z", blue, {}, 0}, {{0, 0, -1}, nullptr, blue, {}, 0},
+    }};
+    for (End& end : ends) {
+        end.at = {center.x + dot(end.direction, right) * length, center.y - dot(end.direction, up) * length};
+        end.depth = dot(end.direction, forward);
+    }
+    std::sort(ends.begin(), ends.end(), [](const End& a, const End& b) { return a.depth > b.depth; });
+
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float reach = length + knob;
+    m_viewGizmoHovered = ImGui::IsWindowHovered() &&
+        (mouse.x - center.x) * (mouse.x - center.x) + (mouse.y - center.y) * (mouse.y - center.y) <= reach * reach;
+
+    // The last match is the one drawn on top.
+    const End* hovered = nullptr;
+    for (const End& end : ends) {
+        const float dx = mouse.x - end.at.x, dy = mouse.y - end.at.y;
+        if (m_viewGizmoHovered && dx * dx + dy * dy <= knob * knob)
+            hovered = &end;
+    }
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    for (const End& end : ends) {
+        if (end.label != nullptr) {
+            draw->AddLine(center, end.at, end.color, unit * 0.15F);
+            draw->AddCircleFilled(end.at, knob, end.color);
+            const ImVec2 size = ImGui::CalcTextSize(end.label);
+            draw->AddText({end.at.x - size.x * 0.5F, end.at.y - size.y * 0.5F},
+                          IM_COL32(15, 17, 20, 255), end.label);
+        } else {
+            draw->AddCircleFilled(end.at, knob * 0.65F, (end.color & 0x00FFFFFFU) | 0x80000000U);
+        }
+        if (&end == hovered)
+            draw->AddCircle(end.at, knob, IM_COL32_WHITE, 0, 2.0F);
+    }
+
+    if (hovered != nullptr && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        const Vec3 pivot = camera.Pivot();
+        const float distance = camera.OrbitDistance();
+        Vec3 look{-hovered->direction.x, -hovered->direction.y, -hovered->direction.z};
+        if (look.y != 0.0F)
+            look.z = -0.001F; // Keeps the heading defined when looking straight up or down.
+        const auto place = [&](const Vec3& direction) {
+            camera.SetPose({pivot.x - direction.x * distance, pivot.y - direction.y * distance,
+                            pivot.z - direction.z * distance}, direction);
+        };
+        place(look);
+        place(camera.Forward()); // Pitch is clamped, so re-centre on the pivot.
+    }
 }
 
 void SceneViewportRenderer::ApplySelectionTransform(SceneObject& object, const SceneObject& primary,

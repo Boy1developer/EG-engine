@@ -288,6 +288,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         [window] { return ChooseSceneFile(window, true); },
         [window] { return ConfirmUnsaved(window); },
     });
+    editor.NewDefaultScene(scene);
     std::wstring title;
     MSG message{};
     bool running = true;

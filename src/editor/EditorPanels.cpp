@@ -208,6 +208,23 @@ bool EditorPanels::ConfirmDiscard(Scene& scene)
     return false;
 }
 
+void EditorPanels::NewDefaultScene(Scene& scene)
+{
+    scene = Scene{};
+    SceneObject& ground = scene.AddObject(ObjectType::Cube);
+    ground.name = "Ground";
+    ground.transform.position.y = -0.06F; // Just below the grid to avoid flicker.
+    ground.transform.scale = {10.0F, 0.1F, 10.0F};
+    SceneObject& cube = scene.AddObject(ObjectType::Cube);
+    cube.name = "Cube";
+    cube.transform.position = {-1.0F, 0.5F, 0.0F};
+    SceneObject& capsule = scene.AddObject(ObjectType::Capsule);
+    capsule.name = "Capsule";
+    capsule.transform.position = {1.0F, 1.0F, 0.0F};
+    m_scenePath.clear();
+    ResetDocument(scene);
+}
+
 void EditorPanels::ProcessFileActions(Scene& scene)
 {
     const FileAction action = m_pendingFileAction;
@@ -223,9 +240,7 @@ void EditorPanels::ProcessFileActions(Scene& scene)
         break;
     case FileAction::New:
         if (ConfirmDiscard(scene)) {
-            scene = Scene{};
-            m_scenePath.clear();
-            ResetDocument(scene);
+            NewDefaultScene(scene);
             Log("New scene");
         }
         break;
