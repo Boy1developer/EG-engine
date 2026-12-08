@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <commdlg.h>
 #include <d3d11.h>
 #include <dxgi.h>
 
@@ -9,6 +10,9 @@
 #include <eg/editor/EditorPanels.hpp>
 
 #include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
     HWND window,
@@ -26,7 +30,35 @@ IDXGISwapChain* g_swapChain = nullptr;
 ID3D11RenderTargetView* g_renderTarget = nullptr;
 bool g_imguiReady = false;
 eg::editor::EditorPanels* g_editor = nullptr;
+eg::Scene* g_scene = nullptr;
 bool g_cursorCaptured = false;
+
+std::optional<std::filesystem::path> ChooseSceneFile(HWND window, bool save)
+{
+    wchar_t file[32768]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window;
+    dialog.lpstrFilter = L"EG Engine scene (*.egscene)\0*.egscene\0All files (*.*)\0*.*\0";
+    dialog.lpstrFile = file;
+    dialog.nMaxFile = static_cast<DWORD>(sizeof(file) / sizeof(file[0]));
+    dialog.lpstrDefExt = L"egscene";
+    dialog.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    const BOOL chosen = save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog);
+    if (!chosen)
+        return std::nullopt;
+    return std::filesystem::path(file);
+}
+
+eg::editor::UnsavedChoice ConfirmUnsaved(HWND window)
+{
+    switch (MessageBoxW(window, L"Save changes to the current scene?", L"EG Engine",
+                        MB_YESNOCANCEL | MB_ICONWARNING)) {
+    case IDYES: return eg::editor::UnsavedChoice::Save;
+    case IDNO: return eg::editor::UnsavedChoice::Discard;
+    default: return eg::editor::UnsavedChoice::Cancel;
+    }
+}
 
 void ReleaseRenderTarget()
 {
@@ -150,6 +182,10 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         if ((wParam & 0xfff0U) == SC_KEYMENU)
             return 0;
         break;
+    case WM_CLOSE:
+        if (g_editor != nullptr && g_scene != nullptr && !g_editor->ConfirmDiscard(*g_scene))
+            return 0;
+        break;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -235,6 +271,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     eg::Scene scene;
     eg::editor::EditorPanels editor;
     g_editor = &editor;
+    g_scene = &scene;
+    editor.SetFileDialogs({
+        [window] { return ChooseSceneFile(window, false); },
+        [window] { return ChooseSceneFile(window, true); },
+        [window] { return ConfirmUnsaved(window); },
+    });
+    std::wstring title;
     MSG message{};
     bool running = true;
     while (running) {
@@ -248,6 +291,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         }
         if (!running)
             break;
+
+        editor.ProcessFileActions(scene);
+        const std::wstring newTitle =
+            (editor.ScenePath().empty() ? std::wstring(L"Untitled") : editor.ScenePath().filename().wstring()) +
+            (editor.HasUnsavedChanges(scene) ? L"*" : L"") + L" - EG Engine";
+        if (newTitle != title) {
+            title = newTitle;
+            SetWindowTextW(window, title.c_str());
+        }
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
@@ -282,6 +334,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     g_imguiReady = false;
     g_editor = nullptr;
+    g_scene = nullptr;
     if (g_cursorCaptured) {
         ClipCursor(nullptr);
         while (ShowCursor(TRUE) < 0) {}
@@ -291,7 +344,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     ReleaseGraphicsDevice();
-    DestroyWindow(window);
+    if (IsWindow(window))
+        DestroyWindow(window);
     UnregisterClassW(className, instance);
     return 0;
 }

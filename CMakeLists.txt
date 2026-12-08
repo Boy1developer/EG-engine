@@ -28,13 +28,34 @@ if(WIN32 AND MSVC)
     endfunction()
 endif()
 
+include(FetchContent)
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 add_library(eg_engine_core
     src/engine/Scene.cpp
+    src/engine/SceneSerializer.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
+target_link_libraries(eg_engine_core PRIVATE nlohmann_json::nlohmann_json)
+
+option(EG_ENGINE_BUILD_TESTS "Build the core and history tests" ON)
+if(EG_ENGINE_BUILD_TESTS)
+    enable_testing()
+    add_executable(eg_engine_tests
+        tests/CoreTests.cpp
+        src/editor/EditorHistory.cpp
+    )
+    target_link_libraries(eg_engine_tests PRIVATE eg_engine_core)
+    add_test(NAME eg_engine_tests COMMAND eg_engine_tests)
+endif()
 
 if(EG_ENGINE_FETCH_IMGUI)
-    include(FetchContent)
     FetchContent_Declare(
         imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -91,6 +112,7 @@ if(EG_ENGINE_FETCH_IMGUI)
             dxgi
             dwmapi
             imm32
+            comdlg32
         )
         if(MSVC)
             target_link_libraries(eg_engine_editor PRIVATE d3dcompiler)

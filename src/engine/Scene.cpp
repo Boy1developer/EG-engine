@@ -47,4 +47,20 @@ const SceneObject* Scene::FindObject(const std::uint64_t id) const
     return it == m_objects.end() ? nullptr : &*it;
 }
 
+void Scene::SetObjects(std::vector<SceneObject> objects)
+{
+    m_objects = std::move(objects);
+    for (const SceneObject& object : m_objects)
+        m_nextId = (std::max)(m_nextId, object.id + 1);
+}
+
+void Scene::Load(std::vector<SceneObject> objects, const std::uint64_t nextId,
+                 const std::uint32_t cubeCount, const std::uint32_t capsuleCount)
+{
+    m_nextId = (std::max)(nextId, std::uint64_t{1});
+    m_cubeCount = cubeCount;
+    m_capsuleCount = capsuleCount;
+    SetObjects(std::move(objects));
+}
+
 } // namespace eg

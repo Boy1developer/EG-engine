@@ -7,6 +7,9 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <cstdint>
+#include <vector>
+
 namespace eg::editor {
 
 class SceneViewportRenderer {
@@ -21,6 +24,10 @@ public:
                 const EditorCamera& camera);
     std::uint64_t Pick(const Scene& scene, float screenX, float screenY,
                        float viewportX, float viewportY, float width, float height) const;
+    // Objects whose screen bounds touch the rectangle between two screen points.
+    std::vector<std::uint64_t> PickRect(const Scene& scene, float x0, float y0, float x1, float y1,
+                                        float viewportX, float viewportY,
+                                        float width, float height) const;
     void DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
                        float viewportWidth, float viewportHeight);
     void ApplySelectionTransform(SceneObject& object, const SceneObject& primary,

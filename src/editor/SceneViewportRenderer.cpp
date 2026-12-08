@@ -144,6 +144,21 @@ bool RayCapsule(DirectX::XMFLOAT3 origin, DirectX::XMFLOAT3 direction, float& hi
     hit=nearest;
     return nearest < FLT_MAX;
 }
+
+// Euler angles in degrees, applied X then Y then Z: the same order ImGuizmo uses when
+// it decomposes a matrix, so gizmo edits round-trip without jumping.
+XMMATRIX RotationMatrix(const Vec3& degrees)
+{
+    return XMMatrixRotationX(XMConvertToRadians(degrees.x)) *
+           XMMatrixRotationY(XMConvertToRadians(degrees.y)) *
+           XMMatrixRotationZ(XMConvertToRadians(degrees.z));
+}
+
+XMMATRIX WorldMatrix(const Transform& t)
+{
+    return XMMatrixScaling(t.scale.x, t.scale.y, t.scale.z) * RotationMatrix(t.rotation) *
+           XMMatrixTranslation(t.position.x, t.position.y, t.position.z);
+}
 } // namespace
 
 bool SceneViewportRenderer::Initialize(ID3D11Device* device)
@@ -210,7 +225,7 @@ void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,i
     m_cameraPosition={cameraPosition.x,cameraPosition.y,cameraPosition.z};
     ctx->IASetInputLayout(m_inputLayout.Get());ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(m_vertexShader.Get(),nullptr,0);ctx->PSSetShader(m_pixelShader.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,m_constants.GetAddressOf());
     for(const auto& obj:scene.Objects()){
-        const XMMATRIX world=XMMatrixScaling(obj.transform.scale.x,obj.transform.scale.y,obj.transform.scale.z)*XMMatrixRotationRollPitchYaw(XMConvertToRadians(obj.transform.rotation.x),XMConvertToRadians(obj.transform.rotation.y),XMConvertToRadians(obj.transform.rotation.z))*XMMatrixTranslation(obj.transform.position.x,obj.transform.position.y,obj.transform.position.z);
+        const XMMATRIX world=WorldMatrix(obj.transform);
         Constants constants{};XMStoreFloat4x4(&constants.worldViewProjection,XMMatrixTranspose(world*view*proj));ctx->UpdateSubresource(m_constants.Get(),0,nullptr,&constants,0,0);
         const Mesh& mesh=obj.type==ObjectType::Cube?m_cube:m_capsule;const UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);ctx->IASetIndexBuffer(mesh.indices.Get(),DXGI_FORMAT_R32_UINT,0);ctx->DrawIndexed(mesh.indexCount,0,0);
     }
@@ -239,9 +254,7 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene,float screenX,float
     for(const SceneObject& object:scene.Objects()) {
         const auto& t=object.transform;
         if(std::abs(t.scale.x)<1.0e-6F||std::abs(t.scale.y)<1.0e-6F||std::abs(t.scale.z)<1.0e-6F) continue;
-        const XMMATRIX world=XMMatrixScaling(t.scale.x,t.scale.y,t.scale.z)*
-            XMMatrixRotationRollPitchYaw(XMConvertToRadians(t.rotation.x),XMConvertToRadians(t.rotation.y),XMConvertToRadians(t.rotation.z))*
-            XMMatrixTranslation(t.position.x,t.position.y,t.position.z);
+        const XMMATRIX world=WorldMatrix(t);
         const XMMATRIX inverseWorld=XMMatrixInverse(nullptr,world);
         XMFLOAT3 localOrigin{},localDirection{};
         XMStoreFloat3(&localOrigin,XMVector3TransformCoord(worldOrigin,inverseWorld));
@@ -259,6 +272,36 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene,float screenX,float
         if(worldHit>=0.0F&&worldHit<nearestWorld){nearestWorld=worldHit;selected=object.id;}
     }
     return selected;
+}
+
+std::vector<std::uint64_t> SceneViewportRenderer::PickRect(const Scene& scene, float x0, float y0,
+    float x1, float y1, float viewportX, float viewportY, float width, float height) const
+{
+    std::vector<std::uint64_t> result;
+    if (width <= 0.0F || height <= 0.0F) return result;
+    const float left = (std::min)(x0, x1), right = (std::max)(x0, x1);
+    const float top = (std::min)(y0, y1), bottom = (std::max)(y0, y1);
+    const XMMATRIX viewProjection = XMLoadFloat4x4(&m_view) * XMLoadFloat4x4(&m_projection);
+    for (const SceneObject& object : scene.Objects()) {
+        // Screen rectangle around the corners of the object's local bounds.
+        const float halfHeight = object.type == ObjectType::Cube ? 0.5F : 1.0F;
+        const XMMATRIX transform = WorldMatrix(object.transform) * viewProjection;
+        float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
+        for (int corner = 0; corner < 8; ++corner) {
+            XMFLOAT4 clip{};
+            XMStoreFloat4(&clip, XMVector4Transform(XMVectorSet(
+                (corner & 1) ? 0.5F : -0.5F, (corner & 2) ? halfHeight : -halfHeight,
+                (corner & 4) ? 0.5F : -0.5F, 1.0F), transform));
+            if (clip.w <= 1.0e-5F) continue; // Behind the camera.
+            const float x = viewportX + (clip.x / clip.w * 0.5F + 0.5F) * width;
+            const float y = viewportY + (0.5F - clip.y / clip.w * 0.5F) * height;
+            minX = (std::min)(minX, x); maxX = (std::max)(maxX, x);
+            minY = (std::min)(minY, y); maxY = (std::max)(maxY, y);
+        }
+        if (minX <= right && maxX >= left && minY <= bottom && maxY >= top)
+            result.push_back(object.id);
+    }
+    return result;
 }
 
 void SceneViewportRenderer::DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
@@ -306,10 +349,11 @@ void SceneViewportRenderer::ApplySelectionTransform(SceneObject& object, const S
         (std::abs(primaryBefore.scale.y) < 1.0e-5F ? 1.0F : primaryBefore.scale.y);
     const float scaleRatioZ = primary.transform.scale.z /
         (std::abs(primaryBefore.scale.z) < 1.0e-5F ? 1.0F : primaryBefore.scale.z);
-    const XMMATRIX rotationDelta = XMMatrixRotationRollPitchYaw(
-        XMConvertToRadians(primary.transform.rotation.x - primaryBefore.rotation.x),
-        XMConvertToRadians(primary.transform.rotation.y - primaryBefore.rotation.y),
-        XMConvertToRadians(primary.transform.rotation.z - primaryBefore.rotation.z));
+    // World-space rotation that takes the primary object from its old to its new orientation.
+    const bool rotated = !(primary.transform.rotation == primaryBefore.rotation);
+    const XMMATRIX rotationDelta = rotated
+        ? XMMatrixTranspose(RotationMatrix(primaryBefore.rotation)) * RotationMatrix(primary.transform.rotation)
+        : XMMatrixIdentity();
     XMVECTOR offset = XMVectorSet(previousOffset.x * scaleRatioX,
                                   previousOffset.y * scaleRatioY,
                                   previousOffset.z * scaleRatioZ, 0.0F);
@@ -319,9 +363,14 @@ void SceneViewportRenderer::ApplySelectionTransform(SceneObject& object, const S
     object.transform.position = {groupPivot.x + translationDelta.x + rotatedOffset.x,
                                  groupPivot.y + translationDelta.y + rotatedOffset.y,
                                  groupPivot.z + translationDelta.z + rotatedOffset.z};
-    object.transform.rotation = {objectBefore.rotation.x + primary.transform.rotation.x - primaryBefore.rotation.x,
-                                 objectBefore.rotation.y + primary.transform.rotation.y - primaryBefore.rotation.y,
-                                 objectBefore.rotation.z + primary.transform.rotation.z - primaryBefore.rotation.z};
+    object.transform.rotation = objectBefore.rotation;
+    if (rotated) {
+        XMFLOAT4X4 combined{};
+        XMStoreFloat4x4(&combined, RotationMatrix(objectBefore.rotation) * rotationDelta);
+        float translation[3]{}, rotation[3]{}, scale[3]{};
+        ImGuizmo::DecomposeMatrixToComponents(&combined._11, translation, rotation, scale);
+        object.transform.rotation = {rotation[0], rotation[1], rotation[2]};
+    }
     object.transform.scale = {objectBefore.scale.x * scaleRatioX,
                               objectBefore.scale.y * scaleRatioY,
                               objectBefore.scale.z * scaleRatioZ};
@@ -332,11 +381,7 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object,float viewportX,float
                                        bool snapEnabled,float moveSnap,float rotateSnap,float scaleSnap)
 {
     if(width<=0.0F||height<=0.0F) return false;
-    const auto& t=object.transform;
-    const XMMATRIX world=XMMatrixScaling(t.scale.x,t.scale.y,t.scale.z)*
-        XMMatrixRotationRollPitchYaw(XMConvertToRadians(t.rotation.x),XMConvertToRadians(t.rotation.y),XMConvertToRadians(t.rotation.z))*
-        XMMatrixTranslation(t.position.x,t.position.y,t.position.z);
-    XMFLOAT4X4 objectMatrix{}; XMStoreFloat4x4(&objectMatrix,world);
+    XMFLOAT4X4 objectMatrix{}; XMStoreFloat4x4(&objectMatrix,WorldMatrix(object.transform));
     ImGuizmo::SetOrthographic(m_orthographic);
     ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
     ImGuizmo::SetRect(viewportX,viewportY,width,height);

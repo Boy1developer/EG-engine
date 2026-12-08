@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules, rendered by the initial Direct3D 11 renderer. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent Engine integration, Jolt physics, scene persistence, and Event Sheet scripting remain planned work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules, rendered by the initial Direct3D 11 renderer. The editor supports object picking, ImGuizmo transform tools, multi-selection with box selection, undo/redo for all scene edits, scene saving and loading, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent Engine integration, Jolt physics, and Event Sheet scripting remain planned work.
 
 ---
 
@@ -49,7 +49,9 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Click a mesh in the viewport to select it; Ctrl/Shift selection is available for working with multiple objects, and the object list and properties inspector stay synchronized.
 - Use the Q/Hand, W/Move, E/Rotate, R/Scale, and T/Universal toolbar tools; Local/Global space, Pivot/Center options, and configurable transform snapping are available.
 - Select multiple objects with Ctrl-click or a Shift range in the hierarchy; transform the selection together in the viewport.
-- Undo/redo completed gizmo transform drags with Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Ctrl+D duplicates the selection and Delete removes it.
+- Undo/redo every scene edit (create, delete, duplicate, rename, property and gizmo changes) with Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Ctrl+D duplicates the selection and Delete removes it.
+- Drag across the viewport to box-select; hold Ctrl or Shift to add to the selection.
+- Save and open scenes as `.egscene` files (JSON) from the File menu or with Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S. Unsaved changes are confirmed before they are discarded.
 - Right mouse + WASD flies the camera; Q/E move vertically, Shift increases speed, and Ctrl/Alt slows down. Scroll while flying adjusts speed; the viewport shows the updated speed briefly.
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
@@ -61,7 +63,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Integrate Diligent Engine as the production 3D renderer.
 - Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
-- Scene saving, loading, and additional object types.
+- Additional object types.
 
 ---
 
@@ -85,7 +87,7 @@ You can also run the same workflow manually from the **Actions** tab by choosing
 - Windows 64-bit
 - CMake 3.24 or newer
 - Python available as `python`
-- Internet access during the first build to fetch Dear ImGui, ImGuizmo, and DirectXMath
+- Internet access during the first build to fetch Dear ImGui, ImGuizmo, DirectXMath, and nlohmann/json
 
 To build locally without Visual Studio, the PowerShell helper uses Zig as the C++ compiler and Ninja as the build tool. Install them for your user account with:
 
@@ -137,6 +139,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | `assets/` | Engine logo and Windows icon |
 | `resources/` | Windows icon resource template |
 | `scripts/` | Local build helper |
+| `tests/` | Scene file and undo/redo tests (run with `ctest`) |
 | `CMakeLists.txt` | CMake project and dependencies |
 
 ---
@@ -166,10 +169,11 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Add right mouse plus WASD fly-camera controls
 - [x] Add editor camera navigation, projection settings, and view orientation controls
 - [x] Add scene gizmo toolbar, snapping, multi-selection, and transform undo/redo
-- [ ] Add box selection and undo/redo coverage for object creation, deletion, duplication, and property edits; add custom axis-hover and drag-delta feedback beyond ImGuizmo's built-in visuals
+- [x] Add box selection and undo/redo coverage for object creation, deletion, duplication, and property edits
+- [ ] Add custom axis-hover and drag-delta feedback beyond ImGuizmo's built-in visuals
 - [ ] Integrate Diligent Engine as the production renderer
 - [ ] Connect Jolt Physics to scene objects
-- [ ] Save and load scenes
+- [x] Save and load scenes
 - [ ] Add Event Sheet editing
 - [ ] Add optional C++ scripting support
 - [ ] Add more object types and editor tools

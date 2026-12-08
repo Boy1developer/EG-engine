@@ -24,6 +24,11 @@ jobs:
       - name: Build release executable
         run: cmake --build build --config Release --target eg_engine_editor --parallel
 
+      - name: Run tests
+        run: |
+          cmake --build build --config Release --target eg_engine_tests --parallel
+          ctest --test-dir build -C Release --output-on-failure
+
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:

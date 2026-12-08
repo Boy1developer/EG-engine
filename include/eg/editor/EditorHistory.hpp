@@ -3,45 +3,31 @@
 #include <eg/engine/Scene.hpp>
 
 #include <cstddef>
-#include <cstdint>
-#include <memory>
+#include <deque>
 #include <vector>
 
 namespace eg::editor {
-
-class EditorCommand {
-public:
-    virtual ~EditorCommand() = default;
-    virtual void Undo(Scene& scene) const = 0;
-    virtual void Redo(Scene& scene) const = 0;
-};
 
 struct TransformState {
     std::uint64_t objectId = 0;
     Transform transform{};
 };
 
-class TransformCommand final : public EditorCommand {
-public:
-    TransformCommand(std::vector<TransformState> before, std::vector<TransformState> after);
-    void Undo(Scene& scene) const override;
-    void Redo(Scene& scene) const override;
-
-private:
-    static void Apply(Scene& scene, const std::vector<TransformState>& states);
-    std::vector<TransformState> m_before;
-    std::vector<TransformState> m_after;
-};
-
+// Snapshot-based undo/redo. Call Commit after an edit has finished; every kind of
+// change (create, delete, duplicate, rename, properties, gizmo) is covered the same way.
 class EditorHistory {
 public:
     explicit EditorHistory(std::size_t capacity = 128) : m_capacity(capacity) {}
-    void Push(std::vector<TransformState> before, std::vector<TransformState> after);
+
+    // Forgets all history and starts from the current scene.
+    void Reset(const Scene& scene);
+    // Records an undo step if the scene differs from the last recorded state.
+    bool Commit(const Scene& scene);
     bool Undo(Scene& scene);
     bool Redo(Scene& scene);
 
 private:
-    std::vector<std::unique_ptr<EditorCommand>> m_commands;
+    std::deque<std::vector<SceneObject>> m_states;
     std::size_t m_cursor = 0;
     std::size_t m_capacity;
 };

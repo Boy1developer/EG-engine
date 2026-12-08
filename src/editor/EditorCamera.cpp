@@ -50,16 +50,17 @@ Vec3 EditorCamera::Forward() const
 
 Vec3 EditorCamera::Right() const
 {
-    return Normalize({std::cos(m_yaw), 0.0F, std::sin(m_yaw)});
+    // Screen-right for the left-handed view matrix used by the renderer.
+    return Normalize({-std::cos(m_yaw), 0.0F, -std::sin(m_yaw)});
 }
 
 Vec3 EditorCamera::Up() const
 {
     const Vec3 forward = Forward();
     const Vec3 right = Right();
-    return Normalize({right.y * forward.z - right.z * forward.y,
-                      right.z * forward.x - right.x * forward.z,
-                      right.x * forward.y - right.y * forward.x});
+    return Normalize({forward.y * right.z - forward.z * right.y,
+                      forward.z * right.x - forward.x * right.z,
+                      forward.x * right.y - forward.y * right.x});
 }
 
 void EditorCamera::SetSpeed(const float speed)
@@ -172,7 +173,7 @@ void EditorCamera::Update(const CameraInput& input)
 
     const float verticalDelta = m_settings.invertY ? input.mouseDeltaY : -input.mouseDeltaY;
     if (m_flying) {
-        m_yaw += input.mouseDeltaX * m_settings.mouseSensitivity;
+        m_yaw -= input.mouseDeltaX * m_settings.mouseSensitivity;
         m_pitch = std::clamp(m_pitch + verticalDelta * m_settings.mouseSensitivity,
                               kMinimumPitch, kMaximumPitch);
 
@@ -207,7 +208,7 @@ void EditorCamera::Update(const CameraInput& input)
     }
 
     if (m_orbiting) {
-        m_yaw += input.mouseDeltaX * m_settings.orbitSensitivity;
+        m_yaw -= input.mouseDeltaX * m_settings.orbitSensitivity;
         m_pitch = std::clamp(m_pitch + verticalDelta * m_settings.orbitSensitivity,
                               kMinimumPitch, kMaximumPitch);
         UpdateOrbitPosition();

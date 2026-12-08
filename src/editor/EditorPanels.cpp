@@ -1,5 +1,7 @@
 #include <eg/editor/EditorPanels.hpp>
 
+#include <eg/engine/SceneSerializer.hpp>
+
 #include <imgui.h>
 #include <ImGuizmo.h>
 
@@ -40,8 +42,237 @@ void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
     m_rawMouseDeltaY += deltaY;
 }
 
+bool EditorPanels::IsSelected(const std::uint64_t id) const
+{
+    return std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), id) != m_selectedObjectIds.end();
+}
+
+void EditorPanels::SelectOnly(const std::uint64_t id)
+{
+    ClearSelection();
+    if (id != 0) {
+        m_selectedObjectId = id;
+        m_selectedObjectIds = {id};
+    }
+}
+
+void EditorPanels::ToggleSelection(const std::uint64_t id)
+{
+    if (id == 0)
+        return;
+    const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), id);
+    if (it == m_selectedObjectIds.end()) {
+        m_selectedObjectIds.push_back(id);
+        m_selectedObjectId = id;
+        return;
+    }
+    m_selectedObjectIds.erase(it);
+    if (m_selectedObjectId == id)
+        m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+}
+
+void EditorPanels::ClearSelection()
+{
+    m_selectedObjectId = 0;
+    m_selectedObjectIds.clear();
+}
+
+void EditorPanels::PruneSelection(const Scene& scene)
+{
+    std::erase_if(m_selectedObjectIds,
+                  [&scene](const std::uint64_t id) { return scene.FindObject(id) == nullptr; });
+    if (!IsSelected(m_selectedObjectId))
+        m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+}
+
+void EditorPanels::AddObject(Scene& scene, const ObjectType type)
+{
+    SelectOnly(scene.AddObject(type).id);
+}
+
+void EditorPanels::DuplicateSelection(Scene& scene)
+{
+    // Copy by value first: AddObject can reallocate the object list.
+    std::vector<SceneObject> originals;
+    for (const SceneObject& object : scene.Objects())
+        if (IsSelected(object.id))
+            originals.push_back(object);
+    if (originals.empty())
+        return;
+
+    const std::uint64_t primary = m_selectedObjectId;
+    std::uint64_t primaryCopy = 0;
+    std::vector<std::uint64_t> copies;
+    for (const SceneObject& original : originals) {
+        SceneObject& copy = scene.AddObject(original.type);
+        copy.transform = original.transform;
+        copy.transform.position.x += 1.0F;
+        copies.push_back(copy.id);
+        if (original.id == primary)
+            primaryCopy = copy.id;
+    }
+    m_selectedObjectIds = std::move(copies);
+    m_selectedObjectId = primaryCopy != 0 ? primaryCopy : m_selectedObjectIds.back();
+}
+
+void EditorPanels::DeleteSelection(Scene& scene)
+{
+    for (const std::uint64_t id : m_selectedObjectIds)
+        scene.RemoveObject(id);
+    ClearSelection();
+}
+
+void EditorPanels::Undo(Scene& scene)
+{
+    if (m_history.Undo(scene))
+        PruneSelection(scene);
+}
+
+void EditorPanels::Redo(Scene& scene)
+{
+    if (m_history.Redo(scene))
+        PruneSelection(scene);
+}
+
+void EditorPanels::ResetDocument(const Scene& scene)
+{
+    ClearSelection();
+    m_gizmoBefore.clear();
+    m_gizmoWasUsing = false;
+    m_boxPending = false;
+    m_history.Reset(scene);
+    m_historyReady = true;
+    m_savedObjects = scene.Objects();
+}
+
+bool EditorPanels::Save(Scene& scene, const bool chooseNewPath)
+{
+    std::filesystem::path path = m_scenePath;
+    if (chooseNewPath || path.empty()) {
+        if (!m_dialogs.chooseSave)
+            return false;
+        const auto chosen = m_dialogs.chooseSave();
+        if (!chosen)
+            return false;
+        path = *chosen;
+    }
+    std::string error;
+    if (!SaveScene(scene, path, error)) {
+        m_status = "Save failed: " + error;
+        return false;
+    }
+    m_scenePath = std::move(path);
+    m_savedObjects = scene.Objects();
+    m_status = "Scene saved";
+    return true;
+}
+
+bool EditorPanels::ConfirmDiscard(Scene& scene)
+{
+    if (!HasUnsavedChanges(scene))
+        return true;
+    if (!m_dialogs.confirmUnsaved)
+        return false;
+    switch (m_dialogs.confirmUnsaved()) {
+    case UnsavedChoice::Save: return Save(scene, false);
+    case UnsavedChoice::Discard: return true;
+    case UnsavedChoice::Cancel: break;
+    }
+    return false;
+}
+
+void EditorPanels::ProcessFileActions(Scene& scene)
+{
+    const FileAction action = m_pendingFileAction;
+    m_pendingFileAction = FileAction::None;
+    switch (action) {
+    case FileAction::None:
+        break;
+    case FileAction::Save:
+        Save(scene, false);
+        break;
+    case FileAction::SaveAs:
+        Save(scene, true);
+        break;
+    case FileAction::New:
+        if (ConfirmDiscard(scene)) {
+            scene = Scene{};
+            m_scenePath.clear();
+            ResetDocument(scene);
+            m_status.clear();
+        }
+        break;
+    case FileAction::Open: {
+        if (!m_dialogs.chooseOpen || !ConfirmDiscard(scene))
+            break;
+        const auto chosen = m_dialogs.chooseOpen();
+        if (!chosen)
+            break;
+        std::string error;
+        if (!LoadScene(scene, *chosen, error)) {
+            m_status = "Open failed: " + error;
+            break;
+        }
+        m_scenePath = *chosen;
+        ResetDocument(scene);
+        m_status = "Scene loaded";
+        break;
+    }
+    }
+}
+
+void EditorPanels::DrawMenuBar(Scene& scene)
+{
+    if (!ImGui::BeginMenuBar())
+        return;
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("New", "Ctrl+N")) m_pendingFileAction = FileAction::New;
+        if (ImGui::MenuItem("Open...", "Ctrl+O")) m_pendingFileAction = FileAction::Open;
+        if (ImGui::MenuItem("Save", "Ctrl+S")) m_pendingFileAction = FileAction::Save;
+        if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) m_pendingFileAction = FileAction::SaveAs;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        const bool hasSelection = !m_selectedObjectIds.empty();
+        if (ImGui::MenuItem("Undo", "Ctrl+Z")) Undo(scene);
+        if (ImGui::MenuItem("Redo", "Ctrl+Y")) Redo(scene);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSelection)) DuplicateSelection(scene);
+        if (ImGui::MenuItem("Delete", "Del", false, hasSelection)) DeleteSelection(scene);
+        ImGui::EndMenu();
+    }
+    if (!m_status.empty())
+        ImGui::TextDisabled("%s", m_status.c_str());
+    ImGui::EndMenuBar();
+}
+
+void EditorPanels::HandleShortcuts(Scene& scene)
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    // Not while typing, dragging a value or gizmo, or flying (Ctrl+D would move and duplicate).
+    if (io.WantTextInput || ImGui::IsAnyItemActive() || m_gizmoWasUsing || m_camera.IsFlying() ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Right))
+        return;
+    const bool command = io.KeyCtrl || io.KeySuper;
+    const auto pressed = [](const ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
+    if (command) {
+        if (pressed(ImGuiKey_Z)) { if (io.KeyShift) Redo(scene); else Undo(scene); }
+        if (pressed(ImGuiKey_Y)) Redo(scene);
+        if (pressed(ImGuiKey_D)) DuplicateSelection(scene);
+        if (pressed(ImGuiKey_N)) m_pendingFileAction = FileAction::New;
+        if (pressed(ImGuiKey_O)) m_pendingFileAction = FileAction::Open;
+        if (pressed(ImGuiKey_S)) m_pendingFileAction = io.KeyShift ? FileAction::SaveAs : FileAction::Save;
+    }
+    if (pressed(ImGuiKey_Delete))
+        DeleteSelection(scene);
+}
+
 void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
+    if (!m_historyReady) {
+        m_history.Reset(scene);
+        m_historyReady = true;
+    }
     ImGuizmo::BeginFrame();
     const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(mainViewport->WorkPos);
@@ -50,8 +281,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0F);
     constexpr ImGuiWindowFlags rootFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings;
+        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
+    DrawMenuBar(scene);
+    HandleShortcuts(scene);
 
     if (ImGui::BeginTable("EditorLayout", 3,
                           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
@@ -69,6 +302,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // Record one undo step once an interaction (drag, typing, gizmo) has finished.
+    if (!ImGui::IsAnyItemActive() && !m_gizmoWasUsing)
+        m_history.Commit(scene);
 }
 
 void EditorPanels::DrawObjectList(Scene& scene)
@@ -80,9 +317,9 @@ void EditorPanels::DrawObjectList(Scene& scene)
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
         if (ImGui::BeginMenu("Add Object")) {
             if (ImGui::MenuItem("Cube"))
-                m_selectedObjectId = scene.AddObject(ObjectType::Cube).id;
+                AddObject(scene, ObjectType::Cube);
             if (ImGui::MenuItem("Capsule"))
-                m_selectedObjectId = scene.AddObject(ObjectType::Capsule).id;
+                AddObject(scene, ObjectType::Capsule);
             ImGui::EndMenu();
         }
         ImGui::EndPopup();
@@ -92,20 +329,12 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::TextDisabled("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
     for (const auto& object : scene.Objects()) {
-        const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
-            m_selectedObjectIds.end() || object.id == m_selectedObjectId;
+        const bool selected = IsSelected(object.id);
         ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
-        if (ImGui::Selectable(object.name.c_str(), selected)) {
+        const std::string label = (object.name.empty() ? std::string("(unnamed)") : object.name) + "###row";
+        if (ImGui::Selectable(label.c_str(), selected)) {
             if (ImGui::GetIO().KeyCtrl) {
-                const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id);
-                if (it == m_selectedObjectIds.end()) {
-                    m_selectedObjectIds.push_back(object.id);
-                    m_selectedObjectId = object.id;
-                } else {
-                    m_selectedObjectIds.erase(it);
-                    if (m_selectedObjectId == object.id)
-                        m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
-                }
+                ToggleSelection(object.id);
             } else if (ImGui::GetIO().KeyShift && m_selectedObjectId != 0) {
                 auto first = std::find_if(scene.Objects().begin(), scene.Objects().end(),
                     [this](const SceneObject& entry) { return entry.id == m_selectedObjectId; });
@@ -117,8 +346,7 @@ void EditorPanels::DrawObjectList(Scene& scene)
                     for (auto it = first; it <= last; ++it) m_selectedObjectIds.push_back(it->id);
                 }
             } else {
-                m_selectedObjectId = object.id;
-                m_selectedObjectIds = {object.id};
+                SelectOnly(object.id);
             }
         }
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
@@ -232,28 +460,6 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
             input.moveUp = ImGui::IsKeyDown(ImGuiKey_E);
         }
         m_camera.Update(input);
-        if (cameraInputAllowed && viewportHovered) {
-            const bool command = io.KeyCtrl || io.KeySuper;
-            if (command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) m_history.Redo(scene);
-            else if (command && ImGui::IsKeyPressed(ImGuiKey_Z)) m_history.Undo(scene);
-            if (command && ImGui::IsKeyPressed(ImGuiKey_Y)) m_history.Redo(scene);
-            if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
-                if (SceneObject* original = scene.FindObject(m_selectedObjectId)) {
-                    SceneObject& copy = scene.AddObject(original->type);
-                    copy.transform = original->transform;
-                    copy.transform.position.x += 1.0F;
-                    m_selectedObjectId = copy.id;
-                    m_selectedObjectIds = {copy.id};
-                }
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
-                const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
-                    ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
-                for (const std::uint64_t id : ids) scene.RemoveObject(id);
-                m_selectedObjectId = 0;
-                m_selectedObjectIds.clear();
-            }
-        }
         m_rawMouseDeltaX = 0.0F;
         m_rawMouseDeltaY = 0.0F;
 
@@ -326,40 +532,48 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
                         }
                     }
                 }
-                const bool usingGizmoAfter = gizmoStillUsing;
-                if (!usingGizmoAfter && m_gizmoWasUsing) {
-                    std::vector<TransformState> after;
-                    for (const TransformState& before : m_gizmoBefore) {
-                        if (const SceneObject* item = scene.FindObject(before.objectId))
-                            after.push_back({before.objectId, item->transform});
-                    }
-                    m_history.Push(m_gizmoBefore, std::move(after));
-                    m_gizmoBefore.clear();
-                }
-                m_gizmoWasUsing = usingGizmoAfter;
+                m_gizmoWasUsing = gizmoStillUsing;
             }
         }
+        if (!scene.FindObject(m_selectedObjectId) || m_gizmoMode == GizmoMode::Hand)
+            m_gizmoWasUsing = false;
+        // Left button: a click picks one object, a drag selects everything inside the box.
         if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
-            !input.alt && !input.control && !io.KeyShift && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
-            const ImVec2 mouse = io.MousePos;
-            m_selectedObjectId = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
-                                               viewportPosition.y, size.x, size.y);
-            m_selectedObjectIds = m_selectedObjectId == 0
-                ? std::vector<std::uint64_t>{} : std::vector<std::uint64_t>{m_selectedObjectId};
+            !input.alt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+            m_boxPending = true;
+            m_boxStartX = io.MousePos.x;
+            m_boxStartY = io.MousePos.y;
         }
-        if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
-            (input.control || io.KeyShift) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
-            const ImVec2 mouse = io.MousePos;
-            const std::uint64_t hit = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
-                                                     viewportPosition.y, size.x, size.y);
-            const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
-            if (hit != 0 && it == m_selectedObjectIds.end()) {
-                m_selectedObjectIds.push_back(hit);
-                m_selectedObjectId = hit;
-            } else if (it != m_selectedObjectIds.end()) {
-                m_selectedObjectIds.erase(it);
-                if (m_selectedObjectId == hit)
-                    m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+        if (m_boxPending) {
+            const float endX = std::clamp(io.MousePos.x, viewportPosition.x, viewportBottomRight.x);
+            const float endY = std::clamp(io.MousePos.y, viewportPosition.y, viewportBottomRight.y);
+            const bool dragged = std::abs(endX - m_boxStartX) > 4.0F || std::abs(endY - m_boxStartY) > 4.0F;
+            const bool additive = io.KeyCtrl || io.KeyShift;
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                if (dragged) {
+                    const ImVec2 from((std::min)(m_boxStartX, endX), (std::min)(m_boxStartY, endY));
+                    const ImVec2 to((std::max)(m_boxStartX, endX), (std::max)(m_boxStartY, endY));
+                    ImDrawList* drawList = ImGui::GetWindowDrawList();
+                    drawList->AddRectFilled(from, to, IM_COL32(80, 150, 235, 40));
+                    drawList->AddRect(from, to, IM_COL32(110, 175, 255, 220));
+                }
+            } else {
+                m_boxPending = false;
+                if (dragged) {
+                    if (!additive)
+                        ClearSelection();
+                    for (const std::uint64_t id : viewport.PickRect(scene, m_boxStartX, m_boxStartY,
+                             endX, endY, viewportPosition.x, viewportPosition.y, size.x, size.y))
+                        if (!IsSelected(id))
+                            ToggleSelection(id);
+                } else {
+                    const std::uint64_t hit = viewport.Pick(scene, endX, endY, viewportPosition.x,
+                                                            viewportPosition.y, size.x, size.y);
+                    if (additive)
+                        ToggleSelection(hit);
+                    else
+                        SelectOnly(hit);
+                }
             }
         }
 
@@ -392,6 +606,8 @@ void EditorPanels::DrawProperties(Scene& scene)
 
     ImGui::TextUnformatted("Properties");
     ImGui::Separator();
+    // Widget state must not carry over from one object to another.
+    ImGui::PushID(static_cast<int>(object->id & 0x7fffffff));
     char name[256]{};
     const auto nameLength = object->name.size() < sizeof(name) - 1 ? object->name.size() : sizeof(name) - 1;
     object->name.copy(name, nameLength);
@@ -418,6 +634,7 @@ void EditorPanels::DrawProperties(Scene& scene)
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
+    ImGui::PopID();
     ImGui::EndChild();
 }
 

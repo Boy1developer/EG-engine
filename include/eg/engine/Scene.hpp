@@ -15,12 +15,16 @@ struct Vec3 {
     float x = 0.0F;
     float y = 0.0F;
     float z = 0.0F;
+
+    friend bool operator==(const Vec3&, const Vec3&) = default;
 };
 
 struct Transform {
     Vec3 position{};
     Vec3 rotation{};
     Vec3 scale{1.0F, 1.0F, 1.0F};
+
+    friend bool operator==(const Transform&, const Transform&) = default;
 };
 
 struct SceneObject {
@@ -28,6 +32,8 @@ struct SceneObject {
     ObjectType type = ObjectType::Cube;
     std::string name;
     Transform transform{};
+
+    friend bool operator==(const SceneObject&, const SceneObject&) = default;
 };
 
 class Scene {
@@ -39,6 +45,15 @@ public:
 
     std::vector<SceneObject>& Objects() { return m_objects; }
     const std::vector<SceneObject>& Objects() const { return m_objects; }
+
+    // Replaces the object list (undo/redo). IDs already handed out are never reused.
+    void SetObjects(std::vector<SceneObject> objects);
+    // Replaces the whole scene, including the ID and name counters (scene loading).
+    void Load(std::vector<SceneObject> objects, std::uint64_t nextId,
+              std::uint32_t cubeCount, std::uint32_t capsuleCount);
+    std::uint64_t NextId() const { return m_nextId; }
+    std::uint32_t CubeCount() const { return m_cubeCount; }
+    std::uint32_t CapsuleCount() const { return m_capsuleCount; }
 
 private:
     std::vector<SceneObject> m_objects;
