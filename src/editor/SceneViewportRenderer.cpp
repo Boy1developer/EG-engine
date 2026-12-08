@@ -70,6 +70,24 @@ void BuildCapsule(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)
     }
 }
 
+void BuildSphere(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices)
+{
+    constexpr int slices = 32;
+    constexpr int rings = 16;
+    for (int ring = 0; ring <= rings; ++ring) {
+        const float latitude = -XM_PIDIV2 + XM_PI * static_cast<float>(ring) / rings;
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            XMFLOAT3 normal{std::cos(latitude)*std::cos(angle), std::sin(latitude), std::cos(latitude)*std::sin(angle)};
+            vertices.push_back({{normal.x*0.5F, normal.y*0.5F, normal.z*0.5F}, normal});
+        }
+    }
+    for (int r = 0; r < rings; ++r) for (int s = 0; s < slices; ++s) {
+        const uint32_t a = static_cast<uint32_t>(r*(slices+1)+s), b=a+slices+1;
+        indices.insert(indices.end(), {a,b,a+1,a+1,b,b+1});
+    }
+}
+
 bool MakeMesh(ID3D11Device* device, const std::vector<Vertex>& vertices,
               const std::vector<uint32_t>& indices, SceneViewportRenderer::Mesh& mesh)
 {
@@ -171,7 +189,9 @@ float4 PSMain(VSOut input) : SV_TARGET { float light=saturate(dot(normalize(inpu
     std::vector<Vertex> vertices; std::vector<uint32_t> indices;
     BuildCube(vertices,indices); if(!MakeMesh(device,vertices,indices,m_cube)) return false;
     vertices.clear(); indices.clear(); BuildCapsule(vertices,indices);
-    return MakeMesh(device,vertices,indices,m_capsule);
+    if(!MakeMesh(device,vertices,indices,m_capsule)) return false;
+    vertices.clear(); indices.clear(); BuildSphere(vertices,indices);
+    return MakeMesh(device,vertices,indices,m_sphere);
 }
 
 bool SceneViewportRenderer::CreateTarget(int width,int height)
@@ -212,7 +232,7 @@ void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,i
     for(const auto& obj:scene.Objects()){
         const XMMATRIX world=XMMatrixScaling(obj.transform.scale.x,obj.transform.scale.y,obj.transform.scale.z)*XMMatrixRotationRollPitchYaw(XMConvertToRadians(obj.transform.rotation.x),XMConvertToRadians(obj.transform.rotation.y),XMConvertToRadians(obj.transform.rotation.z))*XMMatrixTranslation(obj.transform.position.x,obj.transform.position.y,obj.transform.position.z);
         Constants constants{};XMStoreFloat4x4(&constants.worldViewProjection,XMMatrixTranspose(world*view*proj));ctx->UpdateSubresource(m_constants.Get(),0,nullptr,&constants,0,0);
-        const Mesh& mesh=obj.type==ObjectType::Cube?m_cube:m_capsule;const UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);ctx->IASetIndexBuffer(mesh.indices.Get(),DXGI_FORMAT_R32_UINT,0);ctx->DrawIndexed(mesh.indexCount,0,0);
+        const Mesh& mesh=obj.type==ObjectType::Cube?m_cube:obj.type==ObjectType::Sphere?m_sphere:m_capsule;const UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);ctx->IASetIndexBuffer(mesh.indices.Get(),DXGI_FORMAT_R32_UINT,0);ctx->DrawIndexed(mesh.indexCount,0,0);
     }
     ctx->OMSetRenderTargets(0,nullptr,nullptr);
 }
@@ -249,7 +269,9 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene,float screenX,float
         float localHit=0.0F;
         const bool hit=object.type==ObjectType::Cube
             ? RayBox(localOrigin,localDirection,{-0.5F,-0.5F,-0.5F},{0.5F,0.5F,0.5F},localHit)
-            : RayCapsule(localOrigin,localDirection,localHit);
+            : object.type==ObjectType::Sphere
+                ? RaySphere(localOrigin,localDirection,{0.0F,0.0F,0.0F},0.5F,localHit)
+                : RayCapsule(localOrigin,localDirection,localHit);
         if(!hit) continue;
         const XMVECTOR localPoint=XMVectorSet(localOrigin.x+localDirection.x*localHit,
                                                localOrigin.y+localDirection.y*localHit,

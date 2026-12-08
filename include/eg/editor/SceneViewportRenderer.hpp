@@ -51,6 +51,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> m_depthView;
     Mesh m_cube;
     Mesh m_capsule;
+    Mesh m_sphere;
     int m_width = 0;
     int m_height = 0;
     bool m_orthographic = false;

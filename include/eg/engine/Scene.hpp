@@ -9,6 +9,7 @@ namespace eg {
 enum class ObjectType : std::uint8_t {
     Cube,
     Capsule,
+    Sphere,
 };
 
 struct Vec3 {
@@ -45,6 +46,7 @@ private:
     std::uint64_t m_nextId = 1;
     std::uint32_t m_cubeCount = 0;
     std::uint32_t m_capsuleCount = 0;
+    std::uint32_t m_sphereCount = 0;
 };
 
 } // namespace eg

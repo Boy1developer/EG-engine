@@ -14,8 +14,10 @@ SceneObject& Scene::AddObject(const ObjectType type)
 
     if (type == ObjectType::Cube) {
         object.name = "Cube " + std::to_string(++m_cubeCount);
-    } else {
+    } else if (type == ObjectType::Capsule) {
         object.name = "Capsule " + std::to_string(++m_capsuleCount);
+    } else {
+        object.name = "Sphere " + std::to_string(++m_sphereCount);
     }
 
     m_objects.push_back(std::move(object));

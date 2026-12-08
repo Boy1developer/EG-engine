@@ -79,10 +79,18 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::Separator();
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
         if (ImGui::BeginMenu("Add Object")) {
+            const auto addObject = [this, &scene](const ObjectType type) {
+                // Copy the id by value; AddObject can reallocate the object list.
+                const std::uint64_t id = scene.AddObject(type).id;
+                m_selectedObjectId = id;
+                m_selectedObjectIds = {id};
+            };
             if (ImGui::MenuItem("Cube"))
-                m_selectedObjectId = scene.AddObject(ObjectType::Cube).id;
+                addObject(ObjectType::Cube);
             if (ImGui::MenuItem("Capsule"))
-                m_selectedObjectId = scene.AddObject(ObjectType::Capsule).id;
+                addObject(ObjectType::Capsule);
+            if (ImGui::MenuItem("Sphere"))
+                addObject(ObjectType::Sphere);
             ImGui::EndMenu();
         }
         ImGui::EndPopup();
