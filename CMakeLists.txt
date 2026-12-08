@@ -131,6 +131,14 @@ if(EG_ENGINE_FETCH_IMGUI)
     eg_engine_enable_strict_warnings(eg_editor_panels)
 
     if(WIN32)
+        add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
+        target_include_directories(eg_diligent_renderer PUBLIC include)
+        target_link_libraries(eg_diligent_renderer
+            PUBLIC eg_renderer_interface
+            PRIVATE Diligent-GraphicsEngineD3D11-static DirectXMath
+        )
+        eg_engine_enable_strict_warnings(eg_diligent_renderer)
+
         add_executable(eg_engine_editor WIN32
             src/editor/WinMain.cpp
             ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
@@ -139,6 +147,7 @@ if(EG_ENGINE_FETCH_IMGUI)
         target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
         target_link_libraries(eg_engine_editor PRIVATE
             eg_editor_panels
+            eg_diligent_renderer
             d3d11
             dxgi
             dwmapi

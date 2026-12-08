@@ -1,0 +1,509 @@
+#include <eg/render/DiligentRenderer.hpp>
+
+#include <eg/editor/EditorCamera.hpp>
+#include <eg/engine/Scene.hpp>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <EngineFactoryD3D11.h>
+#include <DeviceContext.h>
+#include <GraphicsTypes.h>
+#include <PipelineState.h>
+#include <RenderDevice.h>
+#include <SwapChain.h>
+#include <Texture.h>
+#include <TextureView.h>
+#include <Win32NativeWindow.h>
+#include <RefCntAutoPtr.hpp>
+
+#include <DirectXMath.h>
+
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace eg::render {
+namespace {
+using namespace DirectX;
+using namespace Diligent;
+
+struct Vertex {
+    XMFLOAT3 position;
+    XMFLOAT3 normal;
+};
+
+struct SceneConstants {
+    XMFLOAT4X4 worldViewProjection;
+    XMFLOAT4X4 world;
+    XMFLOAT4X4 normal;
+};
+
+struct MeshData {
+    RefCntAutoPtr<IBuffer> vertices;
+    RefCntAutoPtr<IBuffer> indices;
+    Uint32 indexCount = 0;
+};
+
+void AddFace(std::vector<Vertex>& vertices, std::vector<Uint32>& indices, XMFLOAT3 normal,
+             XMFLOAT3 a, XMFLOAT3 b, XMFLOAT3 c, XMFLOAT3 d)
+{
+    const Uint32 base = static_cast<Uint32>(vertices.size());
+    vertices.insert(vertices.end(), {{a, normal}, {b, normal}, {c, normal}, {d, normal}});
+    indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
+void BuildCube(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    AddFace(vertices, indices, {0, 0, -1}, {-.5F, -.5F, -.5F}, {-.5F, .5F, -.5F},
+            {.5F, .5F, -.5F}, {.5F, -.5F, -.5F});
+    AddFace(vertices, indices, {0, 0, 1}, {-.5F, -.5F, .5F}, {.5F, -.5F, .5F},
+            {.5F, .5F, .5F}, {-.5F, .5F, .5F});
+    AddFace(vertices, indices, {-1, 0, 0}, {-.5F, -.5F, -.5F}, {-.5F, -.5F, .5F},
+            {-.5F, .5F, .5F}, {-.5F, .5F, -.5F});
+    AddFace(vertices, indices, {1, 0, 0}, {.5F, -.5F, -.5F}, {.5F, .5F, -.5F},
+            {.5F, .5F, .5F}, {.5F, -.5F, .5F});
+    AddFace(vertices, indices, {0, 1, 0}, {-.5F, .5F, -.5F}, {-.5F, .5F, .5F},
+            {.5F, .5F, .5F}, {.5F, .5F, -.5F});
+    AddFace(vertices, indices, {0, -1, 0}, {-.5F, -.5F, -.5F}, {.5F, -.5F, -.5F},
+            {.5F, -.5F, .5F}, {-.5F, -.5F, .5F});
+}
+
+void BuildSphere(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    constexpr int slices = 32;
+    constexpr int rings = 16;
+    for (int ring = 0; ring <= rings; ++ring) {
+        const float latitude = -XM_PIDIV2 + XM_PI * static_cast<float>(ring) / rings;
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            const XMFLOAT3 normal{std::cos(latitude) * std::cos(angle), std::sin(latitude),
+                                  std::cos(latitude) * std::sin(angle)};
+            vertices.push_back({{normal.x * 0.5F, normal.y * 0.5F, normal.z * 0.5F}, normal});
+        }
+    }
+    for (int ring = 0; ring < rings; ++ring) {
+        for (int slice = 0; slice < slices; ++slice) {
+            const Uint32 a = static_cast<Uint32>(ring * (slices + 1) + slice);
+            const Uint32 b = a + slices + 1;
+            indices.insert(indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    }
+}
+
+void BuildCapsule(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    constexpr int slices = 24;
+    constexpr int hemisphereRings = 8;
+    constexpr int ringCount = hemisphereRings * 2 + 2;
+    for (int ring = 0; ring < ringCount; ++ring) {
+        const bool top = ring > hemisphereRings;
+        const int localRing = top ? ring - hemisphereRings - 1 : ring;
+        const float latitude = top
+            ? XM_PIDIV2 * static_cast<float>(localRing) / hemisphereRings
+            : -XM_PIDIV2 + XM_PIDIV2 * static_cast<float>(localRing) / hemisphereRings;
+        const float y = (top ? 0.5F : -0.5F) + std::sin(latitude) * 0.5F;
+        const float radius = std::cos(latitude) * 0.5F;
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            const XMFLOAT3 normal{std::cos(latitude) * std::cos(angle), std::sin(latitude),
+                                  std::cos(latitude) * std::sin(angle)};
+            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal});
+        }
+    }
+    for (int ring = 0; ring < ringCount - 1; ++ring) {
+        for (int slice = 0; slice < slices; ++slice) {
+            const Uint32 a = static_cast<Uint32>(ring * (slices + 1) + slice);
+            const Uint32 b = a + slices + 1;
+            indices.insert(indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    }
+}
+
+bool CreateMesh(IRenderDevice* device, const std::vector<Vertex>& vertices,
+                const std::vector<Uint32>& indices, MeshData& mesh)
+{
+    BufferDesc vertexDesc;
+    vertexDesc.Name = "Scene vertex buffer";
+    if (vertices.empty() || indices.empty())
+        return false;
+    vertexDesc.Size = static_cast<Uint64>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = BIND_VERTEX_BUFFER;
+    vertexDesc.Usage = USAGE_IMMUTABLE;
+    const BufferData vertexData{vertices.data(), vertexDesc.Size};
+    device->CreateBuffer(vertexDesc, &vertexData, &mesh.vertices);
+    if (!mesh.vertices)
+        return false;
+
+    BufferDesc indexDesc;
+    indexDesc.Name = "Scene index buffer";
+    indexDesc.Size = static_cast<Uint64>(indices.size() * sizeof(Uint32));
+    indexDesc.BindFlags = BIND_INDEX_BUFFER;
+    indexDesc.Usage = USAGE_IMMUTABLE;
+    const BufferData indexData{indices.data(), indexDesc.Size};
+    device->CreateBuffer(indexDesc, &indexData, &mesh.indices);
+    if (!mesh.indices)
+        return false;
+
+    mesh.indexCount = static_cast<Uint32>(indices.size());
+    return true;
+}
+
+constexpr char kSceneShader[] = R"(
+cbuffer SceneConstants : register(b0) {
+    float4x4 WorldViewProjection;
+    float4x4 World;
+    float4x4 NormalMatrix;
+};
+struct VSInput { float3 Position : ATTRIB0; float3 Normal : ATTRIB1; };
+struct VSOutput { float4 Position : SV_POSITION; float3 Normal : NORMAL; };
+VSOutput VSMain(VSInput input) {
+    VSOutput output;
+    output.Position = mul(float4(input.Position, 1.0), WorldViewProjection);
+    output.Normal = normalize(mul(input.Normal, (float3x3)NormalMatrix));
+    return output;
+}
+float4 PSMain(VSOutput input) : SV_TARGET {
+    const float3 lightDirection = normalize(float3(-0.45, 0.8, -0.6));
+    const float light = saturate(dot(normalize(input.Normal), lightDirection)) * 0.65 + 0.35;
+    return float4(float3(0.28, 0.62, 0.92) * light, 1.0);
+}
+)";
+
+} // namespace
+
+class DiligentRenderer::Impl {
+public:
+    IEngineFactoryD3D11* factory = nullptr;
+    RefCntAutoPtr<IRenderDevice> device;
+    RefCntAutoPtr<IDeviceContext> context;
+    RefCntAutoPtr<ISwapChain> swapChain;
+    RefCntAutoPtr<IShader> vertexShader;
+    RefCntAutoPtr<IShader> pixelShader;
+    RefCntAutoPtr<IPipelineState> pipeline;
+    RefCntAutoPtr<IBuffer> constants;
+    RefCntAutoPtr<ITexture> viewportColor;
+    RefCntAutoPtr<ITextureView> viewportTarget;
+    RefCntAutoPtr<ITextureView> viewportShaderView;
+    RefCntAutoPtr<ITexture> viewportDepth;
+    RefCntAutoPtr<ITextureView> viewportDepthView;
+    MeshData cube;
+    MeshData capsule;
+    MeshData sphere;
+    Uint32 width = 0;
+    Uint32 height = 0;
+    Uint32 drawCalls = 0;
+    bool initialized = false;
+
+    bool CreatePipeline()
+    {
+        ShaderCreateInfo shaderInfo;
+        shaderInfo.Source = kSceneShader;
+        shaderInfo.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+        shaderInfo.CompileFlags = SHADER_COMPILE_FLAG_PACK_MATRIX_ROW_MAJOR;
+
+        shaderInfo.Desc = ShaderDesc{"EG scene vertex shader", SHADER_TYPE_VERTEX};
+        shaderInfo.EntryPoint = "VSMain";
+        device->CreateShader(shaderInfo, &vertexShader);
+        if (!vertexShader)
+            return false;
+
+        shaderInfo.Desc = ShaderDesc{"EG scene pixel shader", SHADER_TYPE_PIXEL};
+        shaderInfo.EntryPoint = "PSMain";
+        device->CreateShader(shaderInfo, &pixelShader);
+        if (!pixelShader)
+            return false;
+
+        BufferDesc constantDesc;
+        constantDesc.Name = "EG per-object scene constants";
+        constantDesc.Size = sizeof(SceneConstants);
+        constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
+        constantDesc.Usage = USAGE_DEFAULT;
+        device->CreateBuffer(constantDesc, nullptr, &constants);
+        if (!constants)
+            return false;
+
+        constexpr LayoutElement layout[] = {
+            {"ATTRIB", 0, 0, 3, VT_FLOAT32, False},
+            {"ATTRIB", 1, 0, 3, VT_FLOAT32, False},
+        };
+        GraphicsPipelineStateCreateInfo pipelineInfo;
+        pipelineInfo.PSODesc.Name = "EG Diligent scene pipeline";
+        pipelineInfo.GraphicsPipeline.NumRenderTargets = 1;
+        pipelineInfo.GraphicsPipeline.RTVFormats[0] = TEX_FORMAT_RGBA8_UNORM;
+        pipelineInfo.GraphicsPipeline.DSVFormat = TEX_FORMAT_D32_FLOAT;
+        pipelineInfo.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        pipelineInfo.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_BACK;
+        pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = layout;
+        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 2;
+        pipelineInfo.pVS = vertexShader;
+        pipelineInfo.pPS = pixelShader;
+        pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+        device->CreateGraphicsPipelineState(pipelineInfo, &pipeline);
+        if (!pipeline)
+            return false;
+
+        IShaderResourceVariable* constantsVariable =
+            pipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "SceneConstants");
+        if (constantsVariable == nullptr)
+            return false;
+        constantsVariable->Set(constants);
+
+        std::vector<Vertex> vertices;
+        std::vector<Uint32> indices;
+        BuildCube(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, cube))
+            return false;
+        vertices.clear();
+        indices.clear();
+        BuildCapsule(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, capsule))
+            return false;
+        vertices.clear();
+        indices.clear();
+        BuildSphere(vertices, indices);
+        return CreateMesh(device, vertices, indices, sphere);
+    }
+
+    bool CreateViewportTargets(Uint32 newWidth, Uint32 newHeight)
+    {
+        viewportTarget.Release();
+        viewportShaderView.Release();
+        viewportDepthView.Release();
+        viewportColor.Release();
+        viewportDepth.Release();
+
+        TextureDesc colorDesc;
+        colorDesc.Name = "EG scene viewport color";
+        colorDesc.Type = RESOURCE_DIM_TEX_2D;
+        colorDesc.Width = newWidth;
+        colorDesc.Height = newHeight;
+        colorDesc.Format = TEX_FORMAT_RGBA8_UNORM;
+        colorDesc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
+        device->CreateTexture(colorDesc, nullptr, &viewportColor);
+        if (!viewportColor)
+            return false;
+        viewportTarget = viewportColor->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+        viewportShaderView = viewportColor->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+
+        TextureDesc depthDesc;
+        depthDesc.Name = "EG scene viewport depth";
+        depthDesc.Type = RESOURCE_DIM_TEX_2D;
+        depthDesc.Width = newWidth;
+        depthDesc.Height = newHeight;
+        depthDesc.Format = TEX_FORMAT_D32_FLOAT;
+        depthDesc.BindFlags = BIND_DEPTH_STENCIL;
+        device->CreateTexture(depthDesc, nullptr, &viewportDepth);
+        if (!viewportDepth)
+            return false;
+        viewportDepthView = viewportDepth->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+        if (!viewportTarget || !viewportShaderView || !viewportDepthView)
+            return false;
+
+        width = newWidth;
+        height = newHeight;
+        return true;
+    }
+};
+
+DiligentRenderer::DiligentRenderer() : m_impl(std::make_unique<Impl>()) {}
+DiligentRenderer::~DiligentRenderer() { Shutdown(); }
+
+bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width,
+                                  std::uint32_t height)
+{
+    Shutdown();
+    if (window == nullptr || width == 0 || height == 0)
+        return false;
+
+    m_impl->factory = GetEngineFactoryD3D11();
+    if (m_impl->factory == nullptr)
+        return false;
+
+    EngineD3D11CreateInfo engineInfo;
+    engineInfo.GraphicsAPIVersion = {11, 0};
+    IDeviceContext* immediateContext = nullptr;
+    m_impl->factory->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device, &immediateContext);
+    m_impl->context.Attach(immediateContext);
+    if (!m_impl->device || !m_impl->context) {
+        Shutdown();
+        return false;
+    }
+
+    SwapChainDesc swapChainDesc;
+    swapChainDesc.Width = width;
+    swapChainDesc.Height = height;
+    swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
+    swapChainDesc.DepthBufferFormat = TEX_FORMAT_D32_FLOAT;
+    Win32NativeWindow nativeWindow{window};
+    m_impl->factory->CreateSwapChainD3D11(m_impl->device, m_impl->context, swapChainDesc,
+                                          FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
+    if (!m_impl->swapChain || !m_impl->CreatePipeline() ||
+        !m_impl->CreateViewportTargets(width, height)) {
+        Shutdown();
+        return false;
+    }
+
+    m_impl->initialized = true;
+    return true;
+}
+
+void DiligentRenderer::Resize(std::uint32_t width, std::uint32_t height)
+{
+    if (!m_impl->initialized || width == 0 || height == 0 ||
+        (width == m_impl->width && height == m_impl->height))
+        return;
+    m_impl->context->Flush();
+    m_impl->swapChain->Resize(width, height);
+    m_impl->CreateViewportTargets(width, height);
+}
+
+void DiligentRenderer::BeginFrame()
+{
+    if (!m_impl->initialized)
+        return;
+    m_impl->drawCalls = 0;
+    if (!m_impl->viewportTarget || !m_impl->viewportDepthView)
+        return;
+    ITextureView* renderTargets[] = {m_impl->viewportTarget};
+    m_impl->context->SetRenderTargets(1, renderTargets, m_impl->viewportDepthView,
+                                     RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    const Viewport viewport{m_impl->width, m_impl->height};
+    m_impl->context->SetViewports(1, &viewport, m_impl->width, m_impl->height);
+    constexpr float clearColor[] = {0.075F, 0.09F, 0.12F, 1.0F};
+    m_impl->context->ClearRenderTarget(m_impl->viewportTarget, clearColor,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_impl->context->ClearDepthStencil(m_impl->viewportDepthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+}
+
+void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::EditorCamera& camera)
+{
+    if (!m_impl->initialized || !m_impl->viewportTarget || !m_impl->viewportDepthView)
+        return;
+
+    ITextureView* renderTargets[] = {m_impl->viewportTarget};
+    m_impl->context->SetRenderTargets(1, renderTargets, m_impl->viewportDepthView,
+                                     RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    const Viewport viewport{m_impl->width, m_impl->height};
+    m_impl->context->SetViewports(1, &viewport, m_impl->width, m_impl->height);
+
+    const eg::Vec3 cameraPosition = camera.Position();
+    const eg::Vec3 cameraForward = camera.Forward();
+    const XMMATRIX view = XMMatrixLookToLH(
+        XMVectorSet(cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F),
+        XMVectorSet(cameraForward.x, cameraForward.y, cameraForward.z, 0.0F),
+        XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
+    const eg::editor::CameraSettings& settings = camera.Settings();
+    const float aspect = static_cast<float>(m_impl->width) / static_cast<float>(m_impl->height);
+    const XMMATRIX perspective = XMMatrixPerspectiveFovLH(
+        XMConvertToRadians(settings.fieldOfViewDegrees), aspect, settings.nearClip, settings.farClip);
+    const XMMATRIX orthographic = XMMatrixOrthographicLH(
+        settings.orthographicSize * aspect, settings.orthographicSize, settings.nearClip, settings.farClip);
+    const float blend = camera.ProjectionBlend();
+    const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
+
+    m_impl->context->SetPipelineState(m_impl->pipeline);
+    const Uint64 offsets[] = {0};
+    for (const eg::SceneObject& object : scene.Objects()) {
+        const eg::Transform& transform = object.transform;
+        const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y, transform.scale.z) *
+            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
+                                         XMConvertToRadians(transform.rotation.y),
+                                         XMConvertToRadians(transform.rotation.z)) *
+            XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
+        SceneConstants objectConstants{};
+        XMStoreFloat4x4(&objectConstants.worldViewProjection, XMMatrixTranspose(world * view * projection));
+        XMStoreFloat4x4(&objectConstants.world, XMMatrixTranspose(world));
+        const auto safeScale = [](const float value) {
+            constexpr float minimumMagnitude = 1.0e-6F;
+            if (std::abs(value) >= minimumMagnitude)
+                return value;
+            return value < 0.0F ? -minimumMagnitude : minimumMagnitude;
+        };
+        const XMMATRIX normalWorld = XMMatrixScaling(safeScale(transform.scale.x),
+                                                    safeScale(transform.scale.y),
+                                                    safeScale(transform.scale.z)) *
+            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
+                                         XMConvertToRadians(transform.rotation.y),
+                                         XMConvertToRadians(transform.rotation.z));
+        XMStoreFloat4x4(&objectConstants.normal,
+                        XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
+        m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
+                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+
+        const MeshData& mesh = object.type == eg::ObjectType::Cube ? m_impl->cube
+            : object.type == eg::ObjectType::Sphere ? m_impl->sphere : m_impl->capsule;
+        IBuffer* vertexBuffer = mesh.vertices;
+        m_impl->context->SetVertexBuffers(0, 1, &vertexBuffer, offsets,
+                                         RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                         SET_VERTEX_BUFFERS_FLAG_RESET);
+        m_impl->context->SetIndexBuffer(mesh.indices, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        DrawIndexedAttribs draw;
+        draw.NumIndices = mesh.indexCount;
+        draw.IndexType = VT_UINT32;
+        draw.Flags = DRAW_FLAG_VERIFY_ALL;
+        m_impl->context->DrawIndexed(draw);
+        ++m_impl->drawCalls;
+    }
+    m_impl->context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+}
+
+void DiligentRenderer::EndFrame()
+{
+    if (!m_impl->initialized)
+        return;
+    ITextureView* backBuffer = m_impl->swapChain->GetCurrentBackBufferRTV();
+    if (backBuffer == nullptr)
+        return;
+    constexpr float clearColor[] = {0.075F, 0.085F, 0.11F, 1.0F};
+    ITextureView* renderTargets[] = {backBuffer};
+    m_impl->context->SetRenderTargets(1, renderTargets, nullptr,
+                                     RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_impl->context->ClearRenderTarget(backBuffer, clearColor,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_impl->swapChain->Present(1);
+}
+
+void DiligentRenderer::Shutdown()
+{
+    if (!m_impl)
+        return;
+    if (m_impl->context)
+        m_impl->context->Flush();
+    m_impl->initialized = false;
+    m_impl->viewportDepthView.Release();
+    m_impl->viewportDepth.Release();
+    m_impl->viewportShaderView.Release();
+    m_impl->viewportTarget.Release();
+    m_impl->viewportColor.Release();
+    m_impl->sphere = {};
+    m_impl->capsule = {};
+    m_impl->cube = {};
+    m_impl->constants.Release();
+    m_impl->pipeline.Release();
+    m_impl->pixelShader.Release();
+    m_impl->vertexShader.Release();
+    m_impl->swapChain.Release();
+    m_impl->context.Release();
+    m_impl->device.Release();
+    m_impl->factory = nullptr;
+    m_impl->width = 0;
+    m_impl->height = 0;
+}
+
+ViewportTextureHandle DiligentRenderer::ViewportTexture() const
+{
+    return m_impl->viewportShaderView.RawPtr();
+}
+
+const char* DiligentRenderer::ActiveBackend() const { return "Diligent Engine / Direct3D 11"; }
+
+RendererStats DiligentRenderer::Stats() const
+{
+    return {m_impl->drawCalls};
+}
+
+} // namespace eg::render
