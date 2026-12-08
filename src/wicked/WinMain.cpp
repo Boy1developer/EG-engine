@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <filesystem>
+#include <string>
 
 namespace {
 eg::wicked::EditorApp g_app;
@@ -48,7 +49,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     SetCurrentDirectoryW(std::filesystem::path(exePath).parent_path().c_str());
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    wi::arguments::Parse(commandLine);
+
+    // Default to Vulkan: the DX12 backend fails creating its indirect draw command signatures
+    // on this Intel UHD 620 driver (E_INVALIDARG). An explicit dx12 or vulkan argument wins.
+    std::wstring arguments = commandLine != nullptr ? commandLine : L"";
+    if (arguments.find(L"vulkan") == std::wstring::npos && arguments.find(L"dx12") == std::wstring::npos)
+        arguments += L" vulkan";
+    wi::arguments::Parse(arguments.c_str());
 
     WNDCLASSEXW windowClass = {};
     windowClass.cbSize = sizeof(windowClass);
