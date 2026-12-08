@@ -87,19 +87,29 @@ void EditorRenderPath::BuildStarterScene() {
         t->Scale(XMFLOAT3(10.0F, 1.0F, 10.0F));
         t->UpdateTransform();
     }
+    if (MaterialComponent* material = scene.materials.GetComponent(ground)) {
+        material->baseColor = XMFLOAT4(0.30F, 0.32F, 0.36F, 1.0F);
+        material->roughness = 0.9F;
+    }
 
     const Entity cube = scene.Entity_CreateCube("Cube");
     if (TransformComponent* t = scene.transforms.GetComponent(cube)) {
         t->Translate(XMFLOAT3(0.0F, 1.0F, 0.0F));  // the cube mesh spans -1..1
         t->UpdateTransform();
     }
+    if (MaterialComponent* material = scene.materials.GetComponent(cube)) {
+        material->baseColor = XMFLOAT4(0.90F, 0.42F, 0.12F, 1.0F);
+        material->roughness = 0.35F;
+    }
 
+    // A Wicked directional light shines along its local +Y axis. Roll 2.2 rad points that axis
+    // down from above the scene; the Z rotation tilts it sideways so the cube has side shading.
     const Entity sun = scene.Entity_CreateLight("Sun", XMFLOAT3(0, 0, 0), XMFLOAT3(1.0F, 0.96F, 0.9F), 10.0F, 10.0F,
                                                 LightComponent::DIRECTIONAL);
     if (LightComponent* light = scene.lights.GetComponent(sun))
         light->SetCastShadow(true);
     if (TransformComponent* t = scene.transforms.GetComponent(sun)) {
-        t->RotateRollPitchYaw(XMFLOAT3(0.9F, 0.5F, 0.0F));
+        t->RotateRollPitchYaw(XMFLOAT3(2.2F, 0.0F, 0.7F));
         t->UpdateTransform();
     }
 
@@ -152,6 +162,11 @@ void EditorRenderPath::DrawPanels() {
 
     if (ImGui::Begin("Stats")) {
         ImGui::Text("%.1f FPS (%.2f ms)", ImGui::GetIO().Framerate, 1000.0F / std::max(ImGui::GetIO().Framerate, 0.001F));
+        ImGui::Separator();
+        ImGui::Text("Objects: %zu  Meshes: %zu", scene.objects.GetCount(), scene.meshes.GetCount());
+        const CameraComponent& camera = wi::scene::GetCamera();
+        ImGui::Text("Eye %.1f %.1f %.1f", camera.Eye.x, camera.Eye.y, camera.Eye.z);
+        ImGui::Text("At  %.1f %.1f %.1f", camera.At.x, camera.At.y, camera.At.z);
         ImGui::Separator();
         ImGui::TextUnformatted("Right mouse drag: orbit");
         ImGui::TextUnformatted("Mouse wheel: zoom");

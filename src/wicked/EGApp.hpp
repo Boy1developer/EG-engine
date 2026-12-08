@@ -16,8 +16,8 @@ private:
     void DrawPanels();
 
     float yaw_ = 0.6F;      // radians, rotation around +Y
-    float pitch_ = 0.45F;   // radians, positive looks down
-    float distance_ = 8.0F;
+    float pitch_ = 0.35F;   // radians, positive looks down
+    float distance_ = 9.0F;
     wi::ecs::Entity selected_ = wi::ecs::INVALID_ENTITY;
 };
 
