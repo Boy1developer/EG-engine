@@ -14,6 +14,7 @@ if(EG_ENGINE_RANLIB)
 endif()
 
 option(EG_ENGINE_FETCH_IMGUI "Fetch Dear ImGui for the editor panels" ON)
+option(EG_ENGINE_FETCH_DILIGENT "Fetch Diligent Engine for production rendering" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -81,6 +82,30 @@ if(EG_ENGINE_FETCH_IMGUI)
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(imguizmo)
+
+    if(EG_ENGINE_FETCH_DILIGENT)
+        set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
+        set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
+        set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
+        set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Do not build Diligent tests" FORCE)
+        set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
+        set(DILIGENT_NO_DIRECT3D12 ON CACHE BOOL "Defer the Diligent D3D12 backend" FORCE)
+        set(DILIGENT_NO_OPENGL ON CACHE BOOL "Do not build the unused OpenGL backend" FORCE)
+        set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend" FORCE)
+        set(DILIGENT_NO_WEBGPU ON CACHE BOOL "Do not build the unused WebGPU backend" FORCE)
+        set(DILIGENT_NO_ARCHIVER ON CACHE BOOL "Do not build the unused Diligent archiver" FORCE)
+        set(DILIGENT_NO_RENDER_STATE_PACKAGER ON CACHE BOOL "Do not build the unused render-state packager" FORCE)
+        set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "Do not install fetched DiligentCore" FORCE)
+        set(DILIGENT_INSTALL_TOOLS OFF CACHE BOOL "Do not install fetched DiligentTools" FORCE)
+        FetchContent_Declare(
+            DiligentEngine
+            GIT_REPOSITORY https://github.com/DiligentGraphics/DiligentEngine.git
+            GIT_TAG 5301bfd3bb36fe231fee31ae2a28a4e5175a7551
+            GIT_SUBMODULES_RECURSE TRUE
+            GIT_SHALLOW FALSE
+        )
+        FetchContent_MakeAvailable(DiligentEngine)
+    endif()
     target_link_libraries(imguizmo PUBLIC eg_imgui)
 
     add_library(eg_imgui STATIC
