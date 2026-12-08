@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.24)
 
 project(EGEngine VERSION 0.1.0 LANGUAGES CXX)
 
+include(CTest)
+
 set(EG_ENGINE_AR "" CACHE FILEPATH "Optional archiver executable, such as Zig's ar wrapper")
 set(EG_ENGINE_RANLIB "" CACHE FILEPATH "Optional archive indexer, such as Zig's ranlib wrapper")
 if(EG_ENGINE_AR)
@@ -41,6 +43,17 @@ add_library(eg_engine_core
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
+
+if(BUILD_TESTING)
+    add_executable(eg_engine_smoke_tests
+        tests/SceneSmokeTests.cpp
+        src/editor/EditorHistory.cpp
+    )
+    target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_smoke_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
+    add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
+endif()
 
 if(EG_ENGINE_FETCH_IMGUI)
     include(FetchContent)

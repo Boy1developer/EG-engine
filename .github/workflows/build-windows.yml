@@ -27,8 +27,11 @@ jobs:
       - name: Configure CMake
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      - name: Build release executable
-        run: cmake --build build --config Release --target eg_engine_editor --parallel
+      - name: Build release executable and smoke tests
+        run: cmake --build build --config Release --target eg_engine_editor eg_engine_smoke_tests --parallel
+
+      - name: Run smoke tests
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Upload executable
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
