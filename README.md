@@ -67,7 +67,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The current executable opens the editor with a working Direct3D 11 scene viewport.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The current executable opens the editor with a working Direct3D 11 scene viewport. The Windows workflow caches CMake-fetched dependencies, compiles project targets with MSVC `/W4`, and runs dependency-free scene/editor-history smoke tests with CTest before uploading the executable.
 
 ### Download the GitHub build
 
@@ -137,7 +137,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | `assets/` | Engine logo and Windows icon |
 | `resources/` | Windows icon resource template |
 | `scripts/` | Local build helper |
-| `CMakeLists.txt` | CMake project and dependencies |
+| `CMakeLists.txt` | CMake targets, pinned dependencies, strict project warnings, and CTest configuration |
+| `tests/` | Dependency-free scene and transform-history smoke tests |
 
 ---
 
@@ -158,6 +159,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Duplicate and delete selected objects
 - [x] Dear ImGui object list and properties panel
 - [x] Zig and CMake build path without Visual Studio
+- [x] GitHub Actions dependency caching and strict warnings on project-owned targets
+- [x] Windows CI smoke tests for scene creation, transform data, stable IDs, and transform undo/redo
 
 **Planned**
 
