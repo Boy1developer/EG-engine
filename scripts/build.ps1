@@ -20,6 +20,8 @@ Set-Content -LiteralPath $ranlibWrapper -Encoding ascii -Value "@echo off`r`n`"$
 
 & cmake -S $projectRoot -B $buildDir -G Ninja `
     "-DCMAKE_MAKE_PROGRAM=$ninjaExe" `
+    "-DCMAKE_C_COMPILER=$zigExe" `
+    '-DCMAKE_C_COMPILER_ARG1=cc' `
     "-DCMAKE_CXX_COMPILER=$zigExe" `
     '-DCMAKE_CXX_COMPILER_ARG1=c++' `
     "-DEG_ENGINE_AR=$arWrapper" `
