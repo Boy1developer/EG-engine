@@ -175,6 +175,9 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
         set(${wicked_option} OFF CACHE BOOL "" FORCE)
     endforeach()
     set(WICKED_ENABLE_SYMLINKS OFF CACHE BOOL "" FORCE)
+    # Embed the shaders into the engine library so the built exe does not depend on the
+    # submodule's shader sources (and their absolute build-machine path) at run time.
+    set(WICKED_EMBED_SHADERS ON CACHE BOOL "" FORCE)
     add_subdirectory(extern/WickedEngine)
 
     FetchContent_Declare(
