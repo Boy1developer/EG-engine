@@ -17,6 +17,14 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+function(eg_engine_enable_strict_warnings target_name)
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4)
+    else()
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endfunction()
+
 if(WIN32 AND MSVC)
     configure_file(resources/EGEngineIcon.rc.in
                    "${CMAKE_CURRENT_BINARY_DIR}/EGEngineIcon.rc" @ONLY)
@@ -32,6 +40,7 @@ add_library(eg_engine_core
     src/engine/Scene.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
+eg_engine_enable_strict_warnings(eg_engine_core)
 
 if(EG_ENGINE_FETCH_IMGUI)
     include(FetchContent)
@@ -77,6 +86,7 @@ if(EG_ENGINE_FETCH_IMGUI)
     )
     target_include_directories(eg_editor_panels PUBLIC include)
     target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
+    eg_engine_enable_strict_warnings(eg_editor_panels)
 
     if(WIN32)
         add_executable(eg_engine_editor WIN32
@@ -98,6 +108,7 @@ if(EG_ENGINE_FETCH_IMGUI)
             target_link_libraries(eg_engine_editor PRIVATE d3dcompiler_47)
         endif()
         target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+        eg_engine_enable_strict_warnings(eg_engine_editor)
         set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
         if(NOT MSVC)
             target_link_options(eg_engine_editor PRIVATE -municode)
