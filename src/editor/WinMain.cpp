@@ -1,107 +1,18 @@
 #include <windows.h>
-#include <d3d11.h>
-#include <dxgi.h>
 
 #include <imgui.h>
-#include <backends/imgui_impl_dx11.h>
-#include <backends/imgui_impl_win32.h>
 
 #include <eg/editor/EditorPanels.hpp>
+#include <eg/render/DiligentRenderer.hpp>
 
 #include <cstdint>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
-    HWND window,
-    UINT message,
-    WPARAM wParam,
-    LPARAM lParam);
 
 namespace {
 
 constexpr int kIconResourceId = 101;
-
-ID3D11Device* g_device = nullptr;
-ID3D11DeviceContext* g_context = nullptr;
-IDXGISwapChain* g_swapChain = nullptr;
-ID3D11RenderTargetView* g_renderTarget = nullptr;
-bool g_imguiReady = false;
+eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::editor::EditorPanels* g_editor = nullptr;
 bool g_cursorCaptured = false;
-
-void ReleaseRenderTarget()
-{
-    if (g_renderTarget != nullptr) {
-        g_renderTarget->Release();
-        g_renderTarget = nullptr;
-    }
-}
-
-bool CreateRenderTarget()
-{
-    ID3D11Texture2D* backBuffer = nullptr;
-    const HRESULT getBufferResult = g_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-    if (FAILED(getBufferResult))
-        return false;
-
-    const HRESULT createViewResult = g_device->CreateRenderTargetView(backBuffer, nullptr, &g_renderTarget);
-    backBuffer->Release();
-    return SUCCEEDED(createViewResult);
-}
-
-bool CreateGraphicsDevice(HWND window)
-{
-    DXGI_SWAP_CHAIN_DESC swapChainDesc{};
-    swapChainDesc.BufferCount = 2;
-    swapChainDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    swapChainDesc.BufferDesc.RefreshRate.Numerator = 60;
-    swapChainDesc.BufferDesc.RefreshRate.Denominator = 1;
-    swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swapChainDesc.OutputWindow = window;
-    swapChainDesc.SampleDesc.Count = 1;
-    swapChainDesc.Windowed = TRUE;
-    swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    constexpr D3D_FEATURE_LEVEL featureLevels[] = {
-        D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_10_0,
-    };
-    D3D_FEATURE_LEVEL selectedFeatureLevel{};
-    const HRESULT result = D3D11CreateDeviceAndSwapChain(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
-        nullptr,
-        0,
-        featureLevels,
-        static_cast<UINT>(sizeof(featureLevels) / sizeof(featureLevels[0])),
-        D3D11_SDK_VERSION,
-        &swapChainDesc,
-        &g_swapChain,
-        &g_device,
-        &selectedFeatureLevel,
-        &g_context);
-    if (FAILED(result))
-        return false;
-
-    (void)selectedFeatureLevel;
-    return CreateRenderTarget();
-}
-
-void ReleaseGraphicsDevice()
-{
-    ReleaseRenderTarget();
-    if (g_swapChain != nullptr) {
-        g_swapChain->Release();
-        g_swapChain = nullptr;
-    }
-    if (g_context != nullptr) {
-        g_context->Release();
-        g_context = nullptr;
-    }
-    if (g_device != nullptr) {
-        g_device->Release();
-        g_device = nullptr;
-    }
-}
 
 LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -122,8 +33,11 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         return DefWindowProcW(window, message, wParam, lParam);
     }
 
-    if (g_imguiReady && ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam))
-        return 1;
+    if (g_renderer != nullptr) {
+        std::intptr_t result = 0;
+        if (g_renderer->HandleWindowMessage(window, message, wParam, lParam, result))
+            return static_cast<LRESULT>(result);
+    }
 
     switch (message) {
     case WM_KILLFOCUS:
@@ -134,16 +48,11 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         }
         break;
     case WM_SIZE:
-        if (g_swapChain != nullptr && wParam != SIZE_MINIMIZED) {
-            if (g_context != nullptr)
-                g_context->OMSetRenderTargets(0, nullptr, nullptr);
-            ReleaseRenderTarget();
+        if (g_renderer != nullptr && wParam != SIZE_MINIMIZED) {
             const UINT width = static_cast<UINT>(LOWORD(lParam));
             const UINT height = static_cast<UINT>(HIWORD(lParam));
-            if (width > 0 && height > 0 &&
-                SUCCEEDED(g_swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
-                CreateRenderTarget();
-            }
+            if (width > 0 && height > 0)
+                g_renderer->Resize(width, height);
         }
         return 0;
     case WM_SYSCOMMAND:
@@ -157,6 +66,27 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         break;
     }
     return DefWindowProcW(window, message, wParam, lParam);
+}
+
+void UpdateMouseCapture(HWND window, bool captureMouse)
+{
+    if (captureMouse == g_cursorCaptured)
+        return;
+    g_cursorCaptured = captureMouse;
+    if (captureMouse) {
+        RECT client{};
+        GetClientRect(window, &client);
+        POINT topLeft{client.left, client.top};
+        POINT bottomRight{client.right, client.bottom};
+        ClientToScreen(window, &topLeft);
+        ClientToScreen(window, &bottomRight);
+        const RECT clip{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+        ClipCursor(&clip);
+        while (ShowCursor(FALSE) >= 0) {}
+    } else {
+        ClipCursor(nullptr);
+        while (ShowCursor(TRUE) < 0) {}
+    }
 }
 
 } // namespace
@@ -179,61 +109,45 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     RECT windowRect{0, 0, 1440, 900};
     AdjustWindowRect(&windowRect, WS_OVERLAPPEDWINDOW, FALSE);
     HWND window = CreateWindowExW(
-        0,
-        className,
-        L"EG Engine",
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        windowRect.right - windowRect.left,
-        windowRect.bottom - windowRect.top,
-        nullptr,
-        nullptr,
-        instance,
-        nullptr);
+        0, className, L"EG Engine", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        windowRect.right - windowRect.left, windowRect.bottom - windowRect.top,
+        nullptr, nullptr, instance, nullptr);
     if (window == nullptr) {
         UnregisterClassW(className, instance);
         return 1;
     }
 
-    if (!CreateGraphicsDevice(window)) {
-        MessageBoxW(window, L"Could not initialize the Direct3D 11 editor window.", L"EG Engine", MB_ICONERROR);
-        ReleaseGraphicsDevice();
+    RECT client{};
+    GetClientRect(window, &client);
+    eg::render::DiligentRenderer renderer;
+    g_renderer = &renderer;
+    if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
+                             static_cast<std::uint32_t>(client.bottom - client.top))) {
+        MessageBoxW(window, L"Could not initialize the Diligent Direct3D 11 renderer.",
+                    L"EG Engine", MB_ICONERROR);
+        g_renderer = nullptr;
+        renderer.Shutdown();
         DestroyWindow(window);
         UnregisterClassW(className, instance);
         return 1;
     }
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
     ImGui::StyleColorsDark();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    ImGui_ImplWin32_Init(window);
-    ImGui_ImplDX11_Init(g_device, g_context);
+
     RAWINPUTDEVICE rawMouse{};
     rawMouse.usUsagePage = 0x01;
     rawMouse.usUsage = 0x02;
     rawMouse.dwFlags = 0;
     rawMouse.hwndTarget = window;
     RegisterRawInputDevices(&rawMouse, 1, sizeof(rawMouse));
-    eg::editor::SceneViewportRenderer viewport;
-    if (!viewport.Initialize(g_device)) {
-        MessageBoxW(window, L"Could not initialize the 3D scene viewport.", L"EG Engine", MB_ICONERROR);
-        ImGui_ImplDX11_Shutdown();
-        ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext();
-        ReleaseGraphicsDevice();
-        DestroyWindow(window);
-        UnregisterClassW(className, instance);
-        return 1;
-    }
-    g_imguiReady = true;
 
     ShowWindow(window, showCommand);
     UpdateWindow(window);
 
     eg::Scene scene;
     eg::editor::EditorPanels editor;
+    eg::editor::SceneViewportRenderer viewport;
     g_editor = &editor;
     MSG message{};
     bool running = true;
@@ -249,48 +163,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         if (!running)
             break;
 
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        ImGui::NewFrame();
-        editor.Draw(scene, viewport, g_context);
-        const bool captureMouse = editor.IsCameraCapturingMouse();
-        if (captureMouse != g_cursorCaptured) {
-            g_cursorCaptured = captureMouse;
-            if (captureMouse) {
-                RECT client{};
-                GetClientRect(window, &client);
-                POINT topLeft{client.left, client.top};
-                POINT bottomRight{client.right, client.bottom};
-                ClientToScreen(window, &topLeft);
-                ClientToScreen(window, &bottomRight);
-                RECT clip{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-                ClipCursor(&clip);
-                while (ShowCursor(FALSE) >= 0) {}
-            } else {
-                ClipCursor(nullptr);
-                while (ShowCursor(TRUE) < 0) {}
-            }
-        }
-        ImGui::Render();
-
-        constexpr float clearColor[] = {0.075F, 0.085F, 0.11F, 1.0F};
-        g_context->OMSetRenderTargets(1, &g_renderTarget, nullptr);
-        g_context->ClearRenderTargetView(g_renderTarget, clearColor);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swapChain->Present(1, 0);
+        renderer.BeginFrame();
+        renderer.BeginUiFrame();
+        editor.Draw(scene, viewport, renderer);
+        UpdateMouseCapture(window, editor.IsCameraCapturingMouse());
+        renderer.EndFrame();
     }
 
-    g_imguiReady = false;
     g_editor = nullptr;
+    g_renderer = nullptr;
     if (g_cursorCaptured) {
         ClipCursor(nullptr);
         while (ShowCursor(TRUE) < 0) {}
         g_cursorCaptured = false;
     }
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
-    ReleaseGraphicsDevice();
+    renderer.Shutdown();
     DestroyWindow(window);
     UnregisterClassW(className, instance);
     return 0;

@@ -40,7 +40,8 @@ void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
     m_rawMouseDeltaY += deltaY;
 }
 
-void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
+void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
+                        eg::render::IRenderer& renderer)
 {
     ImGuizmo::BeginFrame();
     const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
@@ -62,7 +63,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
         ImGui::TableNextColumn();
         DrawObjectList(scene);
         ImGui::TableNextColumn();
-        DrawViewport(scene, viewport, context);
+        DrawViewport(scene, viewport, renderer);
         ImGui::TableNextColumn();
         DrawProperties(scene);
         ImGui::EndTable();
@@ -140,7 +141,8 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::EndChild();
 }
 
-void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
+void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
+                                eg::render::IRenderer& renderer)
 {
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
@@ -265,11 +267,15 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
         m_rawMouseDeltaX = 0.0F;
         m_rawMouseDeltaY = 0.0F;
 
-        viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y), m_camera);
-        ImGui::Image(reinterpret_cast<ImTextureID>(viewport.Texture()), size);
+        viewport.UpdateCameraState(m_camera, size.x, size.y);
+        renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
+                                static_cast<std::uint32_t>(size.y));
+        renderer.RenderScene(scene, m_camera);
+        const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
+        ImGui::Image(textureId, size);
         const bool viewportImageHovered = ImGui::IsItemHovered();
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-        viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x, size.y);
+        viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
         const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
         if (cameraInputAllowed && viewportHovered && !m_camera.IsFlying()) {
             const bool command = io.KeyCtrl || io.KeySuper;

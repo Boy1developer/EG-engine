@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules, rendered by the initial Direct3D 11 renderer. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent Engine integration, Jolt physics, scene persistence, and Event Sheet scripting remain planned work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. The renderer is an initial integration; backend selection, D3D12, production hardening, Jolt physics, scene persistence, and Event Sheet scripting remain future work.
 
 ---
 
@@ -43,7 +43,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 ### 🧱 Scene and editor foundation
 
 - Scene objects have stable IDs, editable names, and position, rotation, and scale values.
-- The initial object types are **Cube** and **Capsule**.
+- The initial object types are **Cube**, **Capsule**, and **Sphere**.
 - Right-click the object list to add an object. New objects start at `(0, 0, 0)` with unit scale and become selected automatically.
 - The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes.
 - Click a mesh in the viewport to select it; Ctrl/Shift selection is available for working with multiple objects, and the object list and properties inspector stay synchronized.
@@ -58,7 +58,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ### 🚧 Planned engine features
 
-- Integrate Diligent Engine as the production 3D renderer.
+- Complete renderer backend selection, Diligent D3D12 support, and production hardening.
 - Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
 - Scene saving, loading, and additional object types.
@@ -67,7 +67,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The current executable opens the editor with a working Direct3D 11 scene viewport. The Windows workflow caches CMake-fetched dependencies, compiles project targets with MSVC `/W4`, and runs dependency-free scene/editor-history smoke tests with CTest before uploading the executable.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The editor uses Diligent Engine’s Direct3D 11 backend for its scene viewport and ImGui rendering. The Windows workflow caches CMake-fetched dependencies, compiles project targets with MSVC `/W4`, and runs dependency-free scene/editor-history smoke tests with CTest before uploading the executable.
 
 ### Download the GitHub build
 
@@ -85,7 +85,7 @@ You can also run the same workflow manually from the **Actions** tab by choosing
 - Windows 64-bit
 - CMake 3.24 or newer
 - Python available as `python`
-- Internet access during the first build to fetch Dear ImGui, ImGuizmo, and DirectXMath
+- Internet access during the first build to fetch Diligent Engine, Dear ImGui, ImGuizmo, and DirectXMath
 
 To build locally without Visual Studio, the PowerShell helper uses Zig as the C++ compiler and Ninja as the build tool. Install them for your user account with:
 
@@ -106,7 +106,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, and `eg_editor_panels` libraries. Direct3D 11 presents Dear ImGui and renders the initial scene viewport. ImGuizmo provides Move, Rotate, and Scale controls. Diligent Engine remains the intended production renderer.
+The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. The editor uses Diligent Engine’s initial Direct3D 11 backend for both the scene viewport and ImGui presentation. ImGuizmo provides Move, Rotate, and Scale controls. This is an initial integration; additional backend selection and production hardening remain future work.
 
 ---
 
@@ -118,8 +118,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | Editor UI | Dear ImGui | In use |
 | Viewport gizmos | ImGuizmo | In use; includes transform tools and View Manipulate orientation control |
 | Camera math | DirectXMath | In use; fetched header-only by CMake |
-| Windows editor host and initial viewport | Win32 + Direct3D 11 | In use |
-| Production 3D rendering | Diligent Engine | Planned; initial viewport uses Direct3D 11 |
+| Windows editor host | Win32 | In use |
+| Viewport and ImGui rendering | Diligent Engine + Direct3D 11 | Initial backend integrated in the editor |
+| Additional renderer backends and production hardening | Diligent Engine | Planned |
 | Physics | Jolt Physics | Planned |
 | Visual game logic | Event Sheets | Planned |
 | Custom scripting | C++ | Planned, optional for engine users |
@@ -133,7 +134,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | `include/eg/engine/` | Scene objects and transform types |
 | `include/eg/editor/` | Editor camera, command history, panels, and viewport renderer interfaces |
 | `src/engine/` | Scene implementation |
-| `src/editor/` | Editor camera and history logic, Dear ImGui panels, Win32 input host, and Direct3D 11 scene rendering |
+| `src/editor/` | Editor camera and history logic, Dear ImGui panels, Win32 input host, and viewport interaction/picking |
+| `src/render/` | Diligent Engine renderer implementation and scene drawing |
 | `assets/` | Engine logo and Windows icon |
 | `resources/` | Windows icon resource template |
 | `scripts/` | Local build helper |
@@ -170,7 +172,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Add editor camera navigation, projection settings, and view orientation controls
 - [x] Add scene gizmo toolbar, snapping, multi-selection, and transform undo/redo
 - [ ] Add box selection and undo/redo coverage for object creation, deletion, duplication, and property edits; add custom axis-hover and drag-delta feedback beyond ImGuizmo's built-in visuals
-- [ ] Integrate Diligent Engine as the production renderer
+- [x] Integrate the initial Diligent Engine Direct3D 11 backend into the editor viewport and ImGui frame loop
+- [ ] Add renderer backend selection, Diligent D3D12 support, and production hardening
 - [ ] Connect Jolt Physics to scene objects
 - [ ] Save and load scenes
 - [ ] Add Event Sheet editing

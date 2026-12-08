@@ -4,6 +4,7 @@
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
+#include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
 #include <vector>
@@ -19,14 +20,15 @@ struct GizmoSettings {
 
 class EditorPanels {
 public:
-    void Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context);
+    void Draw(Scene& scene, SceneViewportRenderer& viewport, eg::render::IRenderer& renderer);
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
     bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
 
 private:
     void DrawObjectList(Scene& scene);
-    void DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context);
+    void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
+                      eg::render::IRenderer& renderer);
     void DrawProperties(Scene& scene);
 
     std::uint64_t m_selectedObjectId = 0;

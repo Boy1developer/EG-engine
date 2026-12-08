@@ -18,6 +18,7 @@
 #include <TextureView.h>
 #include <Win32NativeWindow.h>
 #include <RefCntAutoPtr.hpp>
+#include <ImGuiImplWin32.hpp>
 
 #include <DirectXMath.h>
 
@@ -189,11 +190,14 @@ public:
     RefCntAutoPtr<ITextureView> viewportShaderView;
     RefCntAutoPtr<ITexture> viewportDepth;
     RefCntAutoPtr<ITextureView> viewportDepthView;
+    std::unique_ptr<Diligent::ImGuiImplWin32> imgui;
     MeshData cube;
     MeshData capsule;
     MeshData sphere;
     Uint32 width = 0;
     Uint32 height = 0;
+    Uint32 windowWidth = 0;
+    Uint32 windowHeight = 0;
     Uint32 drawCalls = 0;
     bool initialized = false;
 
@@ -346,6 +350,21 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         return false;
     }
 
+    try {
+        m_impl->imgui = Diligent::ImGuiImplWin32::Create(
+            Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
+            static_cast<HWND>(window));
+    } catch (...) {
+        Shutdown();
+        return false;
+    }
+    if (!m_impl->imgui) {
+        Shutdown();
+        return false;
+    }
+
+    m_impl->windowWidth = width;
+    m_impl->windowHeight = height;
     m_impl->initialized = true;
     return true;
 }
@@ -353,30 +372,30 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
 void DiligentRenderer::Resize(std::uint32_t width, std::uint32_t height)
 {
     if (!m_impl->initialized || width == 0 || height == 0 ||
+        (width == m_impl->windowWidth && height == m_impl->windowHeight))
+        return;
+    m_impl->context->SetRenderTargets(0, nullptr, nullptr,
+                                      RESOURCE_STATE_TRANSITION_MODE_NONE);
+    m_impl->context->Flush();
+    m_impl->swapChain->Resize(width, height);
+    const SwapChainDesc& desc = m_impl->swapChain->GetDesc();
+    m_impl->windowWidth = desc.Width;
+    m_impl->windowHeight = desc.Height;
+}
+
+void DiligentRenderer::ResizeViewport(std::uint32_t width, std::uint32_t height)
+{
+    if (!m_impl->initialized || width == 0 || height == 0 ||
         (width == m_impl->width && height == m_impl->height))
         return;
     m_impl->context->Flush();
-    m_impl->swapChain->Resize(width, height);
     m_impl->CreateViewportTargets(width, height);
 }
 
 void DiligentRenderer::BeginFrame()
 {
-    if (!m_impl->initialized)
-        return;
-    m_impl->drawCalls = 0;
-    if (!m_impl->viewportTarget || !m_impl->viewportDepthView)
-        return;
-    ITextureView* renderTargets[] = {m_impl->viewportTarget};
-    m_impl->context->SetRenderTargets(1, renderTargets, m_impl->viewportDepthView,
-                                     RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    const Viewport viewport{m_impl->width, m_impl->height};
-    m_impl->context->SetViewports(1, &viewport, m_impl->width, m_impl->height);
-    constexpr float clearColor[] = {0.075F, 0.09F, 0.12F, 1.0F};
-    m_impl->context->ClearRenderTarget(m_impl->viewportTarget, clearColor,
-                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    m_impl->context->ClearDepthStencil(m_impl->viewportDepthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
-                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    if (m_impl->initialized)
+        m_impl->drawCalls = 0;
 }
 
 void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::EditorCamera& camera)
@@ -389,6 +408,11 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     const Viewport viewport{m_impl->width, m_impl->height};
     m_impl->context->SetViewports(1, &viewport, m_impl->width, m_impl->height);
+    constexpr float clearColor[] = {0.075F, 0.09F, 0.12F, 1.0F};
+    m_impl->context->ClearRenderTarget(m_impl->viewportTarget, clearColor,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_impl->context->ClearDepthStencil(m_impl->viewportDepthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
     const eg::Vec3 cameraPosition = camera.Position();
     const eg::Vec3 cameraForward = camera.Forward();
@@ -451,6 +475,28 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
     m_impl->context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
 }
 
+void DiligentRenderer::BeginUiFrame()
+{
+    if (!m_impl->initialized || !m_impl->imgui)
+        return;
+    const SwapChainDesc& desc = m_impl->swapChain->GetDesc();
+    m_impl->imgui->NewFrame(desc.Width, desc.Height, desc.PreTransform);
+}
+
+bool DiligentRenderer::HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
+                                           std::uintptr_t wParam, std::intptr_t lParam,
+                                           std::intptr_t& result)
+{
+    if (!m_impl->imgui || window == nullptr)
+        return false;
+    const LRESULT handled = m_impl->imgui->Win32_ProcHandler(
+        static_cast<HWND>(window), message, static_cast<WPARAM>(wParam), static_cast<LPARAM>(lParam));
+    if (handled == 0)
+        return false;
+    result = static_cast<std::intptr_t>(handled);
+    return true;
+}
+
 void DiligentRenderer::EndFrame()
 {
     if (!m_impl->initialized)
@@ -464,6 +510,8 @@ void DiligentRenderer::EndFrame()
                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     m_impl->context->ClearRenderTarget(backBuffer, clearColor,
                                        RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    if (m_impl->imgui)
+        m_impl->imgui->Render(m_impl->context);
     m_impl->swapChain->Present(1);
 }
 
@@ -474,6 +522,7 @@ void DiligentRenderer::Shutdown()
     if (m_impl->context)
         m_impl->context->Flush();
     m_impl->initialized = false;
+    m_impl->imgui.reset();
     m_impl->viewportDepthView.Release();
     m_impl->viewportDepth.Release();
     m_impl->viewportShaderView.Release();
@@ -492,6 +541,8 @@ void DiligentRenderer::Shutdown()
     m_impl->factory = nullptr;
     m_impl->width = 0;
     m_impl->height = 0;
+    m_impl->windowWidth = 0;
+    m_impl->windowHeight = 0;
 }
 
 ViewportTextureHandle DiligentRenderer::ViewportTexture() const

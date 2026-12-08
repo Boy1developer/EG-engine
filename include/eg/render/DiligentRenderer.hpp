@@ -18,12 +18,17 @@ public:
     bool Initialize(NativeWindowHandle window, std::uint32_t width,
                     std::uint32_t height) override;
     void Resize(std::uint32_t width, std::uint32_t height) override;
+    void ResizeViewport(std::uint32_t width, std::uint32_t height) override;
     void BeginFrame() override;
     void RenderScene(const eg::Scene& scene,
                      const eg::editor::EditorCamera& camera) override;
     void EndFrame() override;
     void Shutdown() override;
 
+    void BeginUiFrame();
+    bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
+                             std::uintptr_t wParam, std::intptr_t lParam,
+                             std::intptr_t& result);
     ViewportTextureHandle ViewportTexture() const override;
     const char* ActiveBackend() const override;
     RendererStats Stats() const override;

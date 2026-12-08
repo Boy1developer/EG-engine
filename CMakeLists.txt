@@ -117,6 +117,8 @@ if(EG_ENGINE_FETCH_IMGUI)
         ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     )
     target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
+    # DiligentTools v2.5.6 expects ImTextureID to be a pointer type.
+    target_compile_definitions(eg_imgui PUBLIC ImTextureID=void*)
     add_library(imgui ALIAS eg_imgui)
     FetchContent_MakeAvailable(DiligentEngine)
 
@@ -135,29 +137,21 @@ if(EG_ENGINE_FETCH_IMGUI)
         target_include_directories(eg_diligent_renderer PUBLIC include)
         target_link_libraries(eg_diligent_renderer
             PUBLIC eg_renderer_interface
-            PRIVATE Diligent-GraphicsEngineD3D11-static DirectXMath
+            PRIVATE Diligent-GraphicsEngineD3D11-static Diligent-Imgui DirectXMath
         )
         eg_engine_enable_strict_warnings(eg_diligent_renderer)
 
         add_executable(eg_engine_editor WIN32
             src/editor/WinMain.cpp
             ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
         )
         target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
         target_link_libraries(eg_engine_editor PRIVATE
             eg_editor_panels
             eg_diligent_renderer
-            d3d11
-            dxgi
-            dwmapi
             imm32
         )
-        if(MSVC)
-            target_link_libraries(eg_engine_editor PRIVATE d3dcompiler)
-        else()
-            target_link_libraries(eg_engine_editor PRIVATE d3dcompiler_47)
-        endif()
+        target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
         target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
         eg_engine_enable_strict_warnings(eg_engine_editor)
         set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
