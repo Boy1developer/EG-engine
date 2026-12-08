@@ -59,7 +59,7 @@ if(EG_ENGINE_FETCH_IMGUI)
     FetchContent_Declare(
         imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
-        GIT_TAG v1.91.8
+        GIT_TAG v1.91.8-docking
         GIT_SHALLOW TRUE
         SOURCE_SUBDIR cmake-unused
     )
@@ -94,6 +94,7 @@ if(EG_ENGINE_FETCH_IMGUI)
         src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
         src/editor/EditorPanels.cpp
+        src/editor/EditorTheme.cpp
         src/editor/SceneViewportRenderer.cpp
     )
     target_include_directories(eg_editor_panels PUBLIC include)
@@ -113,6 +114,7 @@ if(EG_ENGINE_FETCH_IMGUI)
             dwmapi
             imm32
             comdlg32
+            gdi32
         )
         if(MSVC)
             target_link_libraries(eg_engine_editor PRIVATE d3dcompiler)

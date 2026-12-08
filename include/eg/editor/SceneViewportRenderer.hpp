@@ -21,7 +21,7 @@ public:
     };
     bool Initialize(ID3D11Device* device);
     void Render(ID3D11DeviceContext* context, const Scene& scene, int width, int height,
-                const EditorCamera& camera);
+                const EditorCamera& camera, const std::vector<std::uint64_t>& selected = {});
     std::uint64_t Pick(const Scene& scene, float screenX, float screenY,
                        float viewportX, float viewportY, float width, float height) const;
     // Objects whose screen bounds touch the rectangle between two screen points.
@@ -58,6 +58,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> m_depthView;
     Mesh m_cube;
     Mesh m_capsule;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_gridVertices;
+    UINT m_gridVertexCount = 0;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> m_outlineState;
     int m_width = 0;
     int m_height = 0;
     bool m_orthographic = false;

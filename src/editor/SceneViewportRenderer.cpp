@@ -18,7 +18,10 @@ using Microsoft::WRL::ComPtr;
 using namespace DirectX;
 
 struct Vertex { XMFLOAT3 position; XMFLOAT3 normal; };
-struct Constants { XMFLOAT4X4 worldViewProjection; };
+// color.w selects lighting (1) or a flat colour (0).
+struct Constants { XMFLOAT4X4 worldViewProjection; XMFLOAT4 color; };
+
+constexpr int kGridHalfSize = 20;
 
 bool Compile(const char* source, const char* entry, const char* target, ComPtr<ID3DBlob>& blob)
 {
@@ -165,11 +168,11 @@ bool SceneViewportRenderer::Initialize(ID3D11Device* device)
 {
     m_device=device;
     static constexpr char shader[] = R"(
-cbuffer SceneConstants : register(b0) { float4x4 WorldViewProjection; }
+cbuffer SceneConstants : register(b0) { float4x4 WorldViewProjection; float4 Color; }
 struct VSIn { float3 Position : POSITION; float3 Normal : NORMAL; };
 struct VSOut { float4 Position : SV_POSITION; float3 Normal : NORMAL; };
 VSOut VSMain(VSIn input) { VSOut o; o.Position=mul(float4(input.Position,1),WorldViewProjection); o.Normal=input.Normal; return o; }
-float4 PSMain(VSOut input) : SV_TARGET { float light=saturate(dot(normalize(input.Normal),normalize(float3(-0.45,0.8,-0.6))))*0.65+0.35; return float4(float3(0.28,0.62,0.92)*light,1); }
+float4 PSMain(VSOut input) : SV_TARGET { float light=saturate(dot(normalize(input.Normal),normalize(float3(-0.45,0.8,-0.6))))*0.65+0.35; return float4(Color.rgb*lerp(1.0,light,Color.a),1); }
 )";
     ComPtr<ID3DBlob> vs, ps;
     if (!Compile(shader,"VSMain","vs_4_0",vs)||!Compile(shader,"PSMain","ps_4_0",ps)) return false;
@@ -183,6 +186,23 @@ float4 PSMain(VSOut input) : SV_TARGET { float light=saturate(dot(normalize(inpu
     if (FAILED(device->CreateDepthStencilState(&depth,&m_depthState))) return false;
     D3D11_RASTERIZER_DESC raster{}; raster.FillMode=D3D11_FILL_SOLID; raster.CullMode=D3D11_CULL_BACK; raster.DepthClipEnable=TRUE;
     if (FAILED(device->CreateRasterizerState(&raster,&m_rasterizerState))) return false;
+    D3D11_RASTERIZER_DESC outline=raster; outline.FillMode=D3D11_FILL_WIREFRAME; outline.DepthBias=-100;
+    if (FAILED(device->CreateRasterizerState(&outline,&m_outlineState))) return false;
+
+    // Ground grid on y = 0, one line per unit.
+    std::vector<Vertex> grid;
+    constexpr float extent = static_cast<float>(kGridHalfSize);
+    for (int line = -kGridHalfSize; line <= kGridHalfSize; ++line) {
+        const float at = static_cast<float>(line);
+        grid.push_back({{at, 0, -extent}, {0, 1, 0}}); grid.push_back({{at, 0, extent}, {0, 1, 0}});
+        grid.push_back({{-extent, 0, at}, {0, 1, 0}}); grid.push_back({{extent, 0, at}, {0, 1, 0}});
+    }
+    m_gridVertexCount = static_cast<UINT>(grid.size());
+    D3D11_BUFFER_DESC gridDesc{}; gridDesc.Usage=D3D11_USAGE_IMMUTABLE; gridDesc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+    gridDesc.ByteWidth=static_cast<UINT>(grid.size()*sizeof(Vertex));
+    D3D11_SUBRESOURCE_DATA gridData{grid.data(),0,0};
+    if (FAILED(device->CreateBuffer(&gridDesc,&gridData,&m_gridVertices))) return false;
+
     std::vector<Vertex> vertices; std::vector<uint32_t> indices;
     BuildCube(vertices,indices); if(!MakeMesh(device,vertices,indices,m_cube)) return false;
     vertices.clear(); indices.clear(); BuildCapsule(vertices,indices);
@@ -199,11 +219,11 @@ bool SceneViewportRenderer::CreateTarget(int width,int height)
 }
 
 void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,int width,int height,
-                                  const EditorCamera& camera)
+                                  const EditorCamera& camera, const std::vector<std::uint64_t>& selected)
 {
     width=(std::max)(width,1);height=(std::max)(height,1);
     if(width!=m_width||height!=m_height){if(!CreateTarget(width,height))return;m_width=width;m_height=height;}
-    const float clear[]={0.075F,0.09F,0.12F,1};ctx->ClearRenderTargetView(m_target.Get(),clear);ctx->ClearDepthStencilView(m_depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
+    const float clear[]={0.16F,0.175F,0.205F,1};ctx->ClearRenderTargetView(m_target.Get(),clear);ctx->ClearDepthStencilView(m_depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
     ctx->OMSetRenderTargets(1,m_target.GetAddressOf(),m_depthView.Get());D3D11_VIEWPORT vp{0,0,static_cast<float>(width),static_cast<float>(height),0,1};ctx->RSSetViewports(1,&vp);
     ctx->OMSetDepthStencilState(m_depthState.Get(),0);ctx->RSSetState(m_rasterizerState.Get());ctx->OMSetBlendState(nullptr,nullptr,0xffffffffU);
     const Vec3 cameraPosition = camera.Position();
@@ -223,11 +243,33 @@ void SceneViewportRenderer::Render(ID3D11DeviceContext* ctx,const Scene& scene,i
     m_orthographic = camera.Projection() == CameraProjection::Orthographic;
     XMStoreFloat4x4(&m_view,view); XMStoreFloat4x4(&m_projection,proj);
     m_cameraPosition={cameraPosition.x,cameraPosition.y,cameraPosition.z};
-    ctx->IASetInputLayout(m_inputLayout.Get());ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(m_vertexShader.Get(),nullptr,0);ctx->PSSetShader(m_pixelShader.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,m_constants.GetAddressOf());
+    ctx->IASetInputLayout(m_inputLayout.Get());ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(m_vertexShader.Get(),nullptr,0);ctx->PSSetShader(m_pixelShader.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,m_constants.GetAddressOf());ctx->PSSetConstantBuffers(0,1,m_constants.GetAddressOf());
+    const UINT stride=sizeof(Vertex), offset=0;
+    const auto setConstants=[&](const XMMATRIX& world, const XMFLOAT4& color){
+        Constants constants{};XMStoreFloat4x4(&constants.worldViewProjection,XMMatrixTranspose(world*view*proj));
+        constants.color=color;ctx->UpdateSubresource(m_constants.Get(),0,nullptr,&constants,0,0);
+    };
+
+    // Grid: all lines in grey, then the X axis in red and the Z axis in blue.
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+    ctx->IASetVertexBuffers(0,1,m_gridVertices.GetAddressOf(),&stride,&offset);
+    const UINT axisZ=static_cast<UINT>(kGridHalfSize*4), axisX=axisZ+2;
+    setConstants(XMMatrixTranslation(0,0.001F,0),{0.62F,0.22F,0.24F,0});ctx->Draw(2,axisX);
+    setConstants(XMMatrixTranslation(0,0.001F,0),{0.22F,0.38F,0.70F,0});ctx->Draw(2,axisZ);
+    setConstants(XMMatrixIdentity(),{0.24F,0.26F,0.31F,0});ctx->Draw(m_gridVertexCount,0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     for(const auto& obj:scene.Objects()){
-        const XMMATRIX world=WorldMatrix(obj.transform);
-        Constants constants{};XMStoreFloat4x4(&constants.worldViewProjection,XMMatrixTranspose(world*view*proj));ctx->UpdateSubresource(m_constants.Get(),0,nullptr,&constants,0,0);
-        const Mesh& mesh=obj.type==ObjectType::Cube?m_cube:m_capsule;const UINT stride=sizeof(Vertex),offset=0;ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);ctx->IASetIndexBuffer(mesh.indices.Get(),DXGI_FORMAT_R32_UINT,0);ctx->DrawIndexed(mesh.indexCount,0,0);
+        const Mesh& mesh=obj.type==ObjectType::Cube?m_cube:m_capsule;
+        ctx->IASetVertexBuffers(0,1,mesh.vertices.GetAddressOf(),&stride,&offset);
+        ctx->IASetIndexBuffer(mesh.indices.Get(),DXGI_FORMAT_R32_UINT,0);
+        ctx->RSSetState(m_rasterizerState.Get());
+        setConstants(WorldMatrix(obj.transform),{0.62F,0.66F,0.72F,1});
+        ctx->DrawIndexed(mesh.indexCount,0,0);
+        if(std::find(selected.begin(),selected.end(),obj.id)!=selected.end()){
+            ctx->RSSetState(m_outlineState.Get());
+            setConstants(WorldMatrix(obj.transform),{1.0F,0.58F,0.12F,0});
+            ctx->DrawIndexed(mesh.indexCount,0,0);
+        }
     }
     ctx->OMSetRenderTargets(0,nullptr,nullptr);
 }
@@ -307,7 +349,7 @@ std::vector<std::uint64_t> SceneViewportRenderer::PickRect(const Scene& scene, f
 void SceneViewportRenderer::DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
                                            float viewportWidth, float viewportHeight)
 {
-    constexpr float gizmoSize = 112.0F;
+    const float gizmoSize = ImGui::GetFontSize() * 6.0F;
     const Vec3 position = camera.Position();
     const Vec3 forward = camera.Forward();
     const XMVECTOR eye = XMVectorSet(position.x, position.y, position.z, 1.0F);

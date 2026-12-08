@@ -56,7 +56,8 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
 - Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
-- The editor content fills the application window without an extra titled ImGui window.
+- Dockable Hierarchy, Scene, Inspector, Console and Event Sheet (placeholder) panels; Window > Reset Layout restores the default.
+- The viewport shows a ground grid and outlines selected objects.
 
 ### 🚧 Planned engine features
 

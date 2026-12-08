@@ -8,6 +8,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include <eg/editor/EditorPanels.hpp>
+#include <eg/editor/EditorTheme.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -199,6 +200,7 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    ImGui_ImplWin32_EnableDpiAwareness(); // Sharp text on scaled displays.
     const wchar_t* className = L"EGEngineEditorWindow";
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
@@ -242,8 +244,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGui::StyleColorsDark();
-    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    const float dpiScale = ImGui_ImplWin32_GetDpiScaleForHwnd(window);
+    eg::editor::ApplyEditorStyle(dpiScale);
+    constexpr const char* uiFont = "C:\\Windows\\Fonts\\segoeui.ttf";
+    if (GetFileAttributesA(uiFont) != INVALID_FILE_ATTRIBUTES) {
+        ImGui::GetIO().Fonts->AddFontFromFileTTF(uiFont, 18.0F * dpiScale);
+    } else {
+        ImFontConfig fontConfig;
+        fontConfig.SizePixels = 13.0F * dpiScale;
+        ImGui::GetIO().Fonts->AddFontDefault(&fontConfig);
+    }
     ImGui_ImplWin32_Init(window);
     ImGui_ImplDX11_Init(g_device, g_context);
     RAWINPUTDEVICE rawMouse{};
@@ -265,7 +275,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     }
     g_imguiReady = true;
 
-    ShowWindow(window, showCommand);
+    (void)showCommand;
+    ShowWindow(window, SW_SHOWMAXIMIZED); // Always fit the screen.
     UpdateWindow(window);
 
     eg::Scene scene;

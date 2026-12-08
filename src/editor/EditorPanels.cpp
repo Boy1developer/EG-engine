@@ -3,35 +3,62 @@
 #include <eg/engine/SceneSerializer.hpp>
 
 #include <imgui.h>
+#include <imgui_internal.h> // Side bars and the default dock layout.
 #include <ImGuizmo.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 
 namespace eg::editor {
 namespace {
 
-bool DrawVec3(const char* label, float values[3])
+// One transform row. The coloured axis buttons reset that axis to its default.
+bool DrawVec3(const char* label, float values[3], const float resetValue)
 {
     bool changed = false;
     ImGui::PushID(label);
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
+    ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
     ImGui::TableSetColumnIndex(1);
     constexpr const char* axes[] = {"X", "Y", "Z"};
-    const float itemWidth = (ImGui::GetContentRegionAvail().x - 8.0F) / 3.0F;
+    const ImVec4 colors[] = {{0.62F, 0.22F, 0.24F, 1.0F}, {0.24F, 0.50F, 0.24F, 1.0F},
+                             {0.20F, 0.36F, 0.66F, 1.0F}};
+    const float button = ImGui::GetFrameHeight();
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float field = (std::max)((ImGui::GetContentRegionAvail().x - 2.0F * spacing) / 3.0F - button, 1.0F);
     for (int axis = 0; axis < 3; ++axis) {
         if (axis != 0)
-            ImGui::SameLine(0.0F, 4.0F);
+            ImGui::SameLine();
         ImGui::PushID(axis);
-        ImGui::SetNextItemWidth(itemWidth);
-        changed |= ImGui::DragFloat(axes[axis], &values[axis], 0.1F, 0.0F, 0.0F, "%.2f");
+        ImGui::PushStyleColor(ImGuiCol_Button, colors[axis]);
+        if (ImGui::Button(axes[axis], ImVec2(button, button))) {
+            values[axis] = resetValue;
+            changed = true;
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0F, 0.0F);
+        ImGui::SetNextItemWidth(field);
+        changed |= ImGui::DragFloat("##value", &values[axis], 0.05F, 0.0F, 0.0F, "%.2f");
         ImGui::PopID();
     }
     ImGui::PopID();
     return changed;
+}
+
+// A button that stays highlighted while its option is active.
+bool ToggleButton(const char* label, const bool active, const char* tooltip)
+{
+    if (active)
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    const bool clicked = ImGui::Button(label);
+    if (active)
+        ImGui::PopStyleColor();
+    ImGui::SetItemTooltip("%s", tooltip);
+    return clicked;
 }
 
 } // namespace
@@ -158,12 +185,12 @@ bool EditorPanels::Save(Scene& scene, const bool chooseNewPath)
     }
     std::string error;
     if (!SaveScene(scene, path, error)) {
-        m_status = "Save failed: " + error;
+        Log("Save failed: " + error);
         return false;
     }
     m_scenePath = std::move(path);
     m_savedObjects = scene.Objects();
-    m_status = "Scene saved";
+    Log("Scene saved");
     return true;
 }
 
@@ -199,7 +226,7 @@ void EditorPanels::ProcessFileActions(Scene& scene)
             scene = Scene{};
             m_scenePath.clear();
             ResetDocument(scene);
-            m_status.clear();
+            Log("New scene");
         }
         break;
     case FileAction::Open: {
@@ -210,20 +237,27 @@ void EditorPanels::ProcessFileActions(Scene& scene)
             break;
         std::string error;
         if (!LoadScene(scene, *chosen, error)) {
-            m_status = "Open failed: " + error;
+            Log("Open failed: " + error);
             break;
         }
         m_scenePath = *chosen;
         ResetDocument(scene);
-        m_status = "Scene loaded";
+        Log("Scene loaded");
         break;
     }
     }
 }
 
+void EditorPanels::Log(std::string message)
+{
+    m_log.push_back(std::move(message));
+    if (m_log.size() > 200)
+        m_log.erase(m_log.begin());
+}
+
 void EditorPanels::DrawMenuBar(Scene& scene)
 {
-    if (!ImGui::BeginMenuBar())
+    if (!ImGui::BeginMainMenuBar())
         return;
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("New", "Ctrl+N")) m_pendingFileAction = FileAction::New;
@@ -241,9 +275,128 @@ void EditorPanels::DrawMenuBar(Scene& scene)
         if (ImGui::MenuItem("Delete", "Del", false, hasSelection)) DeleteSelection(scene);
         ImGui::EndMenu();
     }
-    if (!m_status.empty())
-        ImGui::TextDisabled("%s", m_status.c_str());
-    ImGui::EndMenuBar();
+    if (ImGui::BeginMenu("Add")) {
+        if (ImGui::MenuItem("Cube")) AddObject(scene, ObjectType::Cube);
+        if (ImGui::MenuItem("Capsule")) AddObject(scene, ObjectType::Capsule);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Window")) {
+        if (ImGui::MenuItem("Reset Layout")) m_resetLayout = true;
+        ImGui::EndMenu();
+    }
+    ImGui::EndMainMenuBar();
+}
+
+void EditorPanels::DrawToolbar()
+{
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
+    const float height = ImGui::GetFrameHeight() + 2.0F * ImGui::GetStyle().WindowPadding.y;
+    if (ImGui::BeginViewportSideBar("##Toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, height, flags)) {
+        const auto tool = [this](const char* label, const GizmoMode mode, const char* tooltip) {
+            if (ToggleButton(label, m_gizmoMode == mode, tooltip))
+                m_gizmoMode = mode;
+            ImGui::SameLine();
+        };
+        tool("Hand", GizmoMode::Hand, "Pan the view (Q)");
+        tool("Move", GizmoMode::Translate, "Move (W)");
+        tool("Rotate", GizmoMode::Rotate, "Rotate (E)");
+        tool("Scale", GizmoMode::Scale, "Scale (R)");
+        tool("All", GizmoMode::Universal, "Move, rotate and scale (T)");
+        ImGui::SameLine(0.0F, ImGui::GetFontSize());
+        if (ImGui::Button(m_localSpace ? "Local" : "Global")) m_localSpace = !m_localSpace;
+        ImGui::SetItemTooltip("Gizmo axes (L)");
+        ImGui::SameLine();
+        if (ImGui::Button(m_useCenterPivot ? "Center" : "Pivot")) m_useCenterPivot = !m_useCenterPivot;
+        ImGui::SetItemTooltip("Rotation and scale origin for several objects (U)");
+        ImGui::SameLine();
+        if (ToggleButton("Snap", m_snapEnabled, "Snap while transforming (or hold Ctrl)"))
+            m_snapEnabled = !m_snapEnabled;
+        ImGui::SameLine(0.0F, 2.0F);
+        if (ImGui::ArrowButton("##SnapOptions", ImGuiDir_Down)) ImGui::OpenPopup("SnapSettingsPopup");
+        if (ImGui::BeginPopup("SnapSettingsPopup")) {
+            ImGui::PushItemWidth(ImGui::GetFontSize() * 7.0F);
+            ImGui::DragFloat("Move step", &m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
+            ImGui::DragFloat("Rotate step", &m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F);
+            ImGui::DragFloat("Scale step", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
+            ImGui::DragFloat("Gizmo size", &m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F);
+            ImGui::PopItemWidth();
+            ImGui::EndPopup();
+        }
+
+        // Reserved for play mode.
+        const float playWidth = ImGui::GetFontSize() * 11.0F;
+        ImGui::SameLine();
+        ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX() + ImGui::GetFontSize(),
+                                        (ImGui::GetWindowWidth() - playWidth) * 0.5F));
+        ImGui::BeginDisabled();
+        ImGui::Button("Play");
+        ImGui::SameLine();
+        ImGui::Button("Pause");
+        ImGui::SameLine();
+        ImGui::Button("Stop");
+        ImGui::EndDisabled();
+    }
+    ImGui::End();
+}
+
+void EditorPanels::DrawStatusBar(const Scene& scene)
+{
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
+    const float height = ImGui::GetTextLineHeight() + 2.0F * ImGui::GetStyle().WindowPadding.y;
+    if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, height, flags)) {
+        ImGui::Text("Objects: %zu   Selected: %zu", scene.Objects().size(), m_selectedObjectIds.size());
+        ImGui::SameLine(0.0F, ImGui::GetFontSize() * 2.0F);
+        ImGui::TextDisabled("Right mouse + WASD: fly    Middle: pan    Alt + Left: orbit    F: focus");
+    }
+    ImGui::End();
+}
+
+void EditorPanels::DrawDockSpace()
+{
+    const ImGuiID dockspace = ImGui::GetID("EGEngineDockSpace");
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    // Build the default layout on first run; afterwards ImGui remembers the user's own.
+    if (m_resetLayout || ImGui::DockBuilderGetNode(dockspace) == nullptr) {
+        m_resetLayout = false;
+        ImGui::DockBuilderRemoveNode(dockspace);
+        ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(dockspace, viewport->WorkSize);
+        ImGuiID center = dockspace;
+        const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18F, nullptr, &center);
+        const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.28F, nullptr, &center);
+        const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.24F, nullptr, &center);
+        ImGui::DockBuilderDockWindow("Hierarchy", left);
+        ImGui::DockBuilderDockWindow("Inspector", right);
+        ImGui::DockBuilderDockWindow("Console", bottom);
+        ImGui::DockBuilderDockWindow("Scene", center);
+        ImGui::DockBuilderDockWindow("Event Sheet", center);
+        ImGui::DockBuilderFinish(dockspace);
+        m_focusSceneFrames = 3; // Show the Scene tab, not Event Sheet, once docked.
+    }
+    ImGui::DockSpaceOverViewport(dockspace, viewport);
+}
+
+void EditorPanels::DrawEventSheet()
+{
+    if (ImGui::Begin("Event Sheet"))
+        ImGui::TextDisabled("Event Sheets are not available yet.");
+    ImGui::End();
+}
+
+void EditorPanels::DrawConsole()
+{
+    if (ImGui::Begin("Console")) {
+        if (ImGui::SmallButton("Clear"))
+            m_log.clear();
+        ImGui::Separator();
+        ImGui::BeginChild("Messages");
+        for (const std::string& message : m_log)
+            ImGui::TextUnformatted(message.c_str());
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
+            ImGui::SetScrollHereY(1.0F);
+        ImGui::EndChild();
+    }
+    ImGui::End();
 }
 
 void EditorPanels::HandleShortcuts(Scene& scene)
@@ -274,61 +427,56 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
         m_historyReady = true;
     }
     ImGuizmo::BeginFrame();
-    const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(mainViewport->WorkPos);
-    ImGui::SetNextWindowSize(mainViewport->WorkSize);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0F);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0F);
-    constexpr ImGuiWindowFlags rootFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
-    ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
     DrawMenuBar(scene);
+    DrawToolbar();
+    DrawStatusBar(scene);
+    DrawDockSpace();
     HandleShortcuts(scene);
-
-    if (ImGui::BeginTable("EditorLayout", 3,
-                          ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
-                              ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("Objects", ImGuiTableColumnFlags_WidthFixed, 230.0F);
-        ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Properties", ImGuiTableColumnFlags_WidthFixed, 300.0F);
-        ImGui::TableNextColumn();
-        DrawObjectList(scene);
-        ImGui::TableNextColumn();
-        DrawViewport(scene, viewport, context);
-        ImGui::TableNextColumn();
-        DrawProperties(scene);
-        ImGui::EndTable();
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
+    DrawHierarchy(scene);
+    DrawViewport(scene, viewport, context);
+    DrawEventSheet();
+    DrawInspector(scene);
+    DrawConsole();
 
     // Record one undo step once an interaction (drag, typing, gizmo) has finished.
     if (!ImGui::IsAnyItemActive() && !m_gizmoWasUsing)
         m_history.Commit(scene);
 }
 
-void EditorPanels::DrawObjectList(Scene& scene)
+void EditorPanels::DrawHierarchy(Scene& scene)
 {
-    ImGui::BeginChild("ObjectsPanel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
-
-    ImGui::TextUnformatted("Objects");
+    if (!ImGui::Begin("Hierarchy")) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::Button("+ Add"))
+        ImGui::OpenPopup("ObjectListContext");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-1.0F);
+    ImGui::InputTextWithHint("##Filter", "Search", m_filter, sizeof(m_filter));
     ImGui::Separator();
-    if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
-        if (ImGui::BeginMenu("Add Object")) {
-            if (ImGui::MenuItem("Cube"))
-                AddObject(scene, ObjectType::Cube);
-            if (ImGui::MenuItem("Capsule"))
-                AddObject(scene, ObjectType::Capsule);
-            ImGui::EndMenu();
-        }
+    if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
+        ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        ImGui::OpenPopup("ObjectListContext");
+    if (ImGui::BeginPopup("ObjectListContext")) {
+        if (ImGui::MenuItem("Cube"))
+            AddObject(scene, ObjectType::Cube);
+        if (ImGui::MenuItem("Capsule"))
+            AddObject(scene, ObjectType::Capsule);
         ImGui::EndPopup();
     }
+    if (scene.Objects().empty())
+        ImGui::TextDisabled("The scene is empty.");
 
-    ImGui::TextDisabled("Right-click to add an object");
-    ImGui::TextDisabled("Ctrl/Shift-click to select multiple");
-    ImGui::Separator();
+    const auto lower = [](std::string text) {
+        for (char& character : text)
+            character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+        return text;
+    };
+    const std::string filter = lower(m_filter);
     for (const auto& object : scene.Objects()) {
+        if (!filter.empty() && lower(object.name).find(filter) == std::string::npos)
+            continue;
         const bool selected = IsSelected(object.id);
         ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
         const std::string label = (object.name.empty() ? std::string("(unnamed)") : object.name) + "###row";
@@ -357,31 +505,35 @@ void EditorPanels::DrawObjectList(Scene& scene)
         }
         ImGui::PopID();
     }
-    ImGui::EndChild();
+    ImGui::End();
 }
 
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context)
 {
-    ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
-    ImGui::TextUnformatted("Scene");
-    const auto toolButton = [this](const char* label, const GizmoMode mode) {
-        if (ImGui::Selectable(label, m_gizmoMode == mode, ImGuiSelectableFlags_None, ImVec2(48.0F, 0.0F)))
-            m_gizmoMode = mode;
-        ImGui::SameLine();
-    };
-    toolButton("Q Hand", GizmoMode::Hand);
-    toolButton("W Move", GizmoMode::Translate);
-    toolButton("E Rotate", GizmoMode::Rotate);
-    toolButton("R Scale", GizmoMode::Scale);
-    toolButton("T Universal", GizmoMode::Universal);
-    if (ImGui::Button(m_localSpace ? "Local" : "Global")) m_localSpace = !m_localSpace;
-    ImGui::SameLine();
-    if (ImGui::Button(m_useCenterPivot ? "Center" : "Pivot")) m_useCenterPivot = !m_useCenterPivot;
-    ImGui::SameLine();
+    if (m_focusSceneFrames > 0) {
+        --m_focusSceneFrames;
+        ImGui::SetNextWindowFocus();
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0F, 0.0F));
+    const bool visible = ImGui::Begin("Scene", nullptr,
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    if (!visible) {
+        // Release any camera or selection drag while the tab is hidden.
+        m_camera.Update(CameraInput{});
+        m_boxPending = false;
+        m_gizmoWasUsing = false;
+        m_rawMouseDeltaX = m_rawMouseDeltaY = 0.0F;
+        ImGui::End();
+        return;
+    }
+    ImGui::SetCursorPos({ImGui::GetCursorPosX() + 6.0F, ImGui::GetCursorPosY() + 4.0F});
     if (ImGui::Button(m_camera.Projection() == CameraProjection::Perspective ? "Perspective" : "Orthographic"))
         m_camera.ToggleProjection();
+    ImGui::SetItemTooltip("Switch projection (P)");
     ImGui::SameLine();
-    if (ImGui::Button("Camera Settings")) ImGui::OpenPopup("CameraSettingsPopup");
+    if (ImGui::Button("Camera")) ImGui::OpenPopup("CameraSettingsPopup");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0F, 8.0F));
     if (ImGui::BeginPopup("CameraSettingsPopup")) {
         CameraSettings& settings = m_camera.Settings();
         ImGui::DragFloat("Speed", &settings.moveSpeed, 0.1F, 0.1F, 500.0F);
@@ -399,18 +551,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
         if (ImGui::Button("Reset Camera")) m_camera.Reset();
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Snapping")) ImGui::OpenPopup("SnapSettingsPopup");
-    if (ImGui::BeginPopup("SnapSettingsPopup")) {
-        ImGui::Checkbox("Enable snap", &m_snapEnabled);
-        ImGui::DragFloat("Gizmo size", &m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F);
-        ImGui::DragFloat("Move", &m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
-        ImGui::DragFloat("Rotate", &m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F);
-        ImGui::DragFloat("Scale", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
-        ImGui::EndPopup();
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("Right mouse + WASD: fly | MMB: pan | Alt+LMB: orbit");
+    ImGui::PopStyleVar();
 
     const ImVec2 size = ImGui::GetContentRegionAvail();
     if (size.x > 1.0F && size.y > 1.0F) {
@@ -463,7 +604,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
         m_rawMouseDeltaX = 0.0F;
         m_rawMouseDeltaY = 0.0F;
 
-        viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y), m_camera);
+        viewport.Render(context, scene, static_cast<int>(size.x), static_cast<int>(size.y), m_camera,
+                        m_selectedObjectIds);
         ImGui::Image(reinterpret_cast<ImTextureID>(viewport.Texture()), size);
         const bool viewportImageHovered = ImGui::IsItemHovered();
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
@@ -588,54 +730,57 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
                               IM_COL32(240, 244, 248, 255), speedText);
         }
     }
-    ImGui::EndChild();
+    ImGui::End();
 }
 
-void EditorPanels::DrawProperties(Scene& scene)
+void EditorPanels::DrawInspector(Scene& scene)
 {
-    ImGui::BeginChild("PropertiesPanel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
-
+    if (!ImGui::Begin("Inspector")) {
+        ImGui::End();
+        return;
+    }
     SceneObject* object = scene.FindObject(m_selectedObjectId);
     if (object == nullptr) {
-        ImGui::TextUnformatted("Properties");
-        ImGui::Separator();
         ImGui::TextDisabled("Select an object to edit its properties.");
-        ImGui::EndChild();
+        ImGui::End();
         return;
     }
 
-    ImGui::TextUnformatted("Properties");
-    ImGui::Separator();
     // Widget state must not carry over from one object to another.
     ImGui::PushID(static_cast<int>(object->id & 0x7fffffff));
     char name[256]{};
     const auto nameLength = object->name.size() < sizeof(name) - 1 ? object->name.size() : sizeof(name) - 1;
     object->name.copy(name, nameLength);
-    if (ImGui::InputText("Name", name, sizeof(name)))
+    ImGui::SetNextItemWidth(-1.0F);
+    if (ImGui::InputTextWithHint("##Name", "Name", name, sizeof(name)))
         object->name = name;
+    ImGui::TextDisabled("%s", object->type == ObjectType::Cube ? "Cube" : "Capsule");
+    if (m_selectedObjectIds.size() > 1)
+        ImGui::TextDisabled("%zu selected; editing the active one.", m_selectedObjectIds.size());
 
-    ImGui::SeparatorText("Transform");
-    if (ImGui::BeginTable("TransformFields", 2, ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 72.0F);
-        ImGui::TableSetupColumn("Values");
+    // Each component gets its own collapsible section.
+    if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen) &&
+        ImGui::BeginTable("TransformFields", 2)) {
+        ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.5F);
+        ImGui::TableSetupColumn("Values", ImGuiTableColumnFlags_WidthStretch);
         float position[] = {object->transform.position.x, object->transform.position.y,
                             object->transform.position.z};
-        if (DrawVec3("Position", position))
+        if (DrawVec3("Position", position, 0.0F))
             object->transform.position = {position[0], position[1], position[2]};
 
         float rotation[] = {object->transform.rotation.x, object->transform.rotation.y,
                             object->transform.rotation.z};
-        if (DrawVec3("Rotation", rotation))
+        if (DrawVec3("Rotation", rotation, 0.0F))
             object->transform.rotation = {rotation[0], rotation[1], rotation[2]};
 
         float scale[] = {object->transform.scale.x, object->transform.scale.y,
                          object->transform.scale.z};
-        if (DrawVec3("Size", scale))
+        if (DrawVec3("Scale", scale, 1.0F))
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
     ImGui::PopID();
-    ImGui::EndChild();
+    ImGui::End();
 }
 
 } // namespace eg::editor

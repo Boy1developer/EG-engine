@@ -51,10 +51,16 @@ private:
     enum class FileAction { None, New, Open, Save, SaveAs };
 
     void DrawMenuBar(Scene& scene);
+    void DrawToolbar();
+    void DrawStatusBar(const Scene& scene);
+    void DrawDockSpace();
     void HandleShortcuts(Scene& scene);
-    void DrawObjectList(Scene& scene);
+    void DrawHierarchy(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport, ID3D11DeviceContext* context);
-    void DrawProperties(Scene& scene);
+    void DrawInspector(Scene& scene);
+    void DrawEventSheet();
+    void DrawConsole();
+    void Log(std::string message);
 
     bool IsSelected(std::uint64_t id) const;
     void SelectOnly(std::uint64_t id);
@@ -91,7 +97,10 @@ private:
     FileAction m_pendingFileAction = FileAction::None;
     std::filesystem::path m_scenePath;
     std::vector<SceneObject> m_savedObjects;
-    std::string m_status;
+    std::vector<std::string> m_log;
+    char m_filter[64]{};
+    bool m_resetLayout = false;
+    int m_focusSceneFrames = 0;
 
     bool m_boxPending = false;
     float m_boxStartX = 0.0F;
