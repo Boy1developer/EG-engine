@@ -14,7 +14,8 @@ namespace {
 
 using Json = nlohmann::json;
 
-constexpr int kFormatVersion = 1;
+// Version 2 added physics properties. Version 1 files still load, without collision.
+constexpr int kFormatVersion = 2;
 constexpr std::uint64_t kMaximumId = std::uint64_t{1} << 53;
 
 Json ToJson(const Vec3& value)
@@ -34,6 +35,31 @@ Vec3 ToVec3(const Json& value)
     return result;
 }
 
+const char* BodyName(const BodyType body)
+{
+    switch (body) {
+    case BodyType::None: return "none";
+    case BodyType::Static: return "static";
+    case BodyType::Dynamic: return "dynamic";
+    }
+    return "none";
+}
+
+BodyType ToBodyType(const std::string& name)
+{
+    if (name == "none") return BodyType::None;
+    if (name == "static") return BodyType::Static;
+    if (name == "dynamic") return BodyType::Dynamic;
+    throw std::runtime_error("unknown body type: " + name);
+}
+
+float FiniteNumber(const float value)
+{
+    if (!std::isfinite(value))
+        throw std::runtime_error("a physics value is an invalid number");
+    return value;
+}
+
 } // namespace
 
 bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::string& error)
@@ -50,6 +76,10 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
                 {"position", ToJson(object.transform.position)},
                 {"rotation", ToJson(object.transform.rotation)},
                 {"scale", ToJson(object.transform.scale)},
+                {"body", BodyName(object.physics.body)},
+                {"mass", FiniteNumber(object.physics.mass)},
+                {"friction", FiniteNumber(object.physics.friction)},
+                {"restitution", FiniteNumber(object.physics.restitution)},
             });
         }
         const Json document{
@@ -87,7 +117,8 @@ bool LoadScene(Scene& scene, const std::filesystem::path& path, std::string& err
         if (!file)
             throw std::runtime_error("could not open the file");
         const Json document = Json::parse(file);
-        if (document.at("version").get<int>() != kFormatVersion)
+        const int version = document.at("version").get<int>();
+        if (version < 1 || version > kFormatVersion)
             throw std::runtime_error("unsupported scene format version");
 
         std::vector<SceneObject> objects;
@@ -111,6 +142,14 @@ bool LoadScene(Scene& scene, const std::filesystem::path& path, std::string& err
             object.transform.position = ToVec3(entry.at("position"));
             object.transform.rotation = ToVec3(entry.at("rotation"));
             object.transform.scale = ToVec3(entry.at("scale"));
+            if (version >= 2) {
+                object.physics.body = ToBodyType(entry.at("body").get<std::string>());
+                object.physics.mass = FiniteNumber(entry.at("mass").get<float>());
+                object.physics.friction = FiniteNumber(entry.at("friction").get<float>());
+                object.physics.restitution = FiniteNumber(entry.at("restitution").get<float>());
+            } else {
+                object.physics.body = BodyType::None;
+            }
             objects.push_back(std::move(object));
         }
 

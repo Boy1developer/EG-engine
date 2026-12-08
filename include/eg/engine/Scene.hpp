@@ -27,11 +27,27 @@ struct Transform {
     friend bool operator==(const Transform&, const Transform&) = default;
 };
 
+enum class BodyType : std::uint8_t {
+    None,    // No collision.
+    Static,  // Collides and never moves.
+    Dynamic, // Falls and reacts to collisions.
+};
+
+struct PhysicsProperties {
+    BodyType body = BodyType::Static;
+    float mass = 1.0F; // Kilograms; used by dynamic bodies.
+    float friction = 0.5F;
+    float restitution = 0.0F; // Bounciness, 0 to 1.
+
+    friend bool operator==(const PhysicsProperties&, const PhysicsProperties&) = default;
+};
+
 struct SceneObject {
     std::uint64_t id = 0;
     ObjectType type = ObjectType::Cube;
     std::string name;
     Transform transform{};
+    PhysicsProperties physics{};
 
     friend bool operator==(const SceneObject&, const SceneObject&) = default;
 };

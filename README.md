@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules, rendered by the initial Direct3D 11 renderer. The editor supports object picking, ImGuizmo transform tools, multi-selection with box selection, undo/redo for all scene edits, scene saving and loading, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent Engine integration, Jolt physics, and Event Sheet scripting remain planned work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor includes a live 3D viewport for cubes and capsules, rendered by the initial Direct3D 11 renderer. The editor supports object picking, ImGuizmo transform tools, multi-selection with box selection, undo/redo for all scene edits, scene saving and loading, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent Engine integration, and Event Sheet scripting remain planned work.
 
 ---
 
@@ -56,13 +56,13 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
 - Click an axis of the View Gizmo in the viewport corner to look from that side. New scenes start with a ground, a cube and a capsule. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
+- Play, Pause and Stop run Jolt Physics (Ctrl+P). Each object has a body type (None, Static or Dynamic), mass, friction and bounce. Stop restores the edited scene.
 - Dockable Hierarchy, Scene, Inspector, Console and Event Sheet (placeholder) panels; Window > Reset Layout restores the default.
 - The viewport shows a ground grid and outlines selected objects.
 
 ### 🚧 Planned engine features
 
 - Integrate Diligent Engine as the production 3D renderer.
-- Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
 - Additional object types.
 
@@ -88,7 +88,7 @@ You can also run the same workflow manually from the **Actions** tab by choosing
 - Windows 64-bit
 - CMake 3.24 or newer
 - Python available as `python`
-- Internet access during the first build to fetch Dear ImGui, ImGuizmo, DirectXMath, and nlohmann/json
+- Internet access during the first build to fetch Dear ImGui, ImGuizmo, DirectXMath, nlohmann/json, and Jolt Physics
 
 To build locally without Visual Studio, the PowerShell helper uses Zig as the C++ compiler and Ninja as the build tool. Install them for your user account with:
 
@@ -173,7 +173,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Add box selection and undo/redo coverage for object creation, deletion, duplication, and property edits
 - [ ] Add custom axis-hover and drag-delta feedback beyond ImGuizmo's built-in visuals
 - [ ] Integrate Diligent Engine as the production renderer
-- [ ] Connect Jolt Physics to scene objects
+- [x] Connect Jolt Physics to scene objects
 - [x] Save and load scenes
 - [ ] Add Event Sheet editing
 - [ ] Add optional C++ scripting support

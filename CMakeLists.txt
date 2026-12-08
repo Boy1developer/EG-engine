@@ -37,12 +37,33 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(nlohmann_json)
 
+# Jolt Physics. Dynamic MSVC runtime like the rest of the project, and no AVX so the
+# editor runs on older CPUs.
+foreach(jolt_option USE_STATIC_MSVC_RUNTIME_LIBRARY OVERRIDE_CXX_FLAGS INTERPROCEDURAL_OPTIMIZATION
+        ENABLE_ALL_WARNINGS DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE
+        USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD)
+    set(${jolt_option} OFF CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(
+    JoltPhysics
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG v5.6.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR Build
+)
+FetchContent_MakeAvailable(JoltPhysics)
+# Zig enables undefined-behaviour traps in unoptimised builds; leave them off for Jolt.
+if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(Jolt PRIVATE -fno-sanitize=undefined)
+endif()
+
 add_library(eg_engine_core
+    src/engine/PhysicsWorld.cpp
     src/engine/Scene.cpp
     src/engine/SceneSerializer.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
-target_link_libraries(eg_engine_core PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(eg_engine_core PRIVATE nlohmann_json::nlohmann_json Jolt::Jolt)
 
 option(EG_ENGINE_BUILD_TESTS "Build the core and history tests" ON)
 if(EG_ENGINE_BUILD_TESTS)

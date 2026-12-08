@@ -112,13 +112,48 @@ void EditorPanels::PruneSelection(const Scene& scene)
         m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
 }
 
+void EditorPanels::Play(const Scene& scene)
+{
+    if (IsPlaying())
+        return;
+    m_playSnapshot = scene.Objects();
+    m_physics = std::make_unique<PhysicsWorld>(scene);
+    m_paused = false;
+    m_gizmoBefore.clear();
+    m_gizmoWasUsing = false;
+    Log("Play");
+}
+
+void EditorPanels::TogglePause()
+{
+    if (IsPlaying())
+        m_paused = !m_paused;
+}
+
+void EditorPanels::Stop(Scene& scene)
+{
+    if (!IsPlaying())
+        return;
+    m_physics.reset();
+    m_paused = false;
+    scene.SetObjects(std::move(m_playSnapshot));
+    m_playSnapshot.clear();
+    PruneSelection(scene);
+    Log("Stopped");
+}
+
+// Scene edits are locked while playing; each editing entry point checks this.
 void EditorPanels::AddObject(Scene& scene, const ObjectType type)
 {
+    if (IsPlaying())
+        return;
     SelectOnly(scene.AddObject(type).id);
 }
 
 void EditorPanels::DuplicateSelection(Scene& scene)
 {
+    if (IsPlaying())
+        return;
     // Copy by value first: AddObject can reallocate the object list.
     std::vector<SceneObject> originals;
     for (const SceneObject& object : scene.Objects())
@@ -133,6 +168,7 @@ void EditorPanels::DuplicateSelection(Scene& scene)
     for (const SceneObject& original : originals) {
         SceneObject& copy = scene.AddObject(original.type);
         copy.transform = original.transform;
+        copy.physics = original.physics;
         copy.transform.position.x += 1.0F;
         copies.push_back(copy.id);
         if (original.id == primary)
@@ -144,6 +180,8 @@ void EditorPanels::DuplicateSelection(Scene& scene)
 
 void EditorPanels::DeleteSelection(Scene& scene)
 {
+    if (IsPlaying())
+        return;
     for (const std::uint64_t id : m_selectedObjectIds)
         scene.RemoveObject(id);
     ClearSelection();
@@ -151,13 +189,13 @@ void EditorPanels::DeleteSelection(Scene& scene)
 
 void EditorPanels::Undo(Scene& scene)
 {
-    if (m_history.Undo(scene))
+    if (!IsPlaying() && m_history.Undo(scene))
         PruneSelection(scene);
 }
 
 void EditorPanels::Redo(Scene& scene)
 {
-    if (m_history.Redo(scene))
+    if (!IsPlaying() && m_history.Redo(scene))
         PruneSelection(scene);
 }
 
@@ -196,6 +234,7 @@ bool EditorPanels::Save(Scene& scene, const bool chooseNewPath)
 
 bool EditorPanels::ConfirmDiscard(Scene& scene)
 {
+    Stop(scene); // Never save or discard the simulated state.
     if (!HasUnsavedChanges(scene))
         return true;
     if (!m_dialogs.confirmUnsaved)
@@ -210,6 +249,7 @@ bool EditorPanels::ConfirmDiscard(Scene& scene)
 
 void EditorPanels::NewDefaultScene(Scene& scene)
 {
+    Stop(scene);
     scene = Scene{};
     SceneObject& ground = scene.AddObject(ObjectType::Cube);
     ground.name = "Ground";
@@ -217,10 +257,13 @@ void EditorPanels::NewDefaultScene(Scene& scene)
     ground.transform.scale = {10.0F, 0.1F, 10.0F};
     SceneObject& cube = scene.AddObject(ObjectType::Cube);
     cube.name = "Cube";
-    cube.transform.position = {-1.0F, 0.5F, 0.0F};
+    cube.transform.position = {-1.0F, 2.5F, 0.0F};
+    cube.transform.rotation = {20.0F, 0.0F, 15.0F};
+    cube.physics.body = BodyType::Dynamic;
     SceneObject& capsule = scene.AddObject(ObjectType::Capsule);
     capsule.name = "Capsule";
-    capsule.transform.position = {1.0F, 1.0F, 0.0F};
+    capsule.transform.position = {1.0F, 3.0F, 0.0F};
+    capsule.physics.body = BodyType::Dynamic;
     m_scenePath.clear();
     ResetDocument(scene);
 }
@@ -229,6 +272,8 @@ void EditorPanels::ProcessFileActions(Scene& scene)
 {
     const FileAction action = m_pendingFileAction;
     m_pendingFileAction = FileAction::None;
+    if (action != FileAction::None)
+        Stop(scene);
     switch (action) {
     case FileAction::None:
         break;
@@ -274,14 +319,14 @@ void EditorPanels::DrawMenuBar(Scene& scene)
 {
     if (!ImGui::BeginMainMenuBar())
         return;
-    if (ImGui::BeginMenu("File")) {
+    if (ImGui::BeginMenu("File", !IsPlaying())) {
         if (ImGui::MenuItem("New", "Ctrl+N")) m_pendingFileAction = FileAction::New;
         if (ImGui::MenuItem("Open...", "Ctrl+O")) m_pendingFileAction = FileAction::Open;
         if (ImGui::MenuItem("Save", "Ctrl+S")) m_pendingFileAction = FileAction::Save;
         if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) m_pendingFileAction = FileAction::SaveAs;
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Edit")) {
+    if (ImGui::BeginMenu("Edit", !IsPlaying())) {
         const bool hasSelection = !m_selectedObjectIds.empty();
         if (ImGui::MenuItem("Undo", "Ctrl+Z")) Undo(scene);
         if (ImGui::MenuItem("Redo", "Ctrl+Y")) Redo(scene);
@@ -290,7 +335,7 @@ void EditorPanels::DrawMenuBar(Scene& scene)
         if (ImGui::MenuItem("Delete", "Del", false, hasSelection)) DeleteSelection(scene);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Add")) {
+    if (ImGui::BeginMenu("Add", !IsPlaying())) {
         if (ImGui::MenuItem("Cube")) AddObject(scene, ObjectType::Cube);
         if (ImGui::MenuItem("Capsule")) AddObject(scene, ObjectType::Capsule);
         ImGui::EndMenu();
@@ -302,7 +347,7 @@ void EditorPanels::DrawMenuBar(Scene& scene)
     ImGui::EndMainMenuBar();
 }
 
-void EditorPanels::DrawToolbar()
+void EditorPanels::DrawToolbar(Scene& scene)
 {
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
     const float height = ImGui::GetFrameHeight() + 2.0F * ImGui::GetStyle().WindowPadding.y;
@@ -338,17 +383,20 @@ void EditorPanels::DrawToolbar()
             ImGui::EndPopup();
         }
 
-        // Reserved for play mode.
         const float playWidth = ImGui::GetFontSize() * 11.0F;
         ImGui::SameLine();
         ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX() + ImGui::GetFontSize(),
                                         (ImGui::GetWindowWidth() - playWidth) * 0.5F));
-        ImGui::BeginDisabled();
-        ImGui::Button("Play");
+        if (ToggleButton("Play", IsPlaying(), "Run physics (Ctrl+P)"))
+            Play(scene);
         ImGui::SameLine();
-        ImGui::Button("Pause");
+        ImGui::BeginDisabled(!IsPlaying());
+        if (ToggleButton("Pause", m_paused, "Pause the simulation"))
+            TogglePause();
         ImGui::SameLine();
-        ImGui::Button("Stop");
+        if (ImGui::Button("Stop"))
+            Stop(scene);
+        ImGui::SetItemTooltip("Restore the scene (Ctrl+P)");
         ImGui::EndDisabled();
     }
     ImGui::End();
@@ -359,6 +407,10 @@ void EditorPanels::DrawStatusBar(const Scene& scene)
     constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
     const float height = ImGui::GetTextLineHeight() + 2.0F * ImGui::GetStyle().WindowPadding.y;
     if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, height, flags)) {
+        if (IsPlaying()) {
+            ImGui::TextColored({1.0F, 0.72F, 0.25F, 1.0F}, "%s", m_paused ? "PAUSED" : "PLAYING");
+            ImGui::SameLine();
+        }
         ImGui::Text("Objects: %zu   Selected: %zu", scene.Objects().size(), m_selectedObjectIds.size());
         ImGui::SameLine(0.0F, ImGui::GetFontSize() * 2.0F);
         ImGui::TextDisabled("Right mouse + WASD: fly    Middle: pan    Alt + Left: orbit    F: focus");
@@ -423,7 +475,11 @@ void EditorPanels::HandleShortcuts(Scene& scene)
         return;
     const bool command = io.KeyCtrl || io.KeySuper;
     const auto pressed = [](const ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
-    if (command) {
+    if (command && pressed(ImGuiKey_P)) {
+        if (IsPlaying()) Stop(scene); else Play(scene);
+        return;
+    }
+    if (command && !IsPlaying()) {
         if (pressed(ImGuiKey_Z)) { if (io.KeyShift) Redo(scene); else Undo(scene); }
         if (pressed(ImGuiKey_Y)) Redo(scene);
         if (pressed(ImGuiKey_D)) DuplicateSelection(scene);
@@ -443,10 +499,12 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
     }
     ImGuizmo::BeginFrame();
     DrawMenuBar(scene);
-    DrawToolbar();
+    DrawToolbar(scene);
     DrawStatusBar(scene);
     DrawDockSpace();
     HandleShortcuts(scene);
+    if (IsPlaying() && !m_paused)
+        m_physics->Advance(scene, ImGui::GetIO().DeltaTime);
     DrawHierarchy(scene);
     DrawViewport(scene, viewport, context);
     DrawEventSheet();
@@ -454,7 +512,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport, ID3D11Dev
     DrawConsole();
 
     // Record one undo step once an interaction (drag, typing, gizmo) has finished.
-    if (!ImGui::IsAnyItemActive() && !m_gizmoWasUsing)
+    if (!IsPlaying() && !ImGui::IsAnyItemActive() && !m_gizmoWasUsing)
         m_history.Commit(scene);
 }
 
@@ -464,8 +522,10 @@ void EditorPanels::DrawHierarchy(Scene& scene)
         ImGui::End();
         return;
     }
+    ImGui::BeginDisabled(IsPlaying());
     if (ImGui::Button("+ Add"))
         ImGui::OpenPopup("ObjectListContext");
+    ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1.0F);
     ImGui::InputTextWithHint("##Filter", "Search", m_filter, sizeof(m_filter));
@@ -606,7 +666,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
                     m_camera.Focus(selected->transform.position, radius);
                 }
             }
-            if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_P))
+            if (viewportHovered && !io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P))
                 m_camera.ToggleProjection();
             input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
             input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
@@ -637,7 +697,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
-            if (m_gizmoMode != GizmoMode::Hand) {
+            if (m_gizmoMode != GizmoMode::Hand && !IsPlaying()) {
                 int operation = ImGuizmo::TRANSLATE;
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
                 if (m_gizmoMode == GizmoMode::Scale) operation = ImGuizmo::SCALE;
@@ -692,7 +752,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport, I
                 m_gizmoWasUsing = gizmoStillUsing;
             }
         }
-        if (!scene.FindObject(m_selectedObjectId) || m_gizmoMode == GizmoMode::Hand)
+        if (!scene.FindObject(m_selectedObjectId) || m_gizmoMode == GizmoMode::Hand || IsPlaying())
             m_gizmoWasUsing = false;
         // Left button: a click picks one object, a drag selects everything inside the box.
         if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
@@ -761,6 +821,7 @@ void EditorPanels::DrawInspector(Scene& scene)
         return;
     }
 
+    ImGui::BeginDisabled(IsPlaying());
     // Widget state must not carry over from one object to another.
     ImGui::PushID(static_cast<int>(object->id & 0x7fffffff));
     char name[256]{};
@@ -794,7 +855,25 @@ void EditorPanels::DrawInspector(Scene& scene)
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
+    if (ImGui::CollapsingHeader("Physics", ImGuiTreeNodeFlags_DefaultOpen)) {
+        PhysicsProperties& physics = object->physics;
+        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.6F);
+        int body = static_cast<int>(physics.body);
+        if (ImGui::Combo("Body", &body, "None\0Static\0Dynamic\0"))
+            physics.body = static_cast<BodyType>(body);
+        if (physics.body == BodyType::Dynamic)
+            ImGui::DragFloat("Mass (kg)", &physics.mass, 0.1F, 0.001F, 100000.0F, "%.3f",
+                             ImGuiSliderFlags_AlwaysClamp);
+        if (physics.body != BodyType::None) {
+            ImGui::SliderFloat("Friction", &physics.friction, 0.0F, 1.0F, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SliderFloat("Bounce", &physics.restitution, 0.0F, 1.0F, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp);
+        }
+        ImGui::PopItemWidth();
+    }
     ImGui::PopID();
+    ImGui::EndDisabled();
     ImGui::End();
 }
 

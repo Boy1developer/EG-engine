@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/PhysicsWorld.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -45,7 +47,16 @@ public:
     void ProcessFileActions(Scene& scene);
     // True when it is safe to throw the current scene away (saved, discarded, or unchanged).
     bool ConfirmDiscard(Scene& scene);
-    bool HasUnsavedChanges(const Scene& scene) const { return scene.Objects() != m_savedObjects; }
+    // While playing, the edited scene is the snapshot taken when Play started.
+    bool HasUnsavedChanges(const Scene& scene) const {
+        return (IsPlaying() ? m_playSnapshot : scene.Objects()) != m_savedObjects;
+    }
+    bool IsPlaying() const { return m_physics != nullptr; }
+    bool IsPaused() const { return m_paused; }
+    void Play(const Scene& scene);
+    void TogglePause();
+    // Ends play mode and restores the scene to how it was before Play.
+    void Stop(Scene& scene);
     const std::filesystem::path& ScenePath() const { return m_scenePath; }
 
 private:
@@ -53,7 +64,7 @@ private:
     enum class FileAction { None, New, Open, Save, SaveAs };
 
     void DrawMenuBar(Scene& scene);
-    void DrawToolbar();
+    void DrawToolbar(Scene& scene);
     void DrawStatusBar(const Scene& scene);
     void DrawDockSpace();
     void HandleShortcuts(Scene& scene);
@@ -91,6 +102,10 @@ private:
     GizmoMode m_gizmoMode = GizmoMode::Translate;
     std::vector<TransformState> m_gizmoBefore;
     bool m_gizmoWasUsing = false;
+
+    std::unique_ptr<PhysicsWorld> m_physics;
+    std::vector<SceneObject> m_playSnapshot;
+    bool m_paused = false;
 
     EditorHistory m_history;
     bool m_historyReady = false;
