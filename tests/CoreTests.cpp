@@ -1,5 +1,7 @@
 #include <eg/editor/EditorHistory.hpp>
+#ifndef EG_NO_LEGACY_PHYSICS
 #include <eg/engine/PhysicsWorld.hpp>
+#endif
 #include <eg/engine/SceneSerializer.hpp>
 
 #include <cmath>
@@ -93,6 +95,7 @@ int main()
     CHECK(loaded.Objects()[0].physics.body == eg::BodyType::None);
     std::filesystem::remove(path);
 
+#ifndef EG_NO_LEGACY_PHYSICS
     // Dynamic bodies fall and come to rest on a static ground; others stay put.
     eg::Scene world;
     const auto ground = world.AddObject(ObjectType::Cube).id;
@@ -131,6 +134,7 @@ int main()
     const eg::Vec3 angles = tilted.Objects()[0].transform.rotation;
     CHECK(std::abs(angles.x - 30.0F) < 0.01F && std::abs(angles.y - 40.0F) < 0.01F &&
           std::abs(angles.z - 50.0F) < 0.01F);
+#endif
 
     if (failures == 0)
         std::puts("All tests passed");

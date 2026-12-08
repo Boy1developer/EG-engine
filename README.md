@@ -202,3 +202,14 @@ This project is released under the [MIT License](LICENSE).
 Made by **Mostafa Fathy (EG dev)**
 
 </div>
+
+## Branch `core`: Wicked Engine core (work in progress)
+
+This branch moves rendering, scene and physics onto [Wicked Engine](https://github.com/turanszkij/WickedEngine)
+(MIT, pinned as the `extern/WickedEngine` submodule). The old D3D11 editor stays on `main`.
+
+    git submodule update --init extern/WickedEngine
+    cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DEG_ENGINE_USE_WICKED=ON
+    cmake --build build --config Release --target eg_wicked_editor
+
+The first run compiles Wicked's shaders, which takes a few minutes on a slow machine.

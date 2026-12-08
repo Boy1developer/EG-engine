@@ -1,0 +1,3 @@
+[submodule "extern/WickedEngine"]
+	path = extern/WickedEngine
+	url = https://github.com/turanszkij/WickedEngine.git

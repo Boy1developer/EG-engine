@@ -12,6 +12,9 @@ if(EG_ENGINE_RANLIB)
 endif()
 
 option(EG_ENGINE_FETCH_IMGUI "Fetch Dear ImGui for the editor panels" ON)
+# Branch "core": build the editor on top of Wicked Engine (extern/WickedEngine submodule).
+# Wicked bundles its own Jolt, so this mode skips EG's separate Jolt and the old D3D11 editor.
+option(EG_ENGINE_USE_WICKED "Build the Wicked Engine based editor instead of the legacy D3D11 editor" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,33 +40,41 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(nlohmann_json)
 
-# Jolt Physics. Dynamic MSVC runtime like the rest of the project, and no AVX so the
-# editor runs on older CPUs.
-foreach(jolt_option USE_STATIC_MSVC_RUNTIME_LIBRARY OVERRIDE_CXX_FLAGS INTERPROCEDURAL_OPTIMIZATION
-        ENABLE_ALL_WARNINGS DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE
-        USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD)
-    set(${jolt_option} OFF CACHE BOOL "" FORCE)
-endforeach()
-FetchContent_Declare(
-    JoltPhysics
-    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
-    GIT_TAG v5.6.0
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR Build
-)
-FetchContent_MakeAvailable(JoltPhysics)
-# Zig enables undefined-behaviour traps in unoptimised builds; leave them off for Jolt.
-if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(Jolt PRIVATE -fno-sanitize=undefined)
+if(NOT EG_ENGINE_USE_WICKED)
+    # Jolt Physics. Dynamic MSVC runtime like the rest of the project, and no AVX so the
+    # editor runs on older CPUs.
+    foreach(jolt_option USE_STATIC_MSVC_RUNTIME_LIBRARY OVERRIDE_CXX_FLAGS INTERPROCEDURAL_OPTIMIZATION
+            ENABLE_ALL_WARNINGS DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE
+            USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD)
+        set(${jolt_option} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    FetchContent_Declare(
+        JoltPhysics
+        GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+        GIT_TAG v5.6.0
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR Build
+    )
+    FetchContent_MakeAvailable(JoltPhysics)
+    # Zig enables undefined-behaviour traps in unoptimised builds; leave them off for Jolt.
+    if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(Jolt PRIVATE -fno-sanitize=undefined)
+    endif()
 endif()
 
 add_library(eg_engine_core
-    src/engine/PhysicsWorld.cpp
     src/engine/Scene.cpp
     src/engine/SceneSerializer.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
-target_link_libraries(eg_engine_core PRIVATE nlohmann_json::nlohmann_json Jolt::Jolt)
+target_link_libraries(eg_engine_core PRIVATE nlohmann_json::nlohmann_json)
+if(EG_ENGINE_USE_WICKED)
+    # The legacy PhysicsWorld is replaced by Wicked's physics.
+    target_compile_definitions(eg_engine_core PUBLIC EG_NO_LEGACY_PHYSICS)
+else()
+    target_sources(eg_engine_core PRIVATE src/engine/PhysicsWorld.cpp)
+    target_link_libraries(eg_engine_core PRIVATE Jolt::Jolt)
+endif()
 
 option(EG_ENGINE_BUILD_TESTS "Build the core and history tests" ON)
 if(EG_ENGINE_BUILD_TESTS)
@@ -76,7 +87,7 @@ if(EG_ENGINE_BUILD_TESTS)
     add_test(NAME eg_engine_tests COMMAND eg_engine_tests)
 endif()
 
-if(EG_ENGINE_FETCH_IMGUI)
+if(EG_ENGINE_FETCH_IMGUI AND NOT EG_ENGINE_USE_WICKED)
     FetchContent_Declare(
         imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
@@ -152,4 +163,58 @@ if(EG_ENGINE_FETCH_IMGUI)
             eg_engine_set_app_icon(eg_engine_editor)
         endif()
     endif()
+endif()
+
+if(EG_ENGINE_USE_WICKED AND WIN32)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extern/WickedEngine/CMakeLists.txt")
+        message(FATAL_ERROR "Wicked Engine is missing. Run: git submodule update --init extern/WickedEngine")
+    endif()
+
+    # Only the engine library; Wicked's own editor, tests, samples and templates stay off.
+    foreach(wicked_option WICKED_EDITOR WICKED_TESTS WICKED_IMGUI_EXAMPLE WICKED_WINDOWS_TEMPLATE)
+        set(${wicked_option} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    set(WICKED_ENABLE_SYMLINKS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(extern/WickedEngine)
+
+    FetchContent_Declare(
+        imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG v1.91.8-docking
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR cmake-unused
+    )
+    FetchContent_MakeAvailable(imgui)
+
+    add_library(eg_imgui STATIC
+        ${imgui_SOURCE_DIR}/imgui.cpp
+        ${imgui_SOURCE_DIR}/imgui_draw.cpp
+        ${imgui_SOURCE_DIR}/imgui_tables.cpp
+        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    )
+    target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
+
+    add_executable(eg_wicked_editor WIN32
+        src/wicked/WinMain.cpp
+        src/wicked/EGApp.cpp
+        src/wicked/WickedImGui.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+    )
+    target_include_directories(eg_wicked_editor PRIVATE src/wicked ${imgui_SOURCE_DIR})
+    target_link_libraries(eg_wicked_editor PRIVATE WickedEngine eg_imgui dwmapi imm32)
+    # Wicked is built as C++17; keep the editor on the same standard.
+    set_target_properties(eg_wicked_editor PROPERTIES OUTPUT_NAME "EGEngine" CXX_STANDARD 17)
+    target_compile_definitions(eg_wicked_editor PRIVATE UNICODE _UNICODE
+        "EG_WICKED_SHADER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/extern/WickedEngine/WickedEngine/shaders/\"")
+
+    # Runtime files next to EGEngine.exe: DXC (shader compiler) and the ImGui shaders.
+    add_custom_command(TARGET eg_wicked_editor POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/extern/WickedEngine/WickedEngine/dxcompiler.dll"
+            "$<TARGET_FILE_DIR:eg_wicked_editor>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/wicked/shaders/ImGuiVS.hlsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/wicked/shaders/ImGuiPS.hlsl"
+            "$<TARGET_FILE_DIR:eg_wicked_editor>"
+    )
 endif()

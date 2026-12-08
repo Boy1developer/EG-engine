@@ -1,0 +1,44 @@
+name: Build Wicked Editor
+
+on:
+  push:
+    branches: [core]
+  pull_request:
+    branches: [core]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build x64 editor on Wicked Engine
+    runs-on: windows-2022
+    steps:
+      - name: Check out repository with Wicked Engine
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DEG_ENGINE_USE_WICKED=ON
+
+      - name: Build editor
+        run: cmake --build build --config Release --target eg_wicked_editor --parallel
+
+      - name: Build and run tests
+        run: |
+          cmake --build build --config Release --target eg_engine_tests --parallel
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Upload editor folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: EGEngine-wicked-windows-x64
+          path: |
+            build/Release/EGEngine.exe
+            build/Release/dxcompiler.dll
+            build/Release/ImGuiVS.hlsl
+            build/Release/ImGuiPS.hlsl
+          if-no-files-found: error
+          retention-days: 14
