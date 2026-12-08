@@ -134,7 +134,10 @@ if(EG_ENGINE_FETCH_IMGUI)
 
     if(WIN32)
         add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
-        target_include_directories(eg_diligent_renderer PUBLIC include)
+        target_include_directories(eg_diligent_renderer
+            PUBLIC include
+            PRIVATE ${DiligentEngine_SOURCE_DIR}/DiligentCore/Platforms/Win32/interface
+        )
         target_link_libraries(eg_diligent_renderer
             PUBLIC eg_renderer_interface
             PRIVATE Diligent-GraphicsEngineD3D11-static Diligent-Imgui DirectXMath
