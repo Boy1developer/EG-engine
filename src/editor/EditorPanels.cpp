@@ -398,6 +398,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         settings.nearClip = (std::max)(settings.nearClip, 0.01F);
         settings.farClip = (std::max)(settings.farClip, settings.nearClip + 0.01F);
         ImGui::DragFloat("Orthographic size", &settings.orthographicSize, 0.1F, 0.05F, 10000.0F);
+        ImGui::Checkbox("Invert X", &settings.invertX);
         ImGui::Checkbox("Invert Y", &settings.invertY);
         ImGui::DragFloat("Orbit sensitivity", &settings.orbitSensitivity, 0.001F, 0.001F, 0.1F);
         ImGui::DragFloat("Pan sensitivity", &settings.panSensitivity, 0.01F, 0.01F, 10.0F);

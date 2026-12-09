@@ -170,9 +170,10 @@ void EditorCamera::Update(const CameraInput& input)
         m_panUsesLeftButton = !input.middleDown;
     }
 
+    const float horizontalDelta = m_settings.invertX ? -input.mouseDeltaX : input.mouseDeltaX;
     const float verticalDelta = m_settings.invertY ? input.mouseDeltaY : -input.mouseDeltaY;
     if (m_flying) {
-        m_yaw += input.mouseDeltaX * m_settings.mouseSensitivity;
+        m_yaw += horizontalDelta * m_settings.mouseSensitivity;
         m_pitch = std::clamp(m_pitch + verticalDelta * m_settings.mouseSensitivity,
                               kMinimumPitch, kMaximumPitch);
 
@@ -207,7 +208,7 @@ void EditorCamera::Update(const CameraInput& input)
     }
 
     if (m_orbiting) {
-        m_yaw += input.mouseDeltaX * m_settings.orbitSensitivity;
+        m_yaw += horizontalDelta * m_settings.orbitSensitivity;
         m_pitch = std::clamp(m_pitch + verticalDelta * m_settings.orbitSensitivity,
                               kMinimumPitch, kMaximumPitch);
         UpdateOrbitPosition();

@@ -54,6 +54,7 @@ target_link_libraries(eg_renderer_interface INTERFACE eg_engine_core)
 if(BUILD_TESTING)
     add_executable(eg_engine_smoke_tests
         tests/SceneSmokeTests.cpp
+        src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
     )
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)

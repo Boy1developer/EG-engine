@@ -1,4 +1,5 @@
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
@@ -53,6 +54,38 @@ void TestFixedTimestep()
     clock.Reset();
     Check(clock.DroppedSeconds() == 0.0 && clock.InterpolationAlpha() == 0.0,
           "fixed timestep reset clears accumulated state");
+}
+
+void TestEditorCameraMouseDirection()
+{
+    eg::editor::EditorCamera camera;
+    eg::editor::CameraInput input{};
+    input.deltaTime = 1.0F / 60.0F;
+    input.viewportHovered = true;
+    input.rightPressed = true;
+    input.rightDown = true;
+    input.mouseDeltaX = 10.0F;
+    camera.Update(input);
+    Check(camera.Yaw() < 0.0F,
+          "editor camera defaults to inverted horizontal mouse look");
+
+    camera.Reset();
+    camera.Settings().invertX = false;
+    input.rightPressed = true;
+    camera.Update(input);
+    Check(camera.Yaw() > 0.0F,
+          "editor camera horizontal mouse look can be restored to normal direction");
+
+    camera.Reset();
+    camera.Settings().invertX = true;
+    input.rightPressed = false;
+    input.rightDown = false;
+    input.alt = true;
+    input.leftPressed = true;
+    input.leftDown = true;
+    camera.Update(input);
+    Check(camera.Yaw() < 0.0F,
+          "editor orbit camera uses the selected horizontal mouse direction");
 }
 
 void TestRuntimeSession()
@@ -246,6 +279,7 @@ void TestSceneSerialization()
 int main()
 {
     TestSceneSerialization();
+    TestEditorCameraMouseDirection();
     TestFixedTimestep();
     TestRuntimeSession();
     TestRecentScenes();
