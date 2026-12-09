@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, Play/Pause/Resume/Stop with a fixed-step scene copy, persistent recent scenes, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole/core renderer. D3D11 is the default backend; D3D12 is selectable and both backends are built in CI. Interactive D3D12 runtime validation and renderer hardening remain outstanding. Jolt physics and Event Sheet scripting remain future work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, Play/Pause/Resume/Stop with a fixed-step scene copy, persistent recent scenes, a projected viewport grid, FPS/frame-time/draw-call/backend stats, a Console/Log panel, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole/core renderer. D3D11 is the default backend; D3D12 is selectable and both backends are built in CI. Interactive D3D12 runtime validation and renderer hardening remain outstanding. Jolt physics and Event Sheet scripting remain future work.
 
 ---
 
@@ -169,6 +169,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] GitHub Actions dependency caching and strict warnings on project-owned targets
 - [x] Windows CI smoke tests for scene creation, serialization, fixed-step runtime/Pause semantics, recent scenes, and editor-history undo/redo
 - [x] CMake link-graph guard and CTest assertion that Diligent is the only renderer
+- [x] Add a projected world grid, viewport performance/backend overlay, and editor Console/Log panel
 
 **Planned**
 
@@ -183,6 +184,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Add runtime Diligent D3D11/D3D12 backend selection
 - [x] Add a startup renderer picker for normal editor launches
 - [x] Show a startup backend picker for normal launches before renderer initialization
+- [ ] Hot reload changed shaders and assets without restarting the editor
 - [ ] Validate D3D12 interactively and harden renderer lifecycle
 - [ ] Upload Debug and Release editor artifacts in CI
 - [x] Build and link the Diligent D3D12 backend in Debug and Release CI
