@@ -12,8 +12,12 @@ permissions:
 
 jobs:
   build:
-    name: Build x64 editor
+    name: Build x64 editor (${{ matrix.configuration }})
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
     steps:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -27,13 +31,14 @@ jobs:
       - name: Configure CMake
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      - name: Build release executable and smoke tests
-        run: cmake --build build --config Release --target eg_engine_editor eg_engine_smoke_tests --parallel
+      - name: Build editor and smoke tests
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_editor eg_engine_smoke_tests --parallel
 
       - name: Run smoke tests
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
 
       - name: Upload executable
+        if: matrix.configuration == 'Release'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: EGEngine-windows-x64
