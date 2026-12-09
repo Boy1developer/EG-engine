@@ -10,6 +10,9 @@ class EditorRenderPath : public wi::RenderPath3D {
 public:
     void Load() override;
     void Update(float dt) override;
+    void PreRender() override;
+    void Render() const override;
+    void Compose(wi::graphics::CommandList cmd) const override;
 
     // ImGui::NewFrame() is called from Update() and ImGui::Render() must be called before the
     // frame ends. The frame is only closed when it was actually opened, so a frame in which
@@ -43,6 +46,9 @@ private:
     unsigned int dockspace_id_ = 0;
     bool rebuild_layout_ = true;
     bool imgui_frame_open_ = false;
+    // Diagnostic switch (ui-only argument): skip the 3D render path and draw the editor shell on
+    // a plain 2D path, so the side that breaks the device can be told apart.
+    bool ui_only_ = false;
     bool show_scene_ = true;
     bool show_inspector_ = true;
     bool show_filesystem_ = true;
@@ -68,6 +74,7 @@ private:
     bool imguiReady_ = false;
     bool editorStarted_ = false;
     bool start_reported_ = false;
+    int frame_count_ = 0;
 };
 
 }  // namespace eg::wicked

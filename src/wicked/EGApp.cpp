@@ -195,24 +195,59 @@ void EditorApp::Compose(wi::graphics::CommandList cmd) {
     if (!editorStarted_)
         return;
 
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        BootLog("Compose: first frame");
-    }
+    frame_count_++;
+    if (frame_count_ <= 3)
+        BootLog(("Compose: frame " + std::to_string(frame_count_) + " starting").c_str());
 
     renderer_.RenderImGui(cmd);
+
+    if (frame_count_ <= 3)
+        BootLog(("Compose: frame " + std::to_string(frame_count_) + " done").c_str());
 }
 
 void EditorRenderPath::Load() {
+    // Diagnostics: ui-only draws the editor shell on a plain 2D render path so the 3D scene can
+    // be ruled out, and no-imgui closes each Dear ImGui frame without submitting any GPU work so
+    // the 3D scene can be tested on its own.
+    ui_only_ = wi::arguments::HasArgument("ui-only") || wi::arguments::HasArgument("uionly");
+    BootLog(ui_only_ ? "Load: ui-only, the 3D render path is not used"
+                     : "Load: full 3D render path");
+
     rebuild_layout_ = !fs::exists(kLayoutFile);
 
     wi::eventhandler::SetVSync(true);
     setFXAAEnabled(true);
     BuildStarterScene();
     BootLog("Load: starter scene built");
-    RenderPath3D::Load();
-    BootLog("Load: RenderPath3D::Load returned");
+    if (ui_only_)
+        RenderPath2D::Load();
+    else
+        RenderPath3D::Load();
+    BootLog("Load: render path loaded");
+}
+
+void EditorRenderPath::PreRender() {
+    if (ui_only_) {
+        RenderPath2D::PreRender();
+        return;
+    }
+    RenderPath3D::PreRender();
+}
+
+void EditorRenderPath::Render() const {
+    if (ui_only_) {
+        RenderPath2D::Render();
+        return;
+    }
+    RenderPath3D::Render();
+}
+
+void EditorRenderPath::Compose(wi::graphics::CommandList cmd) const {
+    if (ui_only_) {
+        RenderPath2D::Compose(cmd);
+        return;
+    }
+    RenderPath3D::Compose(cmd);
 }
 
 void EditorRenderPath::BuildStarterScene() {
@@ -802,13 +837,22 @@ void EditorRenderPath::Update(float dt) {
     UpdateCamera();
     DrawEditorUI();
 
-    RenderPath3D::Update(dt);
+    if (ui_only_)
+        RenderPath2D::Update(dt);
+    else
+        RenderPath3D::Update(dt);
 }
 
 void EditorRenderPath::RenderImGui(wi::graphics::CommandList cmd) {
     if (!imgui_frame_open_)
         return;
     imgui_frame_open_ = false;
+
+    if (wi::arguments::HasArgument("no-imgui")) {
+        // Diagnostic: end the frame without building or submitting any ImGui draw data.
+        ImGui::EndFrame();
+        return;
+    }
 
     ImGui::Render();
     ImGuiRendererRender(cmd);
