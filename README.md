@@ -54,7 +54,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
 - Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
-- Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact.
+- Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact. Successfully saved or loaded scenes appear in a persistent, validated list of up to ten recent files.
 - Play runs a separate runtime scene copy on a bounded fixed 60 Hz clock; Pause/Resume control updates, and Stop discards the copy to restore the untouched edit scene. Runtime callbacks receive the fixed delta time, with elapsed simulation time and tick count available.
 - The editor content fills the application window without an extra titled ImGui window.
 

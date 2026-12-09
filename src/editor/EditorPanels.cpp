@@ -7,9 +7,19 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 
 namespace eg::editor {
 namespace {
+
+std::filesystem::path RecentScenesStoragePath()
+{
+    const char* appData = std::getenv("APPDATA");
+    if (appData == nullptr || appData[0] == '\0')
+        return {};
+    return std::filesystem::path(appData) / "EGEngine" / "recent-scenes.txt";
+}
 
 bool DrawVec3(const char* label, float values[3], bool& activated, bool& committed)
 {
@@ -83,6 +93,15 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
 void EditorPanels::DrawSceneToolbar(Scene& scene)
 {
     ImGuiIO& io = ImGui::GetIO();
+    if (!m_recentScenesLoaded) {
+        const auto storage = RecentScenesStoragePath();
+        if (!storage.empty()) m_recentScenes.Load(storage);
+        m_recentScenesLoaded = true;
+    }
+    const auto recordRecentScene = [this]() {
+        const auto storage = RecentScenesStoragePath();
+        if (!storage.empty()) m_recentScenes.Record(m_scenePath, storage);
+    };
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput && !ImGui::IsAnyItemActive();
     const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
@@ -93,12 +112,15 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     ImGui::SameLine();
     ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
     if (ImGui::Button("Save") || saveShortcut) {
-        if (SaveScene(scene, m_scenePath, &m_status))
+        if (SaveScene(scene, m_scenePath, &m_status)) {
+            recordRecentScene();
             m_status = std::string("Saved ") + m_scenePath;
+        }
     }
     ImGui::SameLine();
     if ((ImGui::Button("Load") || loadShortcut) && m_scenePath[0] != '\0') {
         if (LoadScene(m_scenePath, scene, &m_status)) {
+            recordRecentScene();
             m_history.Clear();
             m_propertyEditActive = false;
             m_propertyEditObjectId = 0;
@@ -117,6 +139,21 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
         m_status = "New scene";
+    }
+    ImGui::SameLine();
+    if (ImGui::BeginCombo("Recent", "Recent scenes")) {
+        for (const std::string& path : m_recentScenes.Paths()) {
+            const bool selected = path == m_scenePath;
+            if (ImGui::Selectable(path.c_str(), selected)) {
+                std::snprintf(m_scenePath, sizeof(m_scenePath), "%s", path.c_str());
+                if (LoadScene(m_scenePath, scene, &m_status)) {
+                    m_history.Clear();
+                    m_selectedObjectId = 0;
+                    m_selectedObjectIds.clear();
+                }
+            }
+        }
+        ImGui::EndCombo();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();

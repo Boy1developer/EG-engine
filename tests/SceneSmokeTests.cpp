@@ -1,13 +1,16 @@
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/RecentScenes.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/render/IRenderer.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string_view>
 #include <type_traits>
@@ -83,6 +86,31 @@ void TestRuntimeSession()
           "runtime changes never mutate the edit scene");
 }
 
+void TestRecentScenes()
+{
+    const auto root = std::filesystem::temp_directory_path() / "eg_engine_recent_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "config");
+    eg::editor::RecentScenes recent;
+    const auto storage = root / "config" / "recent-scenes.txt";
+    for (std::size_t i = 0; i < 12; ++i) {
+        const auto scene = root / ("scene_" + std::to_string(i) + ".egscene");
+        std::ofstream(scene) << "{}";
+        Check(recent.Record(scene, storage), "existing scene is recorded in recent history");
+    }
+    Check(recent.Paths().size() == eg::editor::RecentScenes::Capacity,
+          "recent history is capped at ten entries");
+    Check(recent.Paths().front().find("scene_11.egscene") != std::string::npos,
+          "most recently recorded scene appears first");
+    Check(std::none_of(recent.Paths().begin(), recent.Paths().end(), [](const std::string& path) {
+              return path.find("scene_0.egscene") != std::string::npos;
+          }), "oldest scene is removed when recent history reaches capacity");
+    eg::editor::RecentScenes loaded;
+    Check(loaded.Load(storage) && loaded.Paths() == recent.Paths(),
+          "recent scene list persists and reloads from disk");
+    std::filesystem::remove_all(root);
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -132,6 +160,7 @@ int main()
     TestSceneSerialization();
     TestFixedTimestep();
     TestRuntimeSession();
+    TestRecentScenes();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

@@ -4,6 +4,7 @@
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
 
@@ -50,6 +51,8 @@ private:
     char m_scenePath[260] = "scene.egscene";
     std::string m_status;
     RuntimeSession m_runtimeSession;
+    RecentScenes m_recentScenes;
+    bool m_recentScenesLoaded = false;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
     float m_selectionStartX = 0.0F;
