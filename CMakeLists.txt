@@ -85,6 +85,11 @@ FetchContent_Declare(
     GIT_SHALLOW FALSE
 )
 
+# Diligent's default Release flags enable AVX2, which is unavailable on some supported x64 CPUs.
+# Keep its normal /O2 optimization while building the renderer for the baseline x64 instruction set.
+set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "" CACHE STRING
+    "Additional Diligent MSVC Release options (AVX2 is disabled for CPU compatibility)" FORCE)
+
 FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
