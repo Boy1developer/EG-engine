@@ -172,3 +172,38 @@ endif()
 if(MSVC)
     eg_engine_set_app_icon(eg_engine_editor)
 endif()
+
+
+foreach(required_target IN ITEMS
+    Diligent-GraphicsEngineD3D11-static
+    Diligent-GraphicsEngineD3D12-static
+    Diligent-Imgui
+    eg_diligent_renderer
+)
+    if(NOT TARGET ${required_target})
+        message(FATAL_ERROR "Required Diligent renderer target '${required_target}' is missing.")
+    endif()
+endforeach()
+
+get_target_property(renderer_links eg_diligent_renderer LINK_LIBRARIES)
+foreach(required_link IN ITEMS
+    Diligent-GraphicsEngineD3D11-static
+    Diligent-GraphicsEngineD3D12-static
+    Diligent-Imgui
+)
+    if(NOT required_link IN_LIST renderer_links)
+        message(FATAL_ERROR "The Diligent renderer is missing required link '${required_link}'.")
+    endif()
+endforeach()
+
+get_target_property(editor_links eg_engine_editor LINK_LIBRARIES)
+if(NOT "eg_diligent_renderer" IN_LIST editor_links)
+    message(FATAL_ERROR "The Windows editor must link the sole Diligent renderer.")
+endif()
+
+if(BUILD_TESTING)
+    add_executable(eg_engine_renderer_guard_tests tests/RendererGuardTests.cpp)
+    target_link_libraries(eg_engine_renderer_guard_tests PRIVATE eg_diligent_renderer)
+    eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
+    add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
+endif()
