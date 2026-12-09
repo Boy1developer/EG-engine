@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. The renderer is an initial integration; backend selection, D3D12, production hardening, Jolt physics, scene persistence, and Event Sheet scripting remain future work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole/core renderer. D3D11 is the default backend; D3D12 is selectable and both backends are built in CI. Interactive D3D12 runtime validation and renderer hardening remain outstanding. Jolt physics and Event Sheet scripting remain future work.
 
 ---
 
@@ -60,7 +60,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ### 🚧 Planned engine features
 
-- Renderer backend selection and production hardening.
+- Interactive D3D12 runtime validation and production hardening.
 - Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
 - Additional object types.
@@ -69,7 +69,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. The editor uses Diligent Engine’s Direct3D 11 backend for its scene viewport and ImGui rendering. The Windows workflow caches CMake-fetched dependencies, compiles project targets with MSVC `/W4`, and runs dependency-free scene/editor-history smoke tests with CTest before uploading the executable.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. D3D11 is the default backend; D3D12 is selectable at launch. The Windows workflow builds both Diligent backend libraries in Debug and Release and runs scene/editor-history smoke tests with CTest before uploading the Release executable.
 
 ### Download the GitHub build
 
@@ -108,7 +108,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. The editor uses Diligent Engine’s initial Direct3D 11 backend for both the scene viewport and ImGui presentation. ImGuizmo provides Move, Rotate, and Scale controls. This is an initial integration; additional backend selection and production hardening remain future work.
+The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. Diligent Engine is the sole renderer for both the scene viewport and ImGui presentation. D3D11 is the default backend; D3D12 is selected with `EG_ENGINE_RENDERER_BACKEND=D3D12` or `--renderer=d3d12` at launch. Use `D3D11` or `--renderer=d3d11` to select D3D11. Vulkan remains a documented, disabled backend stub. ImGuizmo provides Move, Rotate, and Scale controls; D3D12 interactive runtime validation and production hardening remain.
 
 ---
 
@@ -121,8 +121,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 | Viewport gizmos | ImGuizmo | In use; includes transform tools and View Manipulate orientation control |
 | Camera math | DirectXMath | In use; fetched header-only by CMake |
 | Windows editor host | Win32 | In use |
-| Viewport and ImGui rendering | Diligent Engine + Direct3D 11 | Initial backend integrated in the editor |
-| Additional renderer backends and production hardening | Diligent Engine | Planned |
+| Renderer | Diligent Engine | In use (core renderer; sole rendering system) |
+| Diligent backends | Direct3D 11 and Direct3D 12 | Both build and link in CI; D3D11 default, D3D12 runtime validation pending |
+| Vulkan | Diligent Engine | Documented stub; disabled in this Windows build |
 | Physics | Jolt Physics | Planned |
 | Visual game logic | Event Sheets | Planned |
 | Custom scripting | C++ | Planned, optional for engine users |
@@ -176,8 +177,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Add viewport box selection, broader scene/property undo and redo, and live transform-delta feedback during gizmo drags
 - [ ] Add custom transform-axis hover highlights beyond ImGuizmo's built-in visuals
 - [x] Integrate the initial Diligent Engine Direct3D 11 backend into the editor viewport and ImGui frame loop
-- [ ] Add renderer backend selection and production hardening
-- [ ] Add Diligent D3D12 support
+- [x] Add runtime Diligent D3D11/D3D12 backend selection
+- [ ] Validate D3D12 interactively and harden renderer lifecycle
+- [x] Build and link the Diligent D3D12 backend in Debug and Release CI
 - [ ] Connect Jolt Physics to scene objects
 - [x] Save and load versioned JSON scenes with validation and stable object IDs
 - [x] Add an Edit/Play split with a bounded fixed-timestep runtime scene copy
