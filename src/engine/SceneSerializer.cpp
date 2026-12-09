@@ -27,7 +27,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 1;
+constexpr std::uint64_t kSceneFormatVersion = 2;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -385,7 +385,7 @@ bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3&
     return true;
 }
 
-bool ReadObject(const JsonValue& value, SceneObject& result)
+bool ReadObject(const JsonValue& value, SceneObject& result, const bool hasParentId)
 {
     const auto* object = std::get_if<JsonValue::Object>(&value.value);
     if (object == nullptr) return false;
@@ -395,6 +395,14 @@ bool ReadObject(const JsonValue& value, SceneObject& result)
         !ReadString(*object, "name", result.name)) return false;
     const auto [ptr, error] = std::from_chars(idText.data(), idText.data() + idText.size(), result.id);
     if (error != std::errc{} || ptr != idText.data() + idText.size() || result.id == 0) return false;
+    if (hasParentId) {
+        std::string parentIdText;
+        if (!ReadString(*object, "parentId", parentIdText)) return false;
+        const auto [parentPtr, parentError] = std::from_chars(
+            parentIdText.data(), parentIdText.data() + parentIdText.size(), result.parentId);
+        if (parentError != std::errc{} || parentPtr != parentIdText.data() + parentIdText.size())
+            return false;
+    }
     if (typeText == "cube") result.type = ObjectType::Cube;
     else if (typeText == "capsule") result.type = ObjectType::Capsule;
     else if (typeText == "sphere") result.type = ObjectType::Sphere;
@@ -413,6 +421,11 @@ bool ReadObject(const JsonValue& value, SceneObject& result)
 
 bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
 {
+    Scene validatedScene;
+    if (!validatedScene.ReplaceObjects(scene.Objects())) {
+        SetError(error, "Scene contains an invalid hierarchy.");
+        return false;
+    }
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
     stream << "{\n  \"format\": \"eg-engine-scene\",\n  \"version\": "
@@ -436,7 +449,8 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
         }
         stream << "\", \"name\": ";
         WriteEscaped(stream, object.name);
-        stream << ", \"transform\": {\"position\": ";
+        stream << ", \"parentId\": \"" << object.parentId
+               << "\", \"transform\": {\"position\": ";
         if (!WriteVec3(stream, object.transform.position)) {
             SetError(error, "Scene contains a non-finite position value.");
             return false;
@@ -492,7 +506,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     }
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
-    if (version == nullptr || *version != static_cast<double>(kSceneFormatVersion)) {
+    if (version == nullptr || (*version != 1.0 && *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
@@ -506,14 +520,14 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     loaded.reserve(objects->size());
     for (const JsonValue& value : *objects) {
         SceneObject item;
-        if (!ReadObject(value, item)) {
+        if (!ReadObject(value, item, *version >= 2.0)) {
             SetError(error, "Scene object has an invalid ID, type, name, or transform.");
             return false;
         }
         loaded.push_back(std::move(item));
     }
     if (!scene.ReplaceObjects(std::move(loaded))) {
-        SetError(error, "Scene document contains duplicate or invalid object IDs.");
+        SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }
     if (error != nullptr) error->clear();

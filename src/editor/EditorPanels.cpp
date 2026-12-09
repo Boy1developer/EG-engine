@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <unordered_set>
 
 namespace eg::editor {
 namespace {
@@ -200,6 +201,15 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::BeginChild("ObjectsPanel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
 
     ImGui::TextUnformatted("Objects");
+    if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_SCENE_OBJECT");
+            payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+            const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
+            const SceneSnapshot before = scene.Objects();
+            if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, scene.Objects());
+        }
+        ImGui::EndDragDropTarget();
+    }
     ImGui::Separator();
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
         if (ImGui::BeginMenu("Add Object")) {
@@ -226,44 +236,71 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::TextDisabled("Right-click to add an object");
     ImGui::TextDisabled("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
-    for (const auto& object : scene.Objects()) {
-        const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
-            m_selectedObjectIds.end() || object.id == m_selectedObjectId;
-        ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
-        if (ImGui::Selectable(object.name.c_str(), selected)) {
-            if (ImGui::GetIO().KeyCtrl) {
-                const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id);
-                if (it == m_selectedObjectIds.end()) {
-                    m_selectedObjectIds.push_back(object.id);
-                    m_selectedObjectId = object.id;
+    const auto drawTree = [this, &scene](auto&& self, const std::uint64_t parentId,
+                                         const int depth,
+                                         std::unordered_set<std::uint64_t>& visited) -> void {
+        for (const SceneObject& object : scene.Objects()) {
+            if (object.parentId != parentId || !visited.insert(object.id).second)
+                continue;
+            const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
+                m_selectedObjectIds.end() || object.id == m_selectedObjectId;
+            ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
+            ImGui::Indent(14.0F * static_cast<float>(depth));
+            if (ImGui::Selectable(object.name.c_str(), selected)) {
+                if (ImGui::GetIO().KeyCtrl) {
+                    const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id);
+                    if (it == m_selectedObjectIds.end()) {
+                        m_selectedObjectIds.push_back(object.id);
+                        m_selectedObjectId = object.id;
+                    } else {
+                        m_selectedObjectIds.erase(it);
+                        if (m_selectedObjectId == object.id)
+                            m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+                    }
+                } else if (ImGui::GetIO().KeyShift && m_selectedObjectId != 0) {
+                    auto first = std::find_if(scene.Objects().begin(), scene.Objects().end(),
+                        [this](const SceneObject& entry) { return entry.id == m_selectedObjectId; });
+                    auto last = std::find_if(scene.Objects().begin(), scene.Objects().end(),
+                        [&object](const SceneObject& entry) { return entry.id == object.id; });
+                    if (first != scene.Objects().end() && last != scene.Objects().end()) {
+                        if (first > last) std::swap(first, last);
+                        m_selectedObjectIds.clear();
+                        for (auto it = first; it <= last; ++it) m_selectedObjectIds.push_back(it->id);
+                    }
                 } else {
-                    m_selectedObjectIds.erase(it);
-                    if (m_selectedObjectId == object.id)
-                        m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+                    m_selectedObjectId = object.id;
+                    m_selectedObjectIds = {object.id};
                 }
-            } else if (ImGui::GetIO().KeyShift && m_selectedObjectId != 0) {
-                auto first = std::find_if(scene.Objects().begin(), scene.Objects().end(),
-                    [this](const SceneObject& entry) { return entry.id == m_selectedObjectId; });
-                auto last = std::find_if(scene.Objects().begin(), scene.Objects().end(),
-                    [&object](const SceneObject& entry) { return entry.id == object.id; });
-                if (first != scene.Objects().end() && last != scene.Objects().end()) {
-                    if (first > last) std::swap(first, last);
-                    m_selectedObjectIds.clear();
-                    for (auto it = first; it <= last; ++it) m_selectedObjectIds.push_back(it->id);
-                }
-            } else {
-                m_selectedObjectId = object.id;
-                m_selectedObjectIds = {object.id};
             }
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                const float radius = 0.5F * (std::max)({std::abs(object.transform.scale.x),
+                    std::abs(object.transform.scale.y), std::abs(object.transform.scale.z)});
+                m_camera.Focus(object.transform.position, radius);
+            }
+            if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
+                ImGui::SetDragDropPayload("EG_SCENE_OBJECT", &object.id, sizeof(object.id));
+                ImGui::TextUnformatted(object.name.c_str());
+                ImGui::EndDragDropSource();
+            }
+            if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_SCENE_OBJECT");
+                    payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+                    const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
+                    const SceneSnapshot before = scene.Objects();
+                    if (scene.SetParent(childId, object.id))
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                    else
+                        m_status = "Cannot parent an object to itself or one of its descendants";
+                }
+                ImGui::EndDragDropTarget();
+            }
+            ImGui::Unindent(14.0F * static_cast<float>(depth));
+            ImGui::PopID();
+            self(self, object.id, depth + 1, visited);
         }
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            const Vec3 center = object.transform.position;
-            const float radius = 0.5F * (std::max)({std::abs(object.transform.scale.x),
-                std::abs(object.transform.scale.y), std::abs(object.transform.scale.z)});
-            m_camera.Focus(center, radius);
-        }
-        ImGui::PopID();
-    }
+    };
+    std::unordered_set<std::uint64_t> visited;
+    drawTree(drawTree, 0, 0, visited);
     ImGui::EndChild();
 }
 

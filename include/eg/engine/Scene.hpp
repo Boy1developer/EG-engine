@@ -28,6 +28,7 @@ struct SceneObject {
     std::uint64_t id = 0;
     ObjectType type = ObjectType::Cube;
     std::string name;
+    std::uint64_t parentId = 0; // Hierarchy grouping; transform values remain world-space.
     Transform transform{};
 };
 
@@ -35,6 +36,7 @@ class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
     bool RemoveObject(std::uint64_t id);
+    bool SetParent(std::uint64_t id, std::uint64_t parentId);
     bool ReplaceObjects(std::vector<SceneObject> objects);
     SceneObject* FindObject(std::uint64_t id);
     const SceneObject* FindObject(std::uint64_t id) const;

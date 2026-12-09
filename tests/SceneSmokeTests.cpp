@@ -129,6 +129,32 @@ void TestRecentScenes()
     std::filesystem::remove_all(root);
 }
 
+void TestSceneHierarchy()
+{
+    eg::Scene scene;
+    const std::uint64_t parentId = scene.AddObject(eg::ObjectType::Cube).id;
+    const std::uint64_t childId = scene.AddObject(eg::ObjectType::Capsule).id;
+    const std::uint64_t grandchildId = scene.AddObject(eg::ObjectType::Sphere).id;
+    scene.FindObject(childId)->transform.position = {4.0F, 2.0F, -3.0F};
+    Check(scene.SetParent(childId, parentId), "scene objects can be reparented");
+    Check(scene.SetParent(grandchildId, childId), "nested hierarchy can be created");
+    Check(!scene.SetParent(parentId, grandchildId), "reparenting cannot create a cycle");
+    Check(!scene.SetParent(childId, 9999), "reparenting rejects a missing parent");
+    Check(scene.FindObject(childId)->transform.position.x == 4.0F,
+          "organizational reparenting preserves world-space transform values");
+
+    std::vector<eg::SceneObject> cyclic = scene.Objects();
+    cyclic[0].parentId = grandchildId;
+    eg::Scene unchanged;
+    const auto retainedId = unchanged.AddObject(eg::ObjectType::Cube).id;
+    Check(!unchanged.ReplaceObjects(cyclic), "scene replacement rejects cyclic hierarchies");
+    Check(unchanged.FindObject(retainedId) != nullptr,
+          "invalid hierarchy replacement leaves the old scene intact");
+    Check(scene.RemoveObject(childId), "parent object can be removed");
+    Check(scene.FindObject(grandchildId)->parentId == 0,
+          "removing an object safely promotes its direct children to the root");
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -142,6 +168,7 @@ void TestSceneSerialization()
     Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
     eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
     sphere.name = "Sphere\tobject";
+    Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
 
     std::string encoded;
     std::string error;
@@ -152,6 +179,7 @@ void TestSceneSerialization()
     Check(loaded.Objects().size() == 2, "scene round-trip preserves object count");
     Check(loaded.Objects()[0].id == capsuleId, "scene round-trip preserves stable IDs and order");
     Check(loaded.Objects()[1].name == sphere.name, "scene round-trip preserves escaped names");
+    Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
     const std::uint64_t addedId = loaded.AddObject(eg::ObjectType::Sphere).id;
     Check(addedId > sphere.id, "scene load advances the stable-ID allocator");
 
@@ -180,6 +208,7 @@ int main()
     TestRuntimeSession();
     TestRecentScenes();
     TestEditorInputGuards();
+    TestSceneHierarchy();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

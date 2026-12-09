@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -55,6 +56,21 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
         }
     }
 
+    for (const SceneObject& object : objects) {
+        if (object.parentId != 0 && !ids.contains(object.parentId))
+            return false;
+        std::unordered_set<std::uint64_t> ancestry;
+        std::uint64_t parentId = object.parentId;
+        while (parentId != 0) {
+            if (parentId == object.id || !ancestry.insert(parentId).second)
+                return false;
+            const auto parent = std::find_if(objects.begin(), objects.end(),
+                [parentId](const SceneObject& candidate) { return candidate.id == parentId; });
+            if (parent == objects.end()) return false;
+            parentId = parent->parentId;
+        }
+    }
+
     m_objects = std::move(objects);
     m_nextId = (std::max)(m_nextId, largestId + 1);
     m_cubeCount = (std::max)(m_cubeCount, cubes);
@@ -71,6 +87,26 @@ bool Scene::RemoveObject(const std::uint64_t id)
         return false;
 
     m_objects.erase(it);
+    for (SceneObject& child : m_objects) {
+        if (child.parentId == id) child.parentId = 0;
+    }
+    return true;
+}
+
+bool Scene::SetParent(const std::uint64_t id, const std::uint64_t parentId)
+{
+    SceneObject* object = FindObject(id);
+    if (object == nullptr || id == parentId ||
+        (parentId != 0 && FindObject(parentId) == nullptr))
+        return false;
+    std::uint64_t ancestorId = parentId;
+    while (ancestorId != 0) {
+        if (ancestorId == id) return false;
+        const SceneObject* ancestor = FindObject(ancestorId);
+        if (ancestor == nullptr) return false;
+        ancestorId = ancestor->parentId;
+    }
+    object->parentId = parentId;
     return true;
 }
 
