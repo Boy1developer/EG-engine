@@ -179,6 +179,55 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
     return selected;
 }
 
+std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
+    const Scene& scene, float left, float top, float right, float bottom,
+    float viewportX, float viewportY, float width, float height) const
+{
+    std::vector<std::uint64_t> selected;
+    if (width <= 0.0F || height <= 0.0F) return selected;
+    if (left > right) std::swap(left, right);
+    if (top > bottom) std::swap(top, bottom);
+    const XMMATRIX viewProjection = XMLoadFloat4x4(&m_view) * XMLoadFloat4x4(&m_projection);
+    for (const SceneObject& object : scene.Objects()) {
+        const Transform& transform = object.transform;
+        const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y,
+                                               transform.scale.z) *
+            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
+                                         XMConvertToRadians(transform.rotation.y),
+                                         XMConvertToRadians(transform.rotation.z)) *
+            XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
+        const XMMATRIX transformToClip = world * viewProjection;
+        const float halfHeight = object.type == ObjectType::Capsule ? 1.0F : 0.5F;
+        float minX = FLT_MAX;
+        float minY = FLT_MAX;
+        float maxX = -FLT_MAX;
+        float maxY = -FLT_MAX;
+        bool visible = true;
+        for (int corner = 0; corner < 8; ++corner) {
+            const float x = (corner & 1) != 0 ? 0.5F : -0.5F;
+            const float y = (corner & 2) != 0 ? halfHeight : -halfHeight;
+            const float z = (corner & 4) != 0 ? 0.5F : -0.5F;
+            const XMVECTOR clip = XMVector4Transform(XMVectorSet(x, y, z, 1.0F), transformToClip);
+            const float w = XMVectorGetW(clip);
+            if (w <= 1.0e-5F) {
+                visible = false;
+                break;
+            }
+            const float ndcX = XMVectorGetX(clip) / w;
+            const float ndcY = XMVectorGetY(clip) / w;
+            const float screenX = viewportX + (ndcX + 1.0F) * 0.5F * width;
+            const float screenY = viewportY + (1.0F - ndcY) * 0.5F * height;
+            minX = (std::min)(minX, screenX);
+            minY = (std::min)(minY, screenY);
+            maxX = (std::max)(maxX, screenX);
+            maxY = (std::max)(maxY, screenY);
+        }
+        if (visible && maxX >= left && minX <= right && maxY >= top && minY <= bottom)
+            selected.push_back(object.id);
+    }
+    return selected;
+}
+
 void SceneViewportRenderer::DrawViewGizmo(EditorCamera& camera, float viewportX,
                                            float viewportY, float viewportWidth)
 {

@@ -1,4 +1,5 @@
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -25,6 +26,26 @@ void Check(const bool condition, const std::string_view message)
 bool NearlyEqual(const float left, const float right)
 {
     return std::abs(left - right) <= 1.0e-5F;
+}
+
+void TestFixedTimestep()
+{
+    eg::FixedTimestep clock(1.0 / 60.0, 4);
+    std::size_t updates = 0;
+    Check(clock.Advance(1.0 / 30.0, [&updates](double step) {
+        Check(std::abs(step - 1.0 / 60.0) < 1.0e-10,
+              "fixed timestep supplies a consistent update interval");
+        ++updates;
+    }) == 2, "fixed timestep executes the expected catch-up updates");
+    Check(updates == 2, "fixed timestep invokes its callback once per step");
+    Check(clock.Advance(0.5, [&updates](double) { ++updates; }) == 4,
+          "fixed timestep caps per-frame catch-up work");
+    Check(clock.DroppedSeconds() > 0.0, "fixed timestep accounts for discarded lag");
+    Check(clock.InterpolationAlpha() >= 0.0 && clock.InterpolationAlpha() < 1.0,
+          "fixed timestep interpolation alpha stays normalized");
+    clock.Reset();
+    Check(clock.DroppedSeconds() == 0.0 && clock.InterpolationAlpha() == 0.0,
+          "fixed timestep reset clears accumulated state");
 }
 
 void TestSceneSerialization()
@@ -74,6 +95,7 @@ void TestSceneSerialization()
 int main()
 {
     TestSceneSerialization();
+    TestFixedTimestep();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");
@@ -134,6 +156,29 @@ int main()
     Check(scene.FindObject(secondId) != nullptr, "undo restores deleted object identity");
     Check(history.Redo(scene), "scene snapshot history redoes object deletion");
     Check(scene.FindObject(secondId) == nullptr, "redo reapplies object deletion");
+
+    const eg::editor::SceneSnapshot beforeCreate = scene.Objects();
+    const std::uint64_t createdId = scene.AddObject(eg::ObjectType::Sphere).id;
+    history.PushSceneSnapshot(beforeCreate, scene.Objects());
+    Check(history.Undo(scene), "scene snapshot history undoes object creation");
+    Check(scene.FindObject(createdId) == nullptr, "undo removes the created object");
+    Check(history.Redo(scene), "scene snapshot history redoes object creation");
+    Check(scene.FindObject(createdId) != nullptr, "redo restores the created object");
+
+    eg::SceneObject* edited = scene.FindObject(createdId);
+    const eg::SceneObject beforeEdit = *edited;
+    edited->name = "Edited Sphere";
+    edited->transform.position = {4.0F, 5.0F, 6.0F};
+    history.PushObjectEdit(beforeEdit, *edited);
+    Check(history.Undo(scene), "object edit history undoes property edits");
+    Check(scene.FindObject(createdId)->name == beforeEdit.name,
+          "property undo restores object name");
+    Check(NearlyEqual(scene.FindObject(createdId)->transform.position.x,
+                      beforeEdit.transform.position.x),
+          "property undo restores object transform");
+    Check(history.Redo(scene), "object edit history redoes property edits");
+    Check(scene.FindObject(createdId)->name == "Edited Sphere",
+          "property redo restores edited name");
 
     std::cout << "Scene smoke tests passed.\n";
     return EXIT_SUCCESS;

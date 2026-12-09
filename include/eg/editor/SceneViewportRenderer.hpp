@@ -6,6 +6,7 @@
 #include <DirectXMath.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace eg::editor {
 
@@ -14,6 +15,9 @@ public:
     void UpdateCameraState(const EditorCamera& camera, float width, float height);
     std::uint64_t Pick(const Scene& scene, float screenX, float screenY,
                        float viewportX, float viewportY, float width, float height) const;
+    std::vector<std::uint64_t> SelectInRectangle(const Scene& scene, float left, float top,
+                                                 float right, float bottom, float viewportX,
+                                                 float viewportY, float width, float height) const;
     void DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
                        float viewportWidth);
     void ApplySelectionTransform(SceneObject& object, const SceneObject& primary,

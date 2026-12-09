@@ -15,11 +15,20 @@ SceneObject& Scene::AddObject(const ObjectType type)
     object.transform = {}; // Every new object starts at the world origin.
 
     if (type == ObjectType::Cube) {
-        object.name = "Cube " + std::to_string(++m_cubeCount);
+        do { object.name = "Cube " + std::to_string(++m_cubeCount); }
+        while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
+            return existing.name == object.name;
+        }));
     } else if (type == ObjectType::Capsule) {
-        object.name = "Capsule " + std::to_string(++m_capsuleCount);
+        do { object.name = "Capsule " + std::to_string(++m_capsuleCount); }
+        while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
+            return existing.name == object.name;
+        }));
     } else {
-        object.name = "Sphere " + std::to_string(++m_sphereCount);
+        do { object.name = "Sphere " + std::to_string(++m_sphereCount); }
+        while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
+            return existing.name == object.name;
+        }));
     }
 
     m_objects.push_back(std::move(object));
@@ -47,10 +56,10 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
     }
 
     m_objects = std::move(objects);
-    m_nextId = largestId + 1;
-    m_cubeCount = cubes;
-    m_capsuleCount = capsules;
-    m_sphereCount = spheres;
+    m_nextId = (std::max)(m_nextId, largestId + 1);
+    m_cubeCount = (std::max)(m_cubeCount, cubes);
+    m_capsuleCount = (std::max)(m_capsuleCount, capsules);
+    m_sphereCount = (std::max)(m_sphereCount, spheres);
     return true;
 }
 

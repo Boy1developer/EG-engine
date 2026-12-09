@@ -1,12 +1,15 @@
 #pragma once
 
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/FixedTimestep.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace eg::editor {
@@ -26,6 +29,7 @@ public:
     bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
 
 private:
+    void DrawSceneToolbar(Scene& scene);
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
@@ -41,6 +45,18 @@ private:
     EditorHistory m_history;
     std::vector<std::uint64_t> m_selectedObjectIds;
     std::vector<TransformState> m_gizmoBefore;
+    SceneObject m_propertyEditBefore;
+    std::uint64_t m_propertyEditObjectId = 0;
+    bool m_propertyEditActive = false;
+    char m_scenePath[260] = "scene.egscene";
+    std::string m_status;
+    std::optional<Scene> m_runtimeScene;
+    FixedTimestep m_fixedTimestep;
+    std::uint64_t m_runtimeTicks = 0;
+    bool m_boxSelecting = false;
+    bool m_boxSelectionAdditive = false;
+    float m_selectionStartX = 0.0F;
+    float m_selectionStartY = 0.0F;
     bool m_gizmoWasUsing = false;
     float m_rawMouseDeltaX = 0.0F;
     float m_rawMouseDeltaY = 0.0F;

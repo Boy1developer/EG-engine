@@ -48,20 +48,22 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes.
 - Click a mesh in the viewport to select it; Ctrl/Shift selection is available for working with multiple objects, and the object list and properties inspector stay synchronized.
 - Use the Q/Hand, W/Move, E/Rotate, R/Scale, and T/Universal toolbar tools; Local/Global space, Pivot/Center options, and configurable transform snapping are available.
-- Select multiple objects with Ctrl-click or a Shift range in the hierarchy; transform the selection together in the viewport.
-- Undo/redo completed gizmo transform drags with Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Ctrl+D duplicates the selection and Delete removes it.
+- Select multiple objects with Ctrl-click or a Shift range in the hierarchy, or drag a box in the viewport; transform the selection together.
+- Undo/redo transform drags, object creation, deletion, duplication, and inspector edits with Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Ctrl+D duplicates the selection and Delete removes it.
 - Right mouse + WASD flies the camera; Q/E move vertically, Shift increases speed, and Ctrl/Alt slows down. Scroll while flying adjusts speed; the viewport shows the updated speed briefly.
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
 - Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
+- Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact.
+- Play runs a separate runtime scene copy on a bounded fixed 60 Hz clock; Stop returns to the untouched edit scene.
 - The editor content fills the application window without an extra titled ImGui window.
 
 ### 🚧 Planned engine features
 
-- Complete renderer backend selection, Diligent D3D12 support, and production hardening.
+- Renderer backend selection and production hardening.
 - Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
-- Scene saving, loading, and additional object types.
+- Additional object types.
 
 ---
 
@@ -131,9 +133,9 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 
 | Path | Contents |
 | --- | --- |
-| `include/eg/engine/` | Scene objects and transform types |
+| `include/eg/engine/` | Scene objects, transforms, serialization, and fixed-step timing |
 | `include/eg/editor/` | Editor camera, command history, panels, and viewport renderer interfaces |
-| `src/engine/` | Scene implementation |
+| `src/engine/` | Scene, scene serialization, and fixed-step implementation |
 | `src/editor/` | Editor camera and history logic, Dear ImGui panels, Win32 input host, and viewport interaction/picking |
 | `src/render/` | Diligent Engine renderer implementation and scene drawing |
 | `assets/` | Engine logo and Windows icon |
@@ -162,7 +164,7 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Dear ImGui object list and properties panel
 - [x] Zig and CMake build path without Visual Studio
 - [x] GitHub Actions dependency caching and strict warnings on project-owned targets
-- [x] Windows CI smoke tests for scene creation, transform data, stable IDs, and transform undo/redo
+- [x] Windows CI smoke tests for scene creation, serialization, fixed-step timing, and scene/editor-history undo/redo
 
 **Planned**
 
@@ -171,11 +173,14 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Add right mouse plus WASD fly-camera controls
 - [x] Add editor camera navigation, projection settings, and view orientation controls
 - [x] Add scene gizmo toolbar, snapping, multi-selection, and transform undo/redo
-- [ ] Add box selection and undo/redo coverage for object creation, deletion, duplication, and property edits; add custom axis-hover and drag-delta feedback beyond ImGuizmo's built-in visuals
+- [x] Add viewport box selection, broader scene/property undo and redo, and live transform-delta feedback during gizmo drags
+- [ ] Add custom transform-axis hover highlights beyond ImGuizmo's built-in visuals
 - [x] Integrate the initial Diligent Engine Direct3D 11 backend into the editor viewport and ImGui frame loop
-- [ ] Add renderer backend selection, Diligent D3D12 support, and production hardening
+- [ ] Add renderer backend selection and production hardening
+- [ ] Add Diligent D3D12 support
 - [ ] Connect Jolt Physics to scene objects
-- [ ] Save and load scenes
+- [x] Save and load versioned JSON scenes with validation and stable object IDs
+- [x] Add an Edit/Play split with a bounded fixed-timestep runtime scene copy
 - [ ] Add Event Sheet editing
 - [ ] Add optional C++ scripting support
 - [ ] Add more object types and editor tools

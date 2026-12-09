@@ -1,4 +1,5 @@
 #include <eg/editor/EditorPanels.hpp>
+#include <eg/engine/SceneSerializer.hpp>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -10,7 +11,7 @@
 namespace eg::editor {
 namespace {
 
-bool DrawVec3(const char* label, float values[3])
+bool DrawVec3(const char* label, float values[3], bool& activated, bool& committed)
 {
     bool changed = false;
     ImGui::PushID(label);
@@ -26,6 +27,8 @@ bool DrawVec3(const char* label, float values[3])
         ImGui::PushID(axis);
         ImGui::SetNextItemWidth(itemWidth);
         changed |= ImGui::DragFloat(axes[axis], &values[axis], 0.1F, 0.0F, 0.0F, "%.2f");
+        activated |= ImGui::IsItemActivated();
+        committed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopID();
     }
     ImGui::PopID();
@@ -54,6 +57,12 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings;
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
+    DrawSceneToolbar(scene);
+    Scene& frameScene = m_runtimeScene ? *m_runtimeScene : scene;
+    if (m_runtimeScene) {
+        m_runtimeTicks += m_fixedTimestep.Advance(ImGui::GetIO().DeltaTime, [](double) {});
+    }
+
     if (ImGui::BeginTable("EditorLayout", 3,
                           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
                               ImGuiTableFlags_SizingStretchProp)) {
@@ -61,15 +70,88 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Properties", ImGuiTableColumnFlags_WidthFixed, 300.0F);
         ImGui::TableNextColumn();
-        DrawObjectList(scene);
+        DrawObjectList(frameScene);
         ImGui::TableNextColumn();
-        DrawViewport(scene, viewport, renderer);
+        DrawViewport(frameScene, viewport, renderer);
         ImGui::TableNextColumn();
-        DrawProperties(scene);
+        DrawProperties(frameScene);
         ImGui::EndTable();
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
+}
+
+void EditorPanels::DrawSceneToolbar(Scene& scene)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    const bool command = io.KeyCtrl || io.KeySuper;
+    const bool shortcutAllowed = !m_runtimeScene && !io.WantTextInput && !ImGui::IsAnyItemActive();
+    const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
+    const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
+
+    ImGui::SetNextItemWidth(250.0F);
+    ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_runtimeScene.has_value());
+    if (ImGui::Button("Save") || saveShortcut) {
+        if (SaveScene(scene, m_scenePath, &m_status))
+            m_status = std::string("Saved ") + m_scenePath;
+    }
+    ImGui::SameLine();
+    if ((ImGui::Button("Load") || loadShortcut) && m_scenePath[0] != '\0') {
+        if (LoadScene(m_scenePath, scene, &m_status)) {
+            m_history.Clear();
+            m_propertyEditActive = false;
+            m_propertyEditObjectId = 0;
+            m_selectedObjectId = 0;
+            m_selectedObjectIds.clear();
+            m_status = std::string("Loaded ") + m_scenePath;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("New Scene")) {
+        const SceneSnapshot before = scene.Objects();
+        scene.ReplaceObjects({});
+        m_propertyEditActive = false;
+        m_propertyEditObjectId = 0;
+        m_history.PushSceneSnapshot(before, scene.Objects());
+        m_selectedObjectId = 0;
+        m_selectedObjectIds.clear();
+        m_status = "New scene";
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (!m_runtimeScene) {
+        if (ImGui::Button("Play")) {
+            m_runtimeScene = scene;
+            m_fixedTimestep.Reset();
+            m_runtimeTicks = 0;
+            m_status = "Play mode (fixed 60 Hz)";
+        }
+    } else {
+        if (ImGui::Button("Stop")) {
+            m_runtimeScene.reset();
+            m_fixedTimestep.Reset();
+            m_status = "Edit mode";
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%llu fixed ticks",
+                            static_cast<unsigned long long>(m_runtimeTicks));
+    }
+    ImGui::SameLine();
+    if (!m_status.empty())
+        ImGui::TextDisabled("%s", m_status.c_str());
+
+    if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
+        if (io.KeyShift) m_history.Redo(scene);
+        else m_history.Undo(scene);
+    } else if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Y)) {
+        m_history.Redo(scene);
+    }
+    if (scene.FindObject(m_selectedObjectId) == nullptr) {
+        m_selectedObjectId = 0;
+        m_selectedObjectIds.clear();
+    }
 }
 
 void EditorPanels::DrawObjectList(Scene& scene)
@@ -81,8 +163,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
         if (ImGui::BeginMenu("Add Object")) {
             const auto addObject = [this, &scene](const ObjectType type) {
+                const SceneSnapshot before = scene.Objects();
                 // Copy the id by value; AddObject can reallocate the object list.
                 const std::uint64_t id = scene.AddObject(type).id;
+                if (!m_runtimeScene)
+                    m_history.PushSceneSnapshot(before, scene.Objects());
                 m_selectedObjectId = id;
                 m_selectedObjectIds = {id};
             };
@@ -244,14 +329,16 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_camera.Update(input);
         if (cameraInputAllowed && viewportHovered) {
             const bool command = io.KeyCtrl || io.KeySuper;
-            if (command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) m_history.Redo(scene);
-            else if (command && ImGui::IsKeyPressed(ImGuiKey_Z)) m_history.Undo(scene);
-            if (command && ImGui::IsKeyPressed(ImGuiKey_Y)) m_history.Redo(scene);
             if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
                 if (SceneObject* original = scene.FindObject(m_selectedObjectId)) {
-                    SceneObject& copy = scene.AddObject(original->type);
-                    copy.transform = original->transform;
+                    const SceneSnapshot before = scene.Objects();
+                    const ObjectType type = original->type;
+                    const Transform transform = original->transform;
+                    SceneObject& copy = scene.AddObject(type);
+                    copy.transform = transform;
                     copy.transform.position.x += 1.0F;
+                    if (!m_runtimeScene)
+                        m_history.PushSceneSnapshot(before, scene.Objects());
                     m_selectedObjectId = copy.id;
                     m_selectedObjectIds = {copy.id};
                 }
@@ -259,7 +346,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
                 const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
                     ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
+                const SceneSnapshot before = scene.Objects();
                 for (const std::uint64_t id : ids) scene.RemoveObject(id);
+                if (!m_runtimeScene)
+                    m_history.PushSceneSnapshot(before, scene.Objects());
                 m_selectedObjectId = 0;
                 m_selectedObjectIds.clear();
             }
@@ -339,6 +429,25 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                                                  before->transform, groupPivot);
                         }
                     }
+                    if (gizmoStillUsing) {
+                        const Vec3 current = m_gizmoMode == GizmoMode::Rotate
+                            ? Vec3{selected->transform.rotation.x - primaryBefore.rotation.x,
+                                   selected->transform.rotation.y - primaryBefore.rotation.y,
+                                   selected->transform.rotation.z - primaryBefore.rotation.z}
+                            : m_gizmoMode == GizmoMode::Scale
+                                ? Vec3{selected->transform.scale.x - primaryBefore.scale.x,
+                                       selected->transform.scale.y - primaryBefore.scale.y,
+                                       selected->transform.scale.z - primaryBefore.scale.z}
+                                : Vec3{selected->transform.position.x - primaryBefore.position.x,
+                                       selected->transform.position.y - primaryBefore.position.y,
+                                       selected->transform.position.z - primaryBefore.position.z};
+                        char deltaText[128]{};
+                        std::snprintf(deltaText, sizeof(deltaText), "Delta: X %.2f  Y %.2f  Z %.2f",
+                                      current.x, current.y, current.z);
+                        ImGui::GetWindowDrawList()->AddText(
+                            ImVec2(viewportPosition.x + 12.0F, viewportPosition.y + 46.0F),
+                            IM_COL32(240, 244, 248, 255), deltaText);
+                    }
                 }
                 const bool usingGizmoAfter = gizmoStillUsing;
                 if (!usingGizmoAfter && m_gizmoWasUsing) {
@@ -347,33 +456,68 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         if (const SceneObject* item = scene.FindObject(before.objectId))
                             after.push_back({before.objectId, item->transform});
                     }
-                    m_history.Push(m_gizmoBefore, std::move(after));
+                    if (!m_runtimeScene)
+                        m_history.Push(m_gizmoBefore, std::move(after));
                     m_gizmoBefore.clear();
                 }
                 m_gizmoWasUsing = usingGizmoAfter;
             }
         }
         if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
-            !input.alt && !input.control && !io.KeyShift && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
-            const ImVec2 mouse = io.MousePos;
-            m_selectedObjectId = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
-                                               viewportPosition.y, size.x, size.y);
-            m_selectedObjectIds = m_selectedObjectId == 0
-                ? std::vector<std::uint64_t>{} : std::vector<std::uint64_t>{m_selectedObjectId};
+            !input.alt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+            m_boxSelecting = true;
+            m_boxSelectionAdditive = input.control || io.KeyShift;
+            m_selectionStartX = io.MousePos.x;
+            m_selectionStartY = io.MousePos.y;
         }
-        if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
-            (input.control || io.KeyShift) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
-            const ImVec2 mouse = io.MousePos;
-            const std::uint64_t hit = viewport.Pick(scene, mouse.x, mouse.y, viewportPosition.x,
-                                                     viewportPosition.y, size.x, size.y);
-            const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
-            if (hit != 0 && it == m_selectedObjectIds.end()) {
-                m_selectedObjectIds.push_back(hit);
-                m_selectedObjectId = hit;
-            } else if (it != m_selectedObjectIds.end()) {
-                m_selectedObjectIds.erase(it);
-                if (m_selectedObjectId == hit)
-                    m_selectedObjectId = m_selectedObjectIds.empty() ? 0 : m_selectedObjectIds.back();
+        if (m_boxSelecting) {
+            const ImVec2 current = io.MousePos;
+            const ImVec2 boxMin((std::min)(m_selectionStartX, current.x),
+                                (std::min)(m_selectionStartY, current.y));
+            const ImVec2 boxMax((std::max)(m_selectionStartX, current.x),
+                                (std::max)(m_selectionStartY, current.y));
+            if (io.MouseDown[ImGuiMouseButton_Left]) {
+                ImDrawList* drawList = ImGui::GetWindowDrawList();
+                drawList->AddRectFilled(boxMin, boxMax, IM_COL32(70, 145, 245, 35));
+                drawList->AddRect(boxMin, boxMax, IM_COL32(100, 175, 255, 220));
+            } else if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                const float dragX = std::abs(current.x - m_selectionStartX);
+                const float dragY = std::abs(current.y - m_selectionStartY);
+                if (dragX > 5.0F || dragY > 5.0F) {
+                    if (!m_boxSelectionAdditive) {
+                        m_selectedObjectIds.clear();
+                        m_selectedObjectId = 0;
+                    }
+                    for (const std::uint64_t id : viewport.SelectInRectangle(
+                             scene, boxMin.x, boxMin.y, boxMax.x, boxMax.y,
+                             viewportPosition.x, viewportPosition.y, size.x, size.y)) {
+                        if (std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), id) ==
+                            m_selectedObjectIds.end())
+                            m_selectedObjectIds.push_back(id);
+                    }
+                    if (!m_selectedObjectIds.empty())
+                        m_selectedObjectId = m_selectedObjectIds.back();
+                } else {
+                    const std::uint64_t hit = viewport.Pick(scene, current.x, current.y,
+                        viewportPosition.x, viewportPosition.y, size.x, size.y);
+                    if (m_boxSelectionAdditive) {
+                        const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
+                        if (hit != 0 && it == m_selectedObjectIds.end()) {
+                            m_selectedObjectIds.push_back(hit);
+                            m_selectedObjectId = hit;
+                        } else if (it != m_selectedObjectIds.end()) {
+                            m_selectedObjectIds.erase(it);
+                            if (m_selectedObjectId == hit)
+                                m_selectedObjectId = m_selectedObjectIds.empty()
+                                    ? 0 : m_selectedObjectIds.back();
+                        }
+                    } else {
+                        m_selectedObjectId = hit;
+                        m_selectedObjectIds = hit == 0
+                            ? std::vector<std::uint64_t>{} : std::vector<std::uint64_t>{hit};
+                    }
+                }
+                m_boxSelecting = false;
             }
         }
 
@@ -393,6 +537,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
 
 void EditorPanels::DrawProperties(Scene& scene)
 {
+    bool editActivated = false;
+    bool editCommitted = false;
     ImGui::BeginChild("PropertiesPanel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
 
     SceneObject* object = scene.FindObject(m_selectedObjectId);
@@ -404,6 +550,7 @@ void EditorPanels::DrawProperties(Scene& scene)
         return;
     }
 
+    const SceneObject frameBefore = *object;
     ImGui::TextUnformatted("Properties");
     ImGui::Separator();
     char name[256]{};
@@ -411,6 +558,8 @@ void EditorPanels::DrawProperties(Scene& scene)
     object->name.copy(name, nameLength);
     if (ImGui::InputText("Name", name, sizeof(name)))
         object->name = name;
+    editActivated |= ImGui::IsItemActivated();
+    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
 
     ImGui::SeparatorText("Transform");
     if (ImGui::BeginTable("TransformFields", 2, ImGuiTableFlags_SizingStretchProp)) {
@@ -418,21 +567,36 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::TableSetupColumn("Values");
         float position[] = {object->transform.position.x, object->transform.position.y,
                             object->transform.position.z};
-        if (DrawVec3("Position", position))
+        if (DrawVec3("Position", position, editActivated, editCommitted))
             object->transform.position = {position[0], position[1], position[2]};
 
         float rotation[] = {object->transform.rotation.x, object->transform.rotation.y,
                             object->transform.rotation.z};
-        if (DrawVec3("Rotation", rotation))
+        if (DrawVec3("Rotation", rotation, editActivated, editCommitted))
             object->transform.rotation = {rotation[0], rotation[1], rotation[2]};
 
         float scale[] = {object->transform.scale.x, object->transform.scale.y,
                          object->transform.scale.z};
-        if (DrawVec3("Size", scale))
+        if (DrawVec3("Size", scale, editActivated, editCommitted))
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
     ImGui::EndChild();
+    if (editActivated && !m_propertyEditActive) {
+        m_propertyEditBefore = frameBefore;
+        m_propertyEditObjectId = frameBefore.id;
+        m_propertyEditActive = true;
+    }
+    if (editCommitted) {
+        if (!m_propertyEditActive) {
+            m_propertyEditBefore = frameBefore;
+            m_propertyEditObjectId = frameBefore.id;
+        }
+        if (!m_runtimeScene && m_propertyEditObjectId == object->id)
+            m_history.PushObjectEdit(std::move(m_propertyEditBefore), *object);
+        m_propertyEditActive = false;
+        m_propertyEditObjectId = 0;
+    }
 }
 
 } // namespace eg::editor
