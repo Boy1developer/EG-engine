@@ -220,6 +220,13 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
     target_compile_definitions(eg_wicked_editor PRIVATE UNICODE _UNICODE
         "EG_WICKED_SHADER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/extern/WickedEngine/WickedEngine/shaders/\"")
 
+    # EG's fork of Wicked's editor (editor/). The ImGui shell above is kept until the fork
+    # fully replaces it.
+    option(EG_ENGINE_BUILD_WICKED_FORK "Build the EG editor forked from Wicked's editor (target eg_editor)" ON)
+    if(EG_ENGINE_BUILD_WICKED_FORK)
+        add_subdirectory(editor)
+    endif()
+
     # Runtime files next to EGEngine.exe: DXC (shader compiler), the ImGui shaders and the icon font.
     add_custom_command(TARGET eg_wicked_editor POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

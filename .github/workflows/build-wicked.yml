@@ -61,6 +61,42 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # EG's fork of Wicked's editor (editor/). Runs after the ImGui shell is uploaded, so a
+      # failure here still leaves that artifact in place.
+      - name: Build EG editor (Wicked fork)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target eg_editor --parallel 2>&1 |
+            Tee-Object -FilePath build-fork.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report fork build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path build-fork.log) {
+            Select-String -Path build-fork.log -Pattern 'error [A-Z]+[0-9]+|error:|fatal error' |
+              Select-Object -First 20 |
+              ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            Get-Content build-fork.log -Tail 40 | ForEach-Object { Write-Host $_ }
+          }
+
+      - name: Stage EG editor
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path eg-editor -Force | Out-Null
+          Copy-Item build/Release/EGEditor.exe, build/Release/dxcompiler.dll, build/Release/config.ini, build/Release/startup.lua eg-editor/
+          Copy-Item -Recurse build/Release/languages eg-editor/languages
+          Copy-Item -Recurse build/Release/fonts eg-editor/fonts
+
+      - name: Upload EG editor
+        uses: actions/upload-artifact@v4
+        with:
+          name: EGEditor-windows-x64
+          path: eg-editor
+          if-no-files-found: error
+          retention-days: 14
+
   wicked-editor-spike:
     name: Spike - upstream Wicked Editor, unmodified
     # The spike already produced a usable artifact (run 48190944078). Rebuilding it on every
