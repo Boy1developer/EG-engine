@@ -1,4 +1,5 @@
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/RuntimeSession.hpp>
@@ -86,6 +87,23 @@ void TestRuntimeSession()
           "runtime changes never mutate the edit scene");
 }
 
+void TestEditorInputGuards()
+{
+    using eg::editor::AllowViewportShortcuts;
+    Check(AllowViewportShortcuts(true, false, false, false, false),
+          "viewport shortcuts work while the viewport is focused");
+    Check(!AllowViewportShortcuts(true, true, false, false, false),
+          "viewport shortcuts are suppressed during text input");
+    Check(!AllowViewportShortcuts(true, false, true, false, false),
+          "viewport shortcuts are suppressed while an ImGui item is active");
+    Check(!AllowViewportShortcuts(true, false, false, true, false),
+          "viewport shortcuts are suppressed during camera flight");
+    Check(!AllowViewportShortcuts(true, false, false, false, true),
+          "viewport shortcuts are suppressed during gizmo interaction");
+    Check(!AllowViewportShortcuts(false, false, false, false, false),
+          "viewport shortcuts require the viewport to be hovered");
+}
+
 void TestRecentScenes()
 {
     const auto root = std::filesystem::temp_directory_path() / "eg_engine_recent_test";
@@ -161,6 +179,7 @@ int main()
     TestFixedTimestep();
     TestRuntimeSession();
     TestRecentScenes();
+    TestEditorInputGuards();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

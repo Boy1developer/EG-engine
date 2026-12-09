@@ -1,4 +1,5 @@
 #include <eg/editor/EditorPanels.hpp>
+#include <eg/editor/EditorInputGuards.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
 #include <imgui.h>
@@ -103,7 +104,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         if (!storage.empty()) m_recentScenes.Record(m_scenePath, storage);
     };
     const bool command = io.KeyCtrl || io.KeySuper;
-    const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput && !ImGui::IsAnyItemActive();
+    const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
+        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing();
     const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
     const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
 
@@ -327,6 +329,9 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             !ImGui::IsAnyItemActive();
         ImGuiIO& io = ImGui::GetIO();
         const bool cameraInputAllowed = !io.WantTextInput;
+        const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(
+            viewportHovered, io.WantTextInput, ImGui::IsAnyItemActive(), m_camera.IsFlying(),
+            ImGuizmo::IsOver() || ImGuizmo::IsUsing());
         const float deltaTime = (std::min)(io.DeltaTime, 0.1F);
 
         CameraInput input{};
@@ -356,7 +361,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     m_camera.Focus(selected->transform.position, radius);
                 }
             }
-            if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_P))
+            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P))
                 m_camera.ToggleProjection();
             input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
             input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
@@ -366,7 +371,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             input.moveUp = ImGui::IsKeyDown(ImGuiKey_E);
         }
         m_camera.Update(input);
-        if (cameraInputAllowed && viewportHovered) {
+        if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
                 if (SceneObject* original = scene.FindObject(m_selectedObjectId)) {
@@ -406,7 +411,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
         const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
-        if (cameraInputAllowed && viewportHovered && !m_camera.IsFlying()) {
+        if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
             if (ImGui::IsKeyPressed(ImGuiKey_W)) m_gizmoMode = GizmoMode::Translate;
