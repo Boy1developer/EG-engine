@@ -535,7 +535,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             std::snprintf(overlay, sizeof(overlay),
                 "%.1f FPS | frame %.2f ms (avg %.2f / p95 %.2f) | objects %zu | draws %u | %s",
                 statsIo.Framerate, statsIo.DeltaTime * 1000.0F, timing.averageMilliseconds,
-                timing.p95Milliseconds, frameScene.Objects().size(), stats.drawCalls,
+                timing.p95Milliseconds, scene.Objects().size(), stats.drawCalls,
                 renderer.ActiveBackend());
             const ImVec2 textPosition(viewportPosition.x + 10.0F, viewportPosition.y + 10.0F);
             const ImVec2 textSize = ImGui::CalcTextSize(overlay);
@@ -791,3 +791,4 @@ void EditorPanels::DrawProperties(Scene& scene)
 }
 
 } // namespace eg::editor
+
