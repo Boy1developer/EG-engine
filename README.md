@@ -43,9 +43,9 @@ The first editor layout has three panels: an object list on the left, a scene vi
 ### 🧱 Scene and editor foundation
 
 - Scene objects have stable IDs, editable names, and position, rotation, and scale values.
-- The initial object types are **Cube**, **Capsule**, and **Sphere**.
+- The current primitive types are **Cube**, **Capsule**, **Sphere**, **Plane**, and **Cylinder**.
 - Right-click the object list to add an object. New objects start at `(0, 0, 0)` with unit scale and become selected automatically.
-- The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes.
+- The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes; the Material section edits base color and roughness.
 - Click a mesh in the viewport to select it; Ctrl/Shift selection is available for working with multiple objects, and the object list and properties inspector stay synchronized.
 - Use the Q/Hand, W/Move, E/Rotate, R/Scale, and T/Universal toolbar tools; Local/Global space, Pivot/Center options, and configurable transform snapping are available.
 - Select multiple objects with Ctrl-click or a Shift range in the hierarchy, or drag a box in the viewport; transform the selection together.
@@ -54,7 +54,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
 - Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable.
-- Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact. Successfully saved or loaded scenes appear in a persistent, validated list of up to ten recent files.
+- Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact. Scene format v3 stores hierarchy and material values and continues to load v1/v2 documents. Successfully saved or loaded scenes appear in a persistent, validated list of up to ten recent files.
 - Play runs a separate runtime scene copy on a bounded fixed 60 Hz clock; Pause/Resume control updates, and Stop discards the copy to restore the untouched edit scene. Runtime callbacks receive the fixed delta time, with elapsed simulation time and tick count available.
 - The editor content fills the application window without an extra titled ImGui window.
 
@@ -194,6 +194,7 @@ The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/s
 - [x] Add persistent, validated recent-scene history (up to ten files)
 - [ ] Add Event Sheet editing
 - [ ] Add optional C++ scripting support
+- [x] Add Plane and Cylinder primitives and per-object material color/roughness controls
 - [ ] Add more object types and editor tools
 
 ---
