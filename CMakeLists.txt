@@ -165,6 +165,13 @@ target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
 target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 eg_engine_enable_strict_warnings(eg_engine_editor)
 set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+add_custom_command(TARGET eg_engine_editor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/scene.hlsl"
+        "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders/scene.hlsl"
+    VERBATIM
+)
 if(NOT MSVC)
     target_link_options(eg_engine_editor PRIVATE -municode)
 endif()

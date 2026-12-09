@@ -23,8 +23,15 @@
 
 #include <DirectXMath.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace eg::render {
@@ -153,26 +160,6 @@ bool CreateMesh(IRenderDevice* device, const std::vector<Vertex>& vertices,
     return true;
 }
 
-constexpr char kSceneShader[] = R"(
-cbuffer SceneConstants : register(b0) {
-    float4x4 WorldViewProjection;
-    float4x4 World;
-    float4x4 NormalMatrix;
-};
-struct VSInput { float3 Position : ATTRIB0; float3 Normal : ATTRIB1; };
-struct VSOutput { float4 Position : SV_POSITION; float3 Normal : NORMAL; };
-VSOutput VSMain(VSInput input) {
-    VSOutput output;
-    output.Position = mul(float4(input.Position, 1.0), WorldViewProjection);
-    output.Normal = normalize(mul(input.Normal, (float3x3)NormalMatrix));
-    return output;
-}
-float4 PSMain(VSOutput input) : SV_TARGET {
-    const float3 lightDirection = normalize(float3(-0.45, 0.8, -0.6));
-    const float light = saturate(dot(normalize(input.Normal), lightDirection)) * 0.65 + 0.35;
-    return float4(float3(0.28, 0.62, 0.92) * light, 1.0);
-}
-)";
 
 } // namespace
 
@@ -204,33 +191,39 @@ public:
     Uint32 windowHeight = 0;
     Uint32 drawCalls = 0;
     bool initialized = false;
+    std::filesystem::path shaderPath;
+    std::filesystem::file_time_type shaderWriteTime{};
+    std::chrono::steady_clock::time_point nextShaderPoll{};
 
-    bool CreatePipeline()
+    bool ReadShaderSource(std::string& source) const
+    {
+        std::ifstream input(shaderPath, std::ios::binary);
+        if (!input)
+            return false;
+        source.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        return !source.empty();
+    }
+
+    bool BuildPipeline(std::string_view source, RefCntAutoPtr<IShader>& newVertexShader,
+                       RefCntAutoPtr<IShader>& newPixelShader,
+                       RefCntAutoPtr<IPipelineState>& newPipeline)
     {
         ShaderCreateInfo shaderInfo;
-        shaderInfo.Source = kSceneShader;
+        const std::string sourceStorage(source);
+        shaderInfo.Source = sourceStorage.c_str();
         shaderInfo.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
         shaderInfo.CompileFlags = SHADER_COMPILE_FLAG_PACK_MATRIX_ROW_MAJOR;
 
         shaderInfo.Desc = ShaderDesc{"EG scene vertex shader", SHADER_TYPE_VERTEX};
         shaderInfo.EntryPoint = "VSMain";
-        device->CreateShader(shaderInfo, &vertexShader);
-        if (!vertexShader)
+        device->CreateShader(shaderInfo, &newVertexShader);
+        if (!newVertexShader)
             return false;
 
         shaderInfo.Desc = ShaderDesc{"EG scene pixel shader", SHADER_TYPE_PIXEL};
         shaderInfo.EntryPoint = "PSMain";
-        device->CreateShader(shaderInfo, &pixelShader);
-        if (!pixelShader)
-            return false;
-
-        BufferDesc constantDesc;
-        constantDesc.Name = "EG per-object scene constants";
-        constantDesc.Size = sizeof(SceneConstants);
-        constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
-        constantDesc.Usage = USAGE_DEFAULT;
-        device->CreateBuffer(constantDesc, nullptr, &constants);
-        if (!constants)
+        device->CreateShader(shaderInfo, &newPixelShader);
+        if (!newPixelShader)
             return false;
 
         constexpr LayoutElement layout[] = {
@@ -246,18 +239,53 @@ public:
         pipelineInfo.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_BACK;
         pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = layout;
         pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 2;
-        pipelineInfo.pVS = vertexShader;
-        pipelineInfo.pPS = pixelShader;
+        pipelineInfo.pVS = newVertexShader;
+        pipelineInfo.pPS = newPixelShader;
         pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
-        device->CreateGraphicsPipelineState(pipelineInfo, &pipeline);
-        if (!pipeline)
+        device->CreateGraphicsPipelineState(pipelineInfo, &newPipeline);
+        if (!newPipeline)
             return false;
 
         IShaderResourceVariable* constantsVariable =
-            pipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "SceneConstants");
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "SceneConstants");
         if (constantsVariable == nullptr)
             return false;
         constantsVariable->Set(constants);
+        return true;
+    }
+
+    bool CreatePipeline()
+    {
+        BufferDesc constantDesc;
+        constantDesc.Name = "EG per-object scene constants";
+        constantDesc.Size = sizeof(SceneConstants);
+        constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
+        constantDesc.Usage = USAGE_DEFAULT;
+        device->CreateBuffer(constantDesc, nullptr, &constants);
+        if (!constants) return false;
+
+        std::wstring executablePath(32768, L'\0');
+        const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath.data(),
+                                                    static_cast<DWORD>(executablePath.size()));
+        if (pathLength == 0 || pathLength >= executablePath.size())
+            return false;
+        executablePath.resize(pathLength);
+        shaderPath = std::filesystem::path(executablePath).parent_path() /
+            L"assets" / L"shaders" / L"scene.hlsl";
+        std::string source;
+        if (!ReadShaderSource(source))
+            return false;
+        RefCntAutoPtr<IShader> newVertexShader;
+        RefCntAutoPtr<IShader> newPixelShader;
+        RefCntAutoPtr<IPipelineState> newPipeline;
+        if (!BuildPipeline(source, newVertexShader, newPixelShader, newPipeline))
+            return false;
+        vertexShader = std::move(newVertexShader);
+        pixelShader = std::move(newPixelShader);
+        pipeline = std::move(newPipeline);
+        std::error_code error;
+        shaderWriteTime = std::filesystem::last_write_time(shaderPath, error);
+        if (error) shaderWriteTime = {};
 
         std::vector<Vertex> vertices;
         std::vector<Uint32> indices;
@@ -273,6 +301,34 @@ public:
         indices.clear();
         BuildSphere(vertices, indices);
         return CreateMesh(device, vertices, indices, sphere);
+    }
+
+    void ReloadShaderIfChanged()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < nextShaderPoll) return;
+        nextShaderPoll = now + std::chrono::milliseconds(350);
+        std::error_code error;
+        const auto currentWriteTime = std::filesystem::last_write_time(shaderPath, error);
+        if (error || currentWriteTime == shaderWriteTime) return;
+
+        std::string source;
+        RefCntAutoPtr<IShader> newVertexShader;
+        RefCntAutoPtr<IShader> newPixelShader;
+        RefCntAutoPtr<IPipelineState> newPipeline;
+        if (!ReadShaderSource(source) ||
+            !BuildPipeline(source, newVertexShader, newPixelShader, newPipeline)) {
+            OutputDebugStringW(L"EG Engine: shader reload failed; keeping the active pipeline.\n");
+            nextShaderPoll = now + std::chrono::seconds(2);
+            return;
+        }
+
+        context->Flush();
+        vertexShader = std::move(newVertexShader);
+        pixelShader = std::move(newPixelShader);
+        pipeline = std::move(newPipeline);
+        shaderWriteTime = currentWriteTime;
+        OutputDebugStringW(L"EG Engine: scene shader reloaded successfully.\n");
     }
 
     bool CreateViewportTargets(Uint32 newWidth, Uint32 newHeight)
@@ -413,8 +469,10 @@ void DiligentRenderer::ResizeViewport(std::uint32_t width, std::uint32_t height)
 
 void DiligentRenderer::BeginFrame()
 {
-    if (m_impl->initialized)
+    if (m_impl->initialized) {
         m_impl->drawCalls = 0;
+        m_impl->ReloadShaderIfChanged();
+    }
 }
 
 void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::EditorCamera& camera)
