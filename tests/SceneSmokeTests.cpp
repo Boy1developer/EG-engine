@@ -168,6 +168,7 @@ void TestSceneSerialization()
     Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
     eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
     sphere.name = "Sphere\tobject";
+    const std::uint64_t sphereId = sphere.id;
     sphere.material.color = {0.1F, 0.4F, 0.8F};
     sphere.material.roughness = 0.25F;
     Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
@@ -182,7 +183,9 @@ void TestSceneSerialization()
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
     Check(loaded.Objects()[0].id == capsuleId, "scene round-trip preserves stable IDs and order");
-    Check(loaded.Objects()[1].name == sphere.name, "scene round-trip preserves escaped names");
+    Check(loaded.Objects()[1].id == sphereId &&
+          loaded.Objects()[1].name == "Sphere\tobject",
+          "scene round-trip preserves escaped names");
     Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
     Check(loaded.Objects()[1].material.color.z == 0.8F &&
           loaded.Objects()[1].material.roughness == 0.25F,
