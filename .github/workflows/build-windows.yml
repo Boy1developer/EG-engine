@@ -2,7 +2,7 @@ name: Build Windows Editor
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/diligent-renderer]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,22 +12,38 @@ permissions:
 
 jobs:
   build:
-    name: Build x64 editor
+    name: Build x64 editor (${{ matrix.configuration }})
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Cache CMake dependencies
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-cmake-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
 
       - name: Configure CMake
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      - name: Build release executable
-        run: cmake --build build --config Release --target eg_engine_editor --parallel
+      - name: Build editor and smoke tests
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_editor eg_engine_smoke_tests eg_engine_renderer_guard_tests --parallel
 
-      - name: Upload executable
-        uses: actions/upload-artifact@v4
+      - name: Run smoke tests
+        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
+
+      - name: Upload editor artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: EGEngine-windows-x64
-          path: build/Release/EGEngine.exe
+          name: EGEngine-windows-x64-${{ matrix.configuration }}
+          path: |
+            build/${{ matrix.configuration }}/EGEngine.exe
+            build/${{ matrix.configuration }}/assets/shaders/scene.hlsl
           if-no-files-found: error
           retention-days: 14
+

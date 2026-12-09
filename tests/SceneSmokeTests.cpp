@@ -1,0 +1,396 @@
+#include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/EditorCamera.hpp>
+#include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/FrameTimeProfiler.hpp>
+#include <eg/editor/RecentScenes.hpp>
+#include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/RuntimeSession.hpp>
+#include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneSerializer.hpp>
+#include <eg/render/IRenderer.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <string_view>
+#include <type_traits>
+
+static_assert(std::is_abstract_v<eg::render::IRenderer>);
+
+namespace {
+
+void Check(const bool condition, const std::string_view message)
+{
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+bool NearlyEqual(const float left, const float right)
+{
+    return std::abs(left - right) <= 1.0e-5F;
+}
+
+void TestFixedTimestep()
+{
+    eg::FixedTimestep clock(1.0 / 60.0, 4);
+    std::size_t updates = 0;
+    Check(clock.Advance(1.0 / 30.0, [&updates](double step) {
+        Check(std::abs(step - 1.0 / 60.0) < 1.0e-10,
+              "fixed timestep supplies a consistent update interval");
+        ++updates;
+    }) == 2, "fixed timestep executes the expected catch-up updates");
+    Check(updates == 2, "fixed timestep invokes its callback once per step");
+    Check(clock.Advance(0.5, [&updates](double) { ++updates; }) == 4,
+          "fixed timestep caps per-frame catch-up work");
+    Check(clock.DroppedSeconds() > 0.0, "fixed timestep accounts for discarded lag");
+    Check(clock.InterpolationAlpha() >= 0.0 && clock.InterpolationAlpha() < 1.0,
+          "fixed timestep interpolation alpha stays normalized");
+    clock.Reset();
+    Check(clock.DroppedSeconds() == 0.0 && clock.InterpolationAlpha() == 0.0,
+          "fixed timestep reset clears accumulated state");
+}
+
+void TestEditorCameraMouseDirection()
+{
+    eg::editor::EditorCamera camera;
+    eg::editor::CameraInput input{};
+    input.deltaTime = 1.0F / 60.0F;
+    input.viewportHovered = true;
+    input.rightPressed = true;
+    input.rightDown = true;
+    input.mouseDeltaX = 10.0F;
+    camera.Update(input);
+    Check(camera.Yaw() < 0.0F,
+          "editor camera defaults to inverted horizontal mouse look");
+
+    camera.Reset();
+    camera.Settings().invertX = false;
+    input.rightPressed = true;
+    camera.Update(input);
+    Check(camera.Yaw() > 0.0F,
+          "editor camera horizontal mouse look can be restored to normal direction");
+
+    camera.Reset();
+    camera.Settings().invertX = true;
+    input.rightPressed = false;
+    input.rightDown = false;
+    input.alt = true;
+    input.leftPressed = true;
+    input.leftDown = true;
+    camera.Update(input);
+    Check(camera.Yaw() < 0.0F,
+          "editor orbit camera uses the selected horizontal mouse direction");
+
+    camera.Reset();
+    camera.Settings().smoothing = false;
+    input = {};
+    input.deltaTime = 0.1F;
+    input.viewportHovered = true;
+    input.rightPressed = true;
+    input.rightDown = true;
+    input.moveLeft = true;
+    camera.Update(input);
+    Check(camera.Position().x > 0.0F,
+          "A moves the editor camera left on screen when looking down negative Z");
+
+    camera.Reset();
+    camera.Settings().smoothing = false;
+    input.rightPressed = true;
+    input.moveLeft = false;
+    input.moveRight = true;
+    camera.Update(input);
+    Check(camera.Position().x < 0.0F,
+          "D moves the editor camera right on screen when looking down negative Z");
+}
+
+void TestRuntimeSession()
+{
+    eg::Scene editScene;
+    const auto editId = editScene.AddObject(eg::ObjectType::Cube).id;
+    eg::RuntimeSession session;
+    session.Start(editScene);
+    Check(session.State() == eg::RuntimeState::Running, "Play starts a runtime session");
+    Check(session.RuntimeScene() != nullptr && session.RuntimeScene()->FindObject(editId) != nullptr,
+          "Play creates a separate runtime scene copy");
+    std::size_t updates = 0;
+    double receivedDelta = 0.0;
+    session.Advance(1.0 / 30.0, [&](eg::Scene& runtime, double delta) {
+        ++updates;
+        receivedDelta = delta;
+        runtime.FindObject(editId)->transform.position.x += 1.0F;
+    });
+    Check(updates == 2 && session.TickCount() == 2, "runtime callback receives fixed updates");
+    Check(std::abs(receivedDelta - 1.0 / 60.0) < 1.0e-10,
+          "runtime callback receives the fixed delta time");
+    Check(session.ElapsedSeconds() > 0.033 && session.ElapsedSeconds() < 0.034,
+          "runtime session tracks elapsed simulation time");
+    session.Pause();
+    Check(session.IsPaused(), "Pause changes runtime state");
+    Check(session.Advance(1.0, [&](eg::Scene&, double) { ++updates; }) == 0 && updates == 2,
+          "paused sessions do not run updates");
+    session.Resume();
+    Check(session.State() == eg::RuntimeState::Running, "Resume restarts runtime updates");
+    session.Stop();
+    Check(session.State() == eg::RuntimeState::Stopped && session.RuntimeScene() == nullptr,
+          "Stop discards the runtime copy");
+    Check(editScene.FindObject(editId)->transform.position.x == 0.0F,
+          "runtime changes never mutate the edit scene");
+}
+
+void TestFrameTimeProfiler()
+{
+    eg::editor::FrameTimeProfiler profiler(4);
+    profiler.AddSample(0.010);
+    profiler.AddSample(0.020);
+    profiler.AddSample(0.030);
+    profiler.AddSample(std::numeric_limits<double>::quiet_NaN());
+    auto summary = profiler.Summary();
+    Check(summary.sampleCount == 3 && std::abs(summary.averageMilliseconds - 20.0) < 1.0e-9,
+          "frame profiler computes a rolling average and ignores invalid samples");
+    Check(summary.p95Milliseconds == 30.0, "frame profiler reports the 95th percentile");
+    profiler.AddSample(0.040);
+    profiler.AddSample(0.050);
+    summary = profiler.Summary();
+    Check(summary.sampleCount == 4 && std::abs(summary.averageMilliseconds - 35.0) < 1.0e-9,
+          "frame profiler bounds samples to its configured history window");
+}
+
+void TestEditorInputGuards()
+{
+    using eg::editor::AllowViewportShortcuts;
+    Check(AllowViewportShortcuts(true, false, false, false, false),
+          "viewport shortcuts work while the viewport is focused");
+    Check(!AllowViewportShortcuts(true, true, false, false, false),
+          "viewport shortcuts are suppressed during text input");
+    Check(!AllowViewportShortcuts(true, false, true, false, false),
+          "viewport shortcuts are suppressed while an ImGui item is active");
+    Check(!AllowViewportShortcuts(true, false, false, true, false),
+          "viewport shortcuts are suppressed during camera flight");
+    Check(!AllowViewportShortcuts(true, false, false, false, true),
+          "viewport shortcuts are suppressed during gizmo interaction");
+    Check(!AllowViewportShortcuts(false, false, false, false, false),
+          "viewport shortcuts require the viewport to be hovered");
+}
+
+void TestRecentScenes()
+{
+    const auto root = std::filesystem::temp_directory_path() / "eg_engine_recent_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "config");
+    eg::editor::RecentScenes recent;
+    const auto storage = root / "config" / "recent-scenes.txt";
+    for (std::size_t i = 0; i < 12; ++i) {
+        const auto scene = root / ("scene_" + std::to_string(i) + ".egscene");
+        std::ofstream(scene) << "{}";
+        Check(recent.Record(scene, storage), "existing scene is recorded in recent history");
+    }
+    Check(recent.Paths().size() == eg::editor::RecentScenes::Capacity,
+          "recent history is capped at ten entries");
+    Check(recent.Paths().front().find("scene_11.egscene") != std::string::npos,
+          "most recently recorded scene appears first");
+    Check(std::none_of(recent.Paths().begin(), recent.Paths().end(), [](const std::string& path) {
+              return path.find("scene_0.egscene") != std::string::npos;
+          }), "oldest scene is removed when recent history reaches capacity");
+    eg::editor::RecentScenes loaded;
+    Check(loaded.Load(storage) && loaded.Paths() == recent.Paths(),
+          "recent scene list persists and reloads from disk");
+    std::filesystem::remove_all(root);
+}
+
+void TestSceneHierarchy()
+{
+    eg::Scene scene;
+    const std::uint64_t parentId = scene.AddObject(eg::ObjectType::Cube).id;
+    const std::uint64_t childId = scene.AddObject(eg::ObjectType::Capsule).id;
+    const std::uint64_t grandchildId = scene.AddObject(eg::ObjectType::Sphere).id;
+    scene.FindObject(childId)->transform.position = {4.0F, 2.0F, -3.0F};
+    Check(scene.SetParent(childId, parentId), "scene objects can be reparented");
+    Check(scene.SetParent(grandchildId, childId), "nested hierarchy can be created");
+    Check(!scene.SetParent(parentId, grandchildId), "reparenting cannot create a cycle");
+    Check(!scene.SetParent(childId, 9999), "reparenting rejects a missing parent");
+    Check(scene.FindObject(childId)->transform.position.x == 4.0F,
+          "organizational reparenting preserves world-space transform values");
+
+    std::vector<eg::SceneObject> cyclic = scene.Objects();
+    cyclic[0].parentId = grandchildId;
+    eg::Scene unchanged;
+    const auto retainedId = unchanged.AddObject(eg::ObjectType::Cube).id;
+    Check(!unchanged.ReplaceObjects(cyclic), "scene replacement rejects cyclic hierarchies");
+    Check(unchanged.FindObject(retainedId) != nullptr,
+          "invalid hierarchy replacement leaves the old scene intact");
+    Check(scene.RemoveObject(childId), "parent object can be removed");
+    Check(scene.FindObject(grandchildId)->parentId == 0,
+          "removing an object safely promotes its direct children to the root");
+}
+
+void TestSceneSerialization()
+{
+    eg::Scene source;
+    eg::SceneObject& cube = source.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t cubeId = cube.id;
+    cube.name = "Cube \"one\"\n\xe2\x98\x83";
+    cube.transform.position = {-12.25F, 0.125F, 99.0F};
+    cube.transform.rotation = {0.5F, -1.0F, 3.14159F};
+    cube.transform.scale = {2.0F, 0.5F, 4.0F};
+    const std::uint64_t capsuleId = source.AddObject(eg::ObjectType::Capsule).id;
+    Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
+    eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
+    sphere.name = "Sphere\tobject";
+    const std::uint64_t sphereId = sphere.id;
+    sphere.material.color = {0.1F, 0.4F, 0.8F};
+    sphere.material.roughness = 0.25F;
+    Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
+    const std::uint64_t planeId = source.AddObject(eg::ObjectType::Plane).id;
+    const std::uint64_t cylinderId = source.AddObject(eg::ObjectType::Cylinder).id;
+
+    std::string encoded;
+    std::string error;
+    Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
+    Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
+    Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
+    Check(loaded.Objects()[0].id == capsuleId, "scene round-trip preserves stable IDs and order");
+    Check(loaded.Objects()[1].id == sphereId &&
+          loaded.Objects()[1].name == "Sphere\tobject",
+          "scene round-trip preserves escaped names");
+    Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
+    Check(loaded.Objects()[1].material.color.z == 0.8F &&
+          loaded.Objects()[1].material.roughness == 0.25F,
+          "scene round-trip preserves material color and roughness");
+    Check(loaded.Objects()[2].type == eg::ObjectType::Plane &&
+          loaded.Objects()[3].type == eg::ObjectType::Cylinder,
+          "scene round-trip preserves the Plane and Cylinder primitive types");
+    Check(loaded.Objects()[2].id == planeId && loaded.Objects()[3].id == cylinderId,
+          "new primitive IDs remain stable through serialization");
+    const std::uint64_t addedId = loaded.AddObject(eg::ObjectType::Sphere).id;
+    Check(addedId > cylinderId, "scene load advances the stable-ID allocator");
+
+    eg::Scene legacy;
+    const std::string legacyDocument = R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"8","type":"cube","name":"Legacy","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})";
+    Check(eg::DeserializeScene(legacyDocument, legacy, &error),
+          "version 1 scenes remain loadable after the version 3 material schema");
+    Check(legacy.Objects()[0].material.roughness == 0.5F && legacy.Objects()[0].parentId == 0,
+          "legacy scenes receive default material and root hierarchy values");
+
+    const std::size_t originalCount = loaded.Objects().size();
+    Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"2","id":"2"}]})", loaded, &error),
+          "duplicate JSON keys are rejected");
+    Check(loaded.Objects().size() == originalCount, "failed load leaves the previous scene unchanged");
+    Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":99,"objects":[]})", loaded, &error),
+          "unsupported scene format versions are rejected");
+
+    const auto path = std::filesystem::temp_directory_path() / "eg-engine-scene-smoke.egscene";
+    Check(eg::SaveScene(source, path, &error), "scene saves atomically to disk: " + error);
+    eg::Scene fromFile;
+    Check(eg::LoadScene(path, fromFile, &error), "scene loads from disk: " + error);
+    Check(fromFile.Objects().size() == source.Objects().size(), "file round-trip preserves object count");
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
+} // namespace
+
+int main()
+{
+    TestSceneSerialization();
+    TestEditorCameraMouseDirection();
+    TestFixedTimestep();
+    TestRuntimeSession();
+    TestRecentScenes();
+    TestEditorInputGuards();
+    TestFrameTimeProfiler();
+    TestSceneHierarchy();
+
+    eg::Scene scene;
+    Check(scene.Objects().empty(), "new scenes start empty");
+
+    const std::uint64_t firstId = scene.AddObject(eg::ObjectType::Cube).id;
+    const eg::SceneObject* first = scene.FindObject(firstId);
+    Check(first != nullptr, "newly created object can be found by ID");
+    Check(first->name == "Cube 1", "cube receives its first default name");
+    Check(first->transform.position.x == 0.0F && first->transform.position.y == 0.0F &&
+              first->transform.position.z == 0.0F,
+          "new object position defaults to the origin");
+    Check(first->transform.scale.x == 1.0F && first->transform.scale.y == 1.0F &&
+              first->transform.scale.z == 1.0F,
+          "new object scale defaults to unit scale");
+
+    const std::uint64_t secondId = scene.AddObject(eg::ObjectType::Capsule).id;
+    Check(secondId != firstId, "scene object IDs are unique");
+    Check(scene.FindObject(firstId) != nullptr, "adding an object preserves earlier IDs");
+    Check(scene.FindObject(secondId)->name == "Capsule 1", "capsule receives its first default name");
+
+    eg::SceneObject* second = scene.FindObject(secondId);
+    second->transform.position = {1.25F, -2.5F, 3.75F};
+    second->transform.rotation = {0.1F, 0.2F, 0.3F};
+    second->transform.scale = {2.0F, 0.5F, 4.0F};
+    Check(NearlyEqual(scene.FindObject(secondId)->transform.position.y, -2.5F),
+          "transform position values are retained");
+    Check(NearlyEqual(scene.FindObject(secondId)->transform.rotation.z, 0.3F),
+          "transform rotation values are retained");
+    Check(NearlyEqual(scene.FindObject(secondId)->transform.scale.x, 2.0F),
+          "transform scale values are retained");
+
+    Check(scene.RemoveObject(firstId), "existing object can be removed");
+    Check(scene.FindObject(firstId) == nullptr, "removed ID no longer resolves");
+    Check(scene.FindObject(secondId) != nullptr, "removing one object preserves other IDs");
+    const std::uint64_t thirdId = scene.AddObject(eg::ObjectType::Cube).id;
+    Check(thirdId > secondId, "IDs remain monotonic after removal");
+    Check(!scene.RemoveObject(firstId), "removing a missing ID reports failure");
+
+    eg::editor::EditorHistory history;
+    eg::SceneObject* historyObject = scene.FindObject(secondId);
+    const eg::Transform before = historyObject->transform;
+    eg::Transform after = before;
+    after.position = {9.0F, 8.0F, 7.0F};
+    historyObject->transform = after;
+    history.Push({{secondId, before}}, {{secondId, after}});
+    Check(history.Undo(scene), "transform history undoes a recorded edit");
+    Check(NearlyEqual(scene.FindObject(secondId)->transform.position.x, before.position.x),
+          "undo restores the original transform");
+    Check(history.Redo(scene), "transform history redoes an undone edit");
+    Check(NearlyEqual(scene.FindObject(secondId)->transform.position.x, after.position.x),
+          "redo restores the edited transform");
+
+    const eg::editor::SceneSnapshot beforeDelete = scene.Objects();
+    Check(scene.RemoveObject(secondId), "snapshot history test deletes an object");
+    const eg::editor::SceneSnapshot afterDelete = scene.Objects();
+    history.PushSceneSnapshot(beforeDelete, afterDelete);
+    Check(history.Undo(scene), "scene snapshot history undoes object deletion");
+    Check(scene.FindObject(secondId) != nullptr, "undo restores deleted object identity");
+    Check(history.Redo(scene), "scene snapshot history redoes object deletion");
+    Check(scene.FindObject(secondId) == nullptr, "redo reapplies object deletion");
+
+    const eg::editor::SceneSnapshot beforeCreate = scene.Objects();
+    const std::uint64_t createdId = scene.AddObject(eg::ObjectType::Sphere).id;
+    history.PushSceneSnapshot(beforeCreate, scene.Objects());
+    Check(history.Undo(scene), "scene snapshot history undoes object creation");
+    Check(scene.FindObject(createdId) == nullptr, "undo removes the created object");
+    Check(history.Redo(scene), "scene snapshot history redoes object creation");
+    Check(scene.FindObject(createdId) != nullptr, "redo restores the created object");
+
+    eg::SceneObject* edited = scene.FindObject(createdId);
+    const eg::SceneObject beforeEdit = *edited;
+    edited->name = "Edited Sphere";
+    edited->transform.position = {4.0F, 5.0F, 6.0F};
+    history.PushObjectEdit(beforeEdit, *edited);
+    Check(history.Undo(scene), "object edit history undoes property edits");
+    Check(scene.FindObject(createdId)->name == beforeEdit.name,
+          "property undo restores object name");
+    Check(NearlyEqual(scene.FindObject(createdId)->transform.position.x,
+                      beforeEdit.transform.position.x),
+          "property undo restores object transform");
+    Check(history.Redo(scene), "object edit history redoes property edits");
+    Check(scene.FindObject(createdId)->name == "Edited Sphere",
+          "property redo restores edited name");
+
+    std::cout << "Scene smoke tests passed.\n";
+    return EXIT_SUCCESS;
+}

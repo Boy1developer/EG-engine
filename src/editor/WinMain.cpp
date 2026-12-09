@@ -1,106 +1,153 @@
 #include <windows.h>
-#include <d3d11.h>
-#include <dxgi.h>
 
 #include <imgui.h>
-#include <backends/imgui_impl_dx11.h>
-#include <backends/imgui_impl_win32.h>
 
 #include <eg/editor/EditorPanels.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/render/DiligentRenderer.hpp>
 
 #include <cstdint>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
-    HWND window,
-    UINT message,
-    WPARAM wParam,
-    LPARAM lParam);
+#include <cwchar>
 
 namespace {
 
 constexpr int kIconResourceId = 101;
-
-ID3D11Device* g_device = nullptr;
-ID3D11DeviceContext* g_context = nullptr;
-IDXGISwapChain* g_swapChain = nullptr;
-ID3D11RenderTargetView* g_renderTarget = nullptr;
-bool g_imguiReady = false;
+eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::editor::EditorPanels* g_editor = nullptr;
 bool g_cursorCaptured = false;
+bool g_windowMinimized = false;
 
-void ReleaseRenderTarget()
+bool TrySelectRendererBackend(const wchar_t* commandLine,
+                             eg::render::DiligentBackend& backend)
 {
-    if (g_renderTarget != nullptr) {
-        g_renderTarget->Release();
-        g_renderTarget = nullptr;
+    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d11") != nullptr) {
+        backend = eg::render::DiligentBackend::Direct3D11;
+        return true;
     }
+    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d12") != nullptr) {
+        backend = eg::render::DiligentBackend::Direct3D12;
+        return true;
+    }
+
+    constexpr DWORD kBackendBufferCapacity = 32;
+    wchar_t configuredBackend[kBackendBufferCapacity]{};
+    const DWORD length = GetEnvironmentVariableW(L"EG_ENGINE_RENDERER_BACKEND",
+                                                  configuredBackend,
+                                                  kBackendBufferCapacity);
+    if (length == 0 || length >= kBackendBufferCapacity)
+        return false;
+    if (_wcsicmp(configuredBackend, L"D3D11") == 0) {
+        backend = eg::render::DiligentBackend::Direct3D11;
+        return true;
+    }
+    if (_wcsicmp(configuredBackend, L"D3D12") == 0) {
+        backend = eg::render::DiligentBackend::Direct3D12;
+        return true;
+    }
+    return false;
 }
 
-bool CreateRenderTarget()
+struct BackendPickerState {
+    eg::render::DiligentBackend backend = eg::render::DiligentBackend::Direct3D11;
+    bool accepted = false;
+    bool done = false;
+};
+
+constexpr int kChooseD3D11 = 1001;
+constexpr int kChooseD3D12 = 1002;
+
+LRESULT CALLBACK BackendPickerProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    ID3D11Texture2D* backBuffer = nullptr;
-    const HRESULT getBufferResult = g_swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-    if (FAILED(getBufferResult))
+    auto* state = reinterpret_cast<BackendPickerState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        state = static_cast<BackendPickerState*>(create->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+    }
+
+    switch (message) {
+    case WM_CREATE: {
+        const HINSTANCE instance = GetModuleHandleW(nullptr);
+        HWND label = CreateWindowExW(0, L"STATIC",
+            L"Choose the graphics backend for this editor session:",
+            WS_CHILD | WS_VISIBLE, 24, 22, 390, 28, window, nullptr, instance, nullptr);
+        HWND d3d11 = CreateWindowExW(0, L"BUTTON", L"Direct3D 11 (Recommended)",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            24, 76, 185, 42, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChooseD3D11)), instance, nullptr);
+        HWND d3d12 = CreateWindowExW(0, L"BUTTON", L"Direct3D 12",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            224, 76, 185, 42, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChooseD3D12)), instance, nullptr);
+        const HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessageW(d3d11, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessageW(d3d12, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SetFocus(d3d11);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (state != nullptr && (LOWORD(wParam) == kChooseD3D11 || LOWORD(wParam) == kChooseD3D12)) {
+            state->backend = LOWORD(wParam) == kChooseD3D12
+                ? eg::render::DiligentBackend::Direct3D12
+                : eg::render::DiligentBackend::Direct3D11;
+            state->accepted = true;
+            state->done = true;
+            DestroyWindow(window);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if (state != nullptr) state->done = true;
+        DestroyWindow(window);
+        return 0;
+    case WM_DESTROY:
+        if (state != nullptr) state->done = true;
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+bool ChooseRendererBackend(const wchar_t* commandLine,
+                           eg::render::DiligentBackend& backend)
+{
+    if (TrySelectRendererBackend(commandLine, backend))
+        return true;
+
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    const wchar_t className[] = L"EGEngineBackendPickerWindow";
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = BackendPickerProcedure;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(static_cast<INT_PTR>(COLOR_BTNFACE + 1));
+    windowClass.lpszClassName = className;
+    if (RegisterClassExW(&windowClass) == 0)
         return false;
 
-    const HRESULT createViewResult = g_device->CreateRenderTargetView(backBuffer, nullptr, &g_renderTarget);
-    backBuffer->Release();
-    return SUCCEEDED(createViewResult);
-}
-
-bool CreateGraphicsDevice(HWND window)
-{
-    DXGI_SWAP_CHAIN_DESC swapChainDesc{};
-    swapChainDesc.BufferCount = 2;
-    swapChainDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    swapChainDesc.BufferDesc.RefreshRate.Numerator = 60;
-    swapChainDesc.BufferDesc.RefreshRate.Denominator = 1;
-    swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swapChainDesc.OutputWindow = window;
-    swapChainDesc.SampleDesc.Count = 1;
-    swapChainDesc.Windowed = TRUE;
-    swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
-    constexpr D3D_FEATURE_LEVEL featureLevels[] = {
-        D3D_FEATURE_LEVEL_11_0,
-        D3D_FEATURE_LEVEL_10_0,
-    };
-    D3D_FEATURE_LEVEL selectedFeatureLevel{};
-    const HRESULT result = D3D11CreateDeviceAndSwapChain(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
-        nullptr,
-        0,
-        featureLevels,
-        static_cast<UINT>(sizeof(featureLevels) / sizeof(featureLevels[0])),
-        D3D11_SDK_VERSION,
-        &swapChainDesc,
-        &g_swapChain,
-        &g_device,
-        &selectedFeatureLevel,
-        &g_context);
-    if (FAILED(result))
+    BackendPickerState state{};
+    constexpr int width = 440;
+    constexpr int height = 170;
+    const int x = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
+    const int y = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
+    HWND picker = CreateWindowExW(WS_EX_DLGMODALFRAME, className,
+        L"EG Engine - Choose Renderer", WS_CAPTION | WS_SYSMENU,
+        x, y, width, height, nullptr, nullptr, instance, &state);
+    if (picker != nullptr) {
+        ShowWindow(picker, SW_SHOW);
+        UpdateWindow(picker);
+        MSG message{};
+        while (!state.done && GetMessageW(&message, nullptr, 0, 0) > 0) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    UnregisterClassW(className, instance);
+    if (!state.accepted)
         return false;
-
-    (void)selectedFeatureLevel;
-    return CreateRenderTarget();
-}
-
-void ReleaseGraphicsDevice()
-{
-    ReleaseRenderTarget();
-    if (g_swapChain != nullptr) {
-        g_swapChain->Release();
-        g_swapChain = nullptr;
-    }
-    if (g_context != nullptr) {
-        g_context->Release();
-        g_context = nullptr;
-    }
-    if (g_device != nullptr) {
-        g_device->Release();
-        g_device = nullptr;
-    }
+    backend = state.backend;
+    return true;
 }
 
 LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -122,8 +169,11 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         return DefWindowProcW(window, message, wParam, lParam);
     }
 
-    if (g_imguiReady && ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam))
-        return 1;
+    if (g_renderer != nullptr) {
+        std::intptr_t result = 0;
+        if (g_renderer->HandleWindowMessage(window, message, wParam, lParam, result))
+            return static_cast<LRESULT>(result);
+    }
 
     switch (message) {
     case WM_KILLFOCUS:
@@ -133,17 +183,33 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
             while (ShowCursor(TRUE) < 0) {}
         }
         break;
-    case WM_SIZE:
-        if (g_swapChain != nullptr && wParam != SIZE_MINIMIZED) {
-            if (g_context != nullptr)
-                g_context->OMSetRenderTargets(0, nullptr, nullptr);
-            ReleaseRenderTarget();
+    case WM_SIZE: {
+        g_windowMinimized = wParam == SIZE_MINIMIZED;
+        if (g_renderer != nullptr && !g_windowMinimized) {
             const UINT width = static_cast<UINT>(LOWORD(lParam));
             const UINT height = static_cast<UINT>(HIWORD(lParam));
-            if (width > 0 && height > 0 &&
-                SUCCEEDED(g_swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
-                CreateRenderTarget();
-            }
+            if (width > 0 && height > 0)
+                g_renderer->Resize(width, height);
+        }
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+        SetWindowPos(window, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left, suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        const UINT dpi = HIWORD(wParam);
+        if (ImGui::GetCurrentContext() != nullptr)
+            ImGui::GetIO().FontGlobalScale = static_cast<float>(dpi) / 96.0F;
+        return 0;
+    }
+    case WM_DISPLAYCHANGE:
+        if (g_renderer != nullptr) {
+            RECT client{};
+            if (GetClientRect(window, &client) && client.right > client.left &&
+                client.bottom > client.top)
+                g_renderer->Resize(static_cast<UINT>(client.right),
+                                   static_cast<UINT>(client.bottom));
         }
         return 0;
     case WM_SYSCOMMAND:
@@ -159,10 +225,43 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
+void UpdateMouseCapture(HWND window, bool captureMouse)
+{
+    if (captureMouse == g_cursorCaptured)
+        return;
+    g_cursorCaptured = captureMouse;
+    if (captureMouse) {
+        RECT client{};
+        GetClientRect(window, &client);
+        POINT topLeft{client.left, client.top};
+        POINT bottomRight{client.right, client.bottom};
+        ClientToScreen(window, &topLeft);
+        ClientToScreen(window, &bottomRight);
+        const RECT clip{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+        ClipCursor(&clip);
+        while (ShowCursor(FALSE) >= 0) {}
+    } else {
+        ClipCursor(nullptr);
+        while (ShowCursor(TRUE) < 0) {}
+    }
+}
+
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
+    eg::editor::WriteStartupLog(L"Starting EG Engine.");
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
+    eg::editor::WriteStartupLog(L"Opening the renderer picker.");
+    if (!ChooseRendererBackend(commandLine, selectedBackend)) {
+        eg::editor::WriteStartupLog(L"Renderer selection was cancelled or the picker could not open.");
+        return 0;
+    }
+    eg::editor::WriteStartupLog(selectedBackend == eg::render::DiligentBackend::Direct3D11
+        ? L"Selected Diligent Direct3D 11."
+        : L"Selected Diligent Direct3D 12.");
+
     const wchar_t* className = L"EGEngineEditorWindow";
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
@@ -173,67 +272,60 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.lpszClassName = className;
     windowClass.hIconSm = windowClass.hIcon;
-    if (RegisterClassExW(&windowClass) == 0)
+    if (RegisterClassExW(&windowClass) == 0) {
+        eg::editor::WriteStartupLog(L"Windows could not register the editor window class.");
         return 1;
+    }
 
     RECT windowRect{0, 0, 1440, 900};
     AdjustWindowRect(&windowRect, WS_OVERLAPPEDWINDOW, FALSE);
     HWND window = CreateWindowExW(
-        0,
-        className,
-        L"EG Engine",
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        windowRect.right - windowRect.left,
-        windowRect.bottom - windowRect.top,
-        nullptr,
-        nullptr,
-        instance,
-        nullptr);
+        0, className, L"EG Engine", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        windowRect.right - windowRect.left, windowRect.bottom - windowRect.top,
+        nullptr, nullptr, instance, nullptr);
     if (window == nullptr) {
+        eg::editor::WriteStartupLog(L"Windows could not create the editor window.");
         UnregisterClassW(className, instance);
         return 1;
     }
+    eg::editor::WriteStartupLog(L"Editor window created.");
 
-    if (!CreateGraphicsDevice(window)) {
-        MessageBoxW(window, L"Could not initialize the Direct3D 11 editor window.", L"EG Engine", MB_ICONERROR);
-        ReleaseGraphicsDevice();
+    RECT client{};
+    GetClientRect(window, &client);
+    eg::render::DiligentRenderer renderer(selectedBackend);
+    g_renderer = &renderer;
+    eg::editor::WriteStartupLog(L"Initializing the Diligent renderer.");
+    if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
+                             static_cast<std::uint32_t>(client.bottom - client.top))) {
+        eg::editor::WriteStartupLog(renderer.InitializationError());
+        MessageBoxW(window, renderer.InitializationError(),
+                    L"EG Engine", MB_ICONERROR);
+        g_renderer = nullptr;
+        renderer.Shutdown();
         DestroyWindow(window);
         UnregisterClassW(className, instance);
         return 1;
     }
+    OutputDebugStringA(renderer.ActiveBackend());
+    OutputDebugStringA(" initialized successfully.\n");
+    eg::editor::WriteStartupLog(L"Diligent renderer initialized successfully; starting the editor loop.");
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
     ImGui::StyleColorsDark();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    ImGui_ImplWin32_Init(window);
-    ImGui_ImplDX11_Init(g_device, g_context);
+
     RAWINPUTDEVICE rawMouse{};
     rawMouse.usUsagePage = 0x01;
     rawMouse.usUsage = 0x02;
     rawMouse.dwFlags = 0;
     rawMouse.hwndTarget = window;
     RegisterRawInputDevices(&rawMouse, 1, sizeof(rawMouse));
-    eg::editor::SceneViewportRenderer viewport;
-    if (!viewport.Initialize(g_device)) {
-        MessageBoxW(window, L"Could not initialize the 3D scene viewport.", L"EG Engine", MB_ICONERROR);
-        ImGui_ImplDX11_Shutdown();
-        ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext();
-        ReleaseGraphicsDevice();
-        DestroyWindow(window);
-        UnregisterClassW(className, instance);
-        return 1;
-    }
-    g_imguiReady = true;
 
     ShowWindow(window, showCommand);
     UpdateWindow(window);
 
     eg::Scene scene;
     eg::editor::EditorPanels editor;
+    eg::editor::SceneViewportRenderer viewport;
     g_editor = &editor;
     MSG message{};
     bool running = true;
@@ -248,49 +340,26 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         }
         if (!running)
             break;
-
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        ImGui::NewFrame();
-        editor.Draw(scene, viewport, g_context);
-        const bool captureMouse = editor.IsCameraCapturingMouse();
-        if (captureMouse != g_cursorCaptured) {
-            g_cursorCaptured = captureMouse;
-            if (captureMouse) {
-                RECT client{};
-                GetClientRect(window, &client);
-                POINT topLeft{client.left, client.top};
-                POINT bottomRight{client.right, client.bottom};
-                ClientToScreen(window, &topLeft);
-                ClientToScreen(window, &bottomRight);
-                RECT clip{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-                ClipCursor(&clip);
-                while (ShowCursor(FALSE) >= 0) {}
-            } else {
-                ClipCursor(nullptr);
-                while (ShowCursor(TRUE) < 0) {}
-            }
+        if (g_windowMinimized) {
+            WaitMessage();
+            continue;
         }
-        ImGui::Render();
 
-        constexpr float clearColor[] = {0.075F, 0.085F, 0.11F, 1.0F};
-        g_context->OMSetRenderTargets(1, &g_renderTarget, nullptr);
-        g_context->ClearRenderTargetView(g_renderTarget, clearColor);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swapChain->Present(1, 0);
+        renderer.BeginFrame();
+        renderer.BeginUiFrame();
+        editor.Draw(scene, viewport, renderer);
+        UpdateMouseCapture(window, editor.IsCameraCapturingMouse());
+        renderer.EndFrame();
     }
 
-    g_imguiReady = false;
     g_editor = nullptr;
+    g_renderer = nullptr;
     if (g_cursorCaptured) {
         ClipCursor(nullptr);
         while (ShowCursor(TRUE) < 0) {}
         g_cursorCaptured = false;
     }
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext();
-    ReleaseGraphicsDevice();
+    renderer.Shutdown();
     DestroyWindow(window);
     UnregisterClassW(className, instance);
     return 0;

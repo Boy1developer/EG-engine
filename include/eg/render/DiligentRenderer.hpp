@@ -1,0 +1,54 @@
+#pragma once
+
+#include <eg/render/IRenderer.hpp>
+
+#include <cstdint>
+#include <memory>
+
+namespace eg::render {
+
+enum class DiligentBackend : std::uint8_t {
+    Direct3D11,
+    Direct3D12,
+};
+
+constexpr const char* DiligentBackendName(DiligentBackend backend)
+{
+    return backend == DiligentBackend::Direct3D12
+        ? "Diligent Engine / Direct3D 12"
+        : "Diligent Engine / Direct3D 11";
+}
+
+class DiligentRenderer final : public IRenderer {
+public:
+    explicit DiligentRenderer(DiligentBackend backend = DiligentBackend::Direct3D11);
+    ~DiligentRenderer() override;
+
+    DiligentRenderer(const DiligentRenderer&) = delete;
+    DiligentRenderer& operator=(const DiligentRenderer&) = delete;
+
+    bool Initialize(NativeWindowHandle window, std::uint32_t width,
+                    std::uint32_t height) override;
+    void Resize(std::uint32_t width, std::uint32_t height) override;
+    void ResizeViewport(std::uint32_t width, std::uint32_t height) override;
+    void BeginFrame() override;
+    void RenderScene(const eg::Scene& scene,
+                     const eg::editor::EditorCamera& camera) override;
+    void EndFrame() override;
+    void Shutdown() override;
+
+    void BeginUiFrame();
+    bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
+                             std::uintptr_t wParam, std::intptr_t lParam,
+                             std::intptr_t& result);
+    ViewportTextureHandle ViewportTexture() const override;
+    const char* ActiveBackend() const override;
+    const wchar_t* InitializationError() const;
+    RendererStats Stats() const override;
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+} // namespace eg::render

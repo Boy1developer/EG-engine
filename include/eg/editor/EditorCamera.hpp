@@ -21,6 +21,7 @@ struct CameraSettings {
     float farClip = 500.0F;
     float orthographicSize = 5.0F;
     bool smoothing = true;
+    bool invertX = true;
     bool invertY = false;
 };
 

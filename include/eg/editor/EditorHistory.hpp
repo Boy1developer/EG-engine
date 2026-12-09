@@ -21,6 +21,8 @@ struct TransformState {
     Transform transform{};
 };
 
+using SceneSnapshot = std::vector<SceneObject>;
+
 class TransformCommand final : public EditorCommand {
 public:
     TransformCommand(std::vector<TransformState> before, std::vector<TransformState> after);
@@ -37,6 +39,9 @@ class EditorHistory {
 public:
     explicit EditorHistory(std::size_t capacity = 128) : m_capacity(capacity) {}
     void Push(std::vector<TransformState> before, std::vector<TransformState> after);
+    void PushObjectEdit(SceneObject before, SceneObject after);
+    void PushSceneSnapshot(SceneSnapshot before, SceneSnapshot after);
+    void Clear();
     bool Undo(Scene& scene);
     bool Redo(Scene& scene);
 

@@ -2,6 +2,12 @@ cmake_minimum_required(VERSION 3.24)
 
 project(EGEngine VERSION 0.1.0 LANGUAGES CXX)
 
+if(NOT WIN32)
+    message(FATAL_ERROR "EG Engine currently requires Windows; the editor and Diligent backends are mandatory.")
+endif()
+
+include(CTest)
+
 set(EG_ENGINE_AR "" CACHE FILEPATH "Optional archiver executable, such as Zig's ar wrapper")
 set(EG_ENGINE_RANLIB "" CACHE FILEPATH "Optional archive indexer, such as Zig's ranlib wrapper")
 if(EG_ENGINE_AR)
@@ -11,11 +17,17 @@ if(EG_ENGINE_RANLIB)
     set(CMAKE_RANLIB "${EG_ENGINE_RANLIB}")
 endif()
 
-option(EG_ENGINE_FETCH_IMGUI "Fetch Dear ImGui for the editor panels" ON)
-
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+function(eg_engine_enable_strict_warnings target_name)
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4)
+    else()
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endfunction()
 
 if(WIN32 AND MSVC)
     configure_file(resources/EGEngineIcon.rc.in
@@ -30,81 +42,181 @@ endif()
 
 add_library(eg_engine_core
     src/engine/Scene.cpp
+    src/engine/SceneSerializer.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
+eg_engine_enable_strict_warnings(eg_engine_core)
 
-if(EG_ENGINE_FETCH_IMGUI)
-    include(FetchContent)
-    FetchContent_Declare(
-        imgui
-        GIT_REPOSITORY https://github.com/ocornut/imgui.git
-        GIT_TAG v1.91.8
-        GIT_SHALLOW TRUE
-        SOURCE_SUBDIR cmake-unused
-    )
-    FetchContent_MakeAvailable(imgui)
+add_library(eg_renderer_interface INTERFACE)
+target_include_directories(eg_renderer_interface INTERFACE include)
+target_link_libraries(eg_renderer_interface INTERFACE eg_engine_core)
 
-    FetchContent_Declare(
-        directxmath
-        GIT_REPOSITORY https://github.com/microsoft/DirectXMath.git
-        GIT_TAG oct2024
-        GIT_SHALLOW TRUE
-    )
-    FetchContent_MakeAvailable(directxmath)
-
-    FetchContent_Declare(
-        imguizmo
-        GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
-        GIT_TAG 1.10
-        GIT_SHALLOW TRUE
-    )
-    FetchContent_MakeAvailable(imguizmo)
-    target_link_libraries(imguizmo PUBLIC eg_imgui)
-
-    add_library(eg_imgui STATIC
-        ${imgui_SOURCE_DIR}/imgui.cpp
-        ${imgui_SOURCE_DIR}/imgui_draw.cpp
-        ${imgui_SOURCE_DIR}/imgui_tables.cpp
-        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    )
-    target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
-
-    add_library(eg_editor_panels STATIC
+if(BUILD_TESTING)
+    add_executable(eg_engine_smoke_tests
+        tests/SceneSmokeTests.cpp
         src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
-        src/editor/EditorPanels.cpp
-        src/editor/SceneViewportRenderer.cpp
     )
-    target_include_directories(eg_editor_panels PUBLIC include)
-    target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
+    target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
+    target_include_directories(eg_engine_smoke_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
+    add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
+endif()
 
-    if(WIN32)
-        add_executable(eg_engine_editor WIN32
-            src/editor/WinMain.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
-        )
-        target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
-        target_link_libraries(eg_engine_editor PRIVATE
-            eg_editor_panels
-            d3d11
-            dxgi
-            dwmapi
-            imm32
-        )
-        if(MSVC)
-            target_link_libraries(eg_engine_editor PRIVATE d3dcompiler)
-        else()
-            target_link_libraries(eg_engine_editor PRIVATE d3dcompiler_47)
-        endif()
-        target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
-        set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
-        if(NOT MSVC)
-            target_link_options(eg_engine_editor PRIVATE -municode)
-        endif()
+include(FetchContent)
 
-        if(MSVC)
-            eg_engine_set_app_icon(eg_engine_editor)
-        endif()
+set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
+set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
+set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
+set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Do not build Diligent tests" FORCE)
+set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
+set(DILIGENT_NO_DIRECT3D12 OFF CACHE BOOL "Build the Diligent D3D12 backend" FORCE)
+set(DILIGENT_NO_OPENGL ON CACHE BOOL "Do not build the unused OpenGL backend" FORCE)
+set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend" FORCE)
+set(DILIGENT_NO_WEBGPU ON CACHE BOOL "Do not build the unused WebGPU backend" FORCE)
+set(DILIGENT_NO_ARCHIVER ON CACHE BOOL "Do not build the unused Diligent archiver" FORCE)
+set(DILIGENT_NO_RENDER_STATE_PACKAGER ON CACHE BOOL "Do not build the unused render-state packager" FORCE)
+set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "Do not install fetched DiligentCore" FORCE)
+set(DILIGENT_INSTALL_TOOLS OFF CACHE BOOL "Do not install fetched DiligentTools" FORCE)
+FetchContent_Declare(
+    DiligentEngine
+    GIT_REPOSITORY https://github.com/DiligentGraphics/DiligentEngine.git
+    GIT_TAG 5301bfd3bb36fe231fee31ae2a28a4e5175a7551
+    GIT_SUBMODULES_RECURSE TRUE
+    GIT_SHALLOW FALSE
+)
+
+# Diligent's default Release flags enable AVX2, which is unavailable on some supported x64 CPUs.
+# Keep its normal /O2 optimization while building the renderer for the baseline x64 instruction set.
+set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "" CACHE STRING
+    "Additional Diligent MSVC Release options (AVX2 is disabled for CPU compatibility)" FORCE)
+
+FetchContent_Declare(
+    imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.91.8
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR cmake-unused
+)
+FetchContent_MakeAvailable(imgui)
+
+FetchContent_Declare(
+    directxmath
+    GIT_REPOSITORY https://github.com/microsoft/DirectXMath.git
+    GIT_TAG oct2024
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(directxmath)
+
+FetchContent_Declare(
+    imguizmo
+    GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+    GIT_TAG 1.10
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(imguizmo)
+
+target_link_libraries(imguizmo PUBLIC eg_imgui)
+
+add_library(eg_imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+)
+target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
+# DiligentTools v2.5.6 expects ImTextureID to be a pointer type.
+target_compile_definitions(eg_imgui PUBLIC ImTextureID=void*)
+add_library(imgui ALIAS eg_imgui)
+FetchContent_MakeAvailable(DiligentEngine)
+
+add_library(eg_editor_panels STATIC
+    src/editor/EditorCamera.cpp
+    src/editor/EditorHistory.cpp
+    src/editor/EditorPanels.cpp
+    src/editor/SceneViewportRenderer.cpp
+)
+target_include_directories(eg_editor_panels PUBLIC include)
+target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
+eg_engine_enable_strict_warnings(eg_editor_panels)
+
+add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
+target_include_directories(eg_diligent_renderer
+    PUBLIC include
+    PRIVATE
+        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Platforms/Win32/interface
+        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Common/interface
+)
+target_link_libraries(eg_diligent_renderer
+    PUBLIC eg_renderer_interface
+    PRIVATE
+        Diligent-GraphicsEngineD3D11-static
+        Diligent-GraphicsEngineD3D12-static
+        Diligent-Imgui
+        DirectXMath
+)
+eg_engine_enable_strict_warnings(eg_diligent_renderer)
+
+add_executable(eg_engine_editor WIN32
+    src/editor/WinMain.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+)
+target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
+target_link_libraries(eg_engine_editor PRIVATE
+    eg_editor_panels
+    eg_diligent_renderer
+    imm32
+)
+target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
+target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+eg_engine_enable_strict_warnings(eg_engine_editor)
+set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+add_custom_command(TARGET eg_engine_editor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/scene.hlsl"
+        "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders/scene.hlsl"
+    VERBATIM
+)
+if(NOT MSVC)
+    target_link_options(eg_engine_editor PRIVATE -municode)
+endif()
+
+if(MSVC)
+    eg_engine_set_app_icon(eg_engine_editor)
+endif()
+
+
+foreach(required_target IN ITEMS
+    Diligent-GraphicsEngineD3D11-static
+    Diligent-GraphicsEngineD3D12-static
+    Diligent-Imgui
+    eg_diligent_renderer
+)
+    if(NOT TARGET ${required_target})
+        message(FATAL_ERROR "Required Diligent renderer target '${required_target}' is missing.")
     endif()
+endforeach()
+
+get_target_property(renderer_links eg_diligent_renderer LINK_LIBRARIES)
+foreach(required_link IN ITEMS
+    Diligent-GraphicsEngineD3D11-static
+    Diligent-GraphicsEngineD3D12-static
+    Diligent-Imgui
+)
+    if(NOT required_link IN_LIST renderer_links)
+        message(FATAL_ERROR "The Diligent renderer is missing required link '${required_link}'.")
+    endif()
+endforeach()
+
+get_target_property(editor_links eg_engine_editor LINK_LIBRARIES)
+if(NOT "eg_diligent_renderer" IN_LIST editor_links)
+    message(FATAL_ERROR "The Windows editor must link the sole Diligent renderer.")
+endif()
+
+if(BUILD_TESTING)
+    add_executable(eg_engine_renderer_guard_tests tests/RendererGuardTests.cpp)
+    target_include_directories(eg_engine_renderer_guard_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
+    add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
 endif()

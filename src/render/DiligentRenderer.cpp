@@ -1,0 +1,861 @@
+#include <eg/render/DiligentRenderer.hpp>
+
+#include <eg/editor/EditorCamera.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/Scene.hpp>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d11.h>
+#include <d3d12.h>
+
+#include <EngineFactoryD3D12.h>
+#include <EngineFactoryD3D11.h>
+#include <RenderDeviceD3D11.h>
+#include <RenderDeviceD3D12.h>
+#include <DeviceContext.h>
+#include <GraphicsTypes.h>
+#include <PipelineState.h>
+#include <RenderDevice.h>
+#include <ShaderResourceBinding.h>
+#include <SwapChain.h>
+#include <Texture.h>
+#include <TextureView.h>
+#include <Win32NativeWindow.h>
+#include <RefCntAutoPtr.hpp>
+#include <ImGuiImplWin32.hpp>
+
+#include <DirectXMath.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <exception>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace eg::render {
+namespace {
+using namespace DirectX;
+using namespace Diligent;
+
+struct Vertex {
+    XMFLOAT3 position;
+    XMFLOAT3 normal;
+};
+
+struct SceneConstants {
+    XMFLOAT4X4 worldViewProjection;
+    XMFLOAT4X4 world;
+    XMFLOAT4X4 normal;
+    XMFLOAT4 materialColorRoughness;
+};
+
+struct MeshData {
+    RefCntAutoPtr<IBuffer> vertices;
+    RefCntAutoPtr<IBuffer> indices;
+    Uint32 indexCount = 0;
+};
+
+void AddFace(std::vector<Vertex>& vertices, std::vector<Uint32>& indices, XMFLOAT3 normal,
+             XMFLOAT3 a, XMFLOAT3 b, XMFLOAT3 c, XMFLOAT3 d)
+{
+    const Uint32 base = static_cast<Uint32>(vertices.size());
+    vertices.insert(vertices.end(), {{a, normal}, {b, normal}, {c, normal}, {d, normal}});
+    indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
+void BuildCube(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    AddFace(vertices, indices, {0, 0, -1}, {-.5F, -.5F, -.5F}, {-.5F, .5F, -.5F},
+            {.5F, .5F, -.5F}, {.5F, -.5F, -.5F});
+    AddFace(vertices, indices, {0, 0, 1}, {-.5F, -.5F, .5F}, {.5F, -.5F, .5F},
+            {.5F, .5F, .5F}, {-.5F, .5F, .5F});
+    AddFace(vertices, indices, {-1, 0, 0}, {-.5F, -.5F, -.5F}, {-.5F, -.5F, .5F},
+            {-.5F, .5F, .5F}, {-.5F, .5F, -.5F});
+    AddFace(vertices, indices, {1, 0, 0}, {.5F, -.5F, -.5F}, {.5F, .5F, -.5F},
+            {.5F, .5F, .5F}, {.5F, -.5F, .5F});
+    AddFace(vertices, indices, {0, 1, 0}, {-.5F, .5F, -.5F}, {-.5F, .5F, .5F},
+            {.5F, .5F, .5F}, {.5F, .5F, -.5F});
+    AddFace(vertices, indices, {0, -1, 0}, {-.5F, -.5F, -.5F}, {.5F, -.5F, -.5F},
+            {.5F, -.5F, .5F}, {-.5F, -.5F, .5F});
+}
+
+void BuildPlane(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    AddFace(vertices, indices, {0, 1, 0}, {-0.5F, 0, -0.5F}, {-0.5F, 0, 0.5F},
+            {0.5F, 0, 0.5F}, {0.5F, 0, -0.5F});
+}
+
+void BuildCylinder(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    constexpr int slices = 32;
+    constexpr float radius = 0.5F;
+    for (int slice = 0; slice < slices; ++slice) {
+        const float angleA = XM_2PI * static_cast<float>(slice) / slices;
+        const float angleB = XM_2PI * static_cast<float>(slice + 1) / slices;
+        const XMFLOAT3 normalA{std::cos(angleA), 0.0F, std::sin(angleA)};
+        const XMFLOAT3 normalB{std::cos(angleB), 0.0F, std::sin(angleB)};
+        const Uint32 base = static_cast<Uint32>(vertices.size());
+        vertices.insert(vertices.end(), {
+            {{radius * normalA.x, -0.5F, radius * normalA.z}, normalA},
+            {{radius * normalA.x, 0.5F, radius * normalA.z}, normalA},
+            {{radius * normalB.x, -0.5F, radius * normalB.z}, normalB},
+            {{radius * normalB.x, 0.5F, radius * normalB.z}, normalB},
+        });
+        indices.insert(indices.end(), {base, base + 1, base + 2,
+                                        base + 1, base + 3, base + 2});
+    }
+    for (int cap = 0; cap < 2; ++cap) {
+        const float y = cap == 0 ? -0.5F : 0.5F;
+        const XMFLOAT3 normal{0.0F, cap == 0 ? -1.0F : 1.0F, 0.0F};
+        const Uint32 center = static_cast<Uint32>(vertices.size());
+        vertices.push_back({{0.0F, y, 0.0F}, normal});
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal});
+        }
+        for (int slice = 0; slice < slices; ++slice) {
+            const Uint32 current = center + 1 + static_cast<Uint32>(slice);
+            const Uint32 next = current + 1;
+            if (cap == 0) indices.insert(indices.end(), {center, current, next});
+            else indices.insert(indices.end(), {center, next, current});
+        }
+    }
+}
+
+void BuildSphere(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    constexpr int slices = 32;
+    constexpr int rings = 16;
+    for (int ring = 0; ring <= rings; ++ring) {
+        const float latitude = -XM_PIDIV2 + XM_PI * static_cast<float>(ring) / rings;
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            const XMFLOAT3 normal{std::cos(latitude) * std::cos(angle), std::sin(latitude),
+                                  std::cos(latitude) * std::sin(angle)};
+            vertices.push_back({{normal.x * 0.5F, normal.y * 0.5F, normal.z * 0.5F}, normal});
+        }
+    }
+    for (int ring = 0; ring < rings; ++ring) {
+        for (int slice = 0; slice < slices; ++slice) {
+            const Uint32 a = static_cast<Uint32>(ring * (slices + 1) + slice);
+            const Uint32 b = a + slices + 1;
+            indices.insert(indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    }
+}
+
+void BuildCapsule(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    constexpr int slices = 24;
+    constexpr int hemisphereRings = 8;
+    constexpr int ringCount = hemisphereRings * 2 + 2;
+    for (int ring = 0; ring < ringCount; ++ring) {
+        const bool top = ring > hemisphereRings;
+        const int localRing = top ? ring - hemisphereRings - 1 : ring;
+        const float latitude = top
+            ? XM_PIDIV2 * static_cast<float>(localRing) / hemisphereRings
+            : -XM_PIDIV2 + XM_PIDIV2 * static_cast<float>(localRing) / hemisphereRings;
+        const float y = (top ? 0.5F : -0.5F) + std::sin(latitude) * 0.5F;
+        const float radius = std::cos(latitude) * 0.5F;
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            const XMFLOAT3 normal{std::cos(latitude) * std::cos(angle), std::sin(latitude),
+                                  std::cos(latitude) * std::sin(angle)};
+            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal});
+        }
+    }
+    for (int ring = 0; ring < ringCount - 1; ++ring) {
+        for (int slice = 0; slice < slices; ++slice) {
+            const Uint32 a = static_cast<Uint32>(ring * (slices + 1) + slice);
+            const Uint32 b = a + slices + 1;
+            indices.insert(indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+        }
+    }
+}
+
+bool CreateMesh(IRenderDevice* device, const std::vector<Vertex>& vertices,
+                const std::vector<Uint32>& indices, MeshData& mesh)
+{
+    BufferDesc vertexDesc;
+    vertexDesc.Name = "Scene vertex buffer";
+    if (vertices.empty() || indices.empty())
+        return false;
+    vertexDesc.Size = static_cast<Uint64>(vertices.size() * sizeof(Vertex));
+    vertexDesc.BindFlags = BIND_VERTEX_BUFFER;
+    vertexDesc.Usage = USAGE_IMMUTABLE;
+    const BufferData vertexData{vertices.data(), vertexDesc.Size};
+    device->CreateBuffer(vertexDesc, &vertexData, &mesh.vertices);
+    if (!mesh.vertices)
+        return false;
+
+    BufferDesc indexDesc;
+    indexDesc.Name = "Scene index buffer";
+    indexDesc.Size = static_cast<Uint64>(indices.size() * sizeof(Uint32));
+    indexDesc.BindFlags = BIND_INDEX_BUFFER;
+    indexDesc.Usage = USAGE_IMMUTABLE;
+    const BufferData indexData{indices.data(), indexDesc.Size};
+    device->CreateBuffer(indexDesc, &indexData, &mesh.indices);
+    if (!mesh.indices)
+        return false;
+
+    mesh.indexCount = static_cast<Uint32>(indices.size());
+    return true;
+}
+
+
+} // namespace
+
+class DiligentRenderer::Impl {
+public:
+    explicit Impl(const DiligentBackend selectedBackend) : backend(selectedBackend) {}
+    DiligentBackend backend;
+    NativeWindowHandle window = nullptr;
+    std::chrono::steady_clock::time_point nextDeviceCheck{};
+    std::chrono::steady_clock::time_point nextRecoveryAttempt{};
+    IEngineFactoryD3D11* factoryD3D11 = nullptr;
+    IEngineFactoryD3D12* factoryD3D12 = nullptr;
+    RefCntAutoPtr<IRenderDevice> device;
+    RefCntAutoPtr<IDeviceContext> context;
+    RefCntAutoPtr<ISwapChain> swapChain;
+    RefCntAutoPtr<IShader> vertexShader;
+    RefCntAutoPtr<IShader> pixelShader;
+    RefCntAutoPtr<IPipelineState> pipeline;
+    RefCntAutoPtr<IShaderResourceBinding> sceneResources;
+    RefCntAutoPtr<IBuffer> constants;
+    RefCntAutoPtr<ITexture> viewportColor;
+    RefCntAutoPtr<ITextureView> viewportTarget;
+    RefCntAutoPtr<ITextureView> viewportShaderView;
+    RefCntAutoPtr<ITexture> viewportDepth;
+    RefCntAutoPtr<ITextureView> viewportDepthView;
+    std::unique_ptr<Diligent::ImGuiImplWin32> imgui;
+    MeshData cube;
+    MeshData capsule;
+    MeshData sphere;
+    MeshData plane;
+    MeshData cylinder;
+    Uint32 width = 0;
+    Uint32 height = 0;
+    Uint32 windowWidth = 0;
+    Uint32 windowHeight = 0;
+    Uint32 drawCalls = 0;
+    bool initialized = false;
+    const wchar_t* initializationError = L"Renderer initialization did not complete.";
+    std::filesystem::path shaderPath;
+    std::filesystem::file_time_type shaderWriteTime{};
+    std::chrono::steady_clock::time_point nextShaderPoll{};
+
+    bool ReadShaderSource(std::string& source) const
+    {
+        std::ifstream input(shaderPath, std::ios::binary);
+        if (!input)
+            return false;
+        source.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        return !source.empty();
+    }
+
+    bool BuildPipeline(std::string_view source, RefCntAutoPtr<IShader>& newVertexShader,
+                       RefCntAutoPtr<IShader>& newPixelShader,
+                       RefCntAutoPtr<IPipelineState>& newPipeline,
+                       RefCntAutoPtr<IShaderResourceBinding>& newSceneResources)
+    {
+        ShaderCreateInfo shaderInfo;
+        const std::string sourceStorage(source);
+        shaderInfo.Source = sourceStorage.c_str();
+        shaderInfo.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+        shaderInfo.CompileFlags = SHADER_COMPILE_FLAG_PACK_MATRIX_ROW_MAJOR;
+
+        shaderInfo.Desc = ShaderDesc{"EG scene vertex shader", SHADER_TYPE_VERTEX};
+        shaderInfo.EntryPoint = "VSMain";
+        eg::editor::WriteStartupLog(L"Renderer: compiling the scene vertex shader.");
+        device->CreateShader(shaderInfo, &newVertexShader);
+        if (!newVertexShader) {
+            initializationError = L"Diligent could not compile the scene vertex shader.";
+            return false;
+        }
+
+        shaderInfo.Desc = ShaderDesc{"EG scene pixel shader", SHADER_TYPE_PIXEL};
+        shaderInfo.EntryPoint = "PSMain";
+        eg::editor::WriteStartupLog(L"Renderer: compiling the scene pixel shader.");
+        device->CreateShader(shaderInfo, &newPixelShader);
+        if (!newPixelShader) {
+            initializationError = L"Diligent could not compile the scene pixel shader.";
+            return false;
+        }
+
+        constexpr LayoutElement layout[] = {
+            {"ATTRIB", 0, 0, 3, VT_FLOAT32, False},
+            {"ATTRIB", 1, 0, 3, VT_FLOAT32, False},
+        };
+        GraphicsPipelineStateCreateInfo pipelineInfo;
+        pipelineInfo.PSODesc.Name = "EG Diligent scene pipeline";
+        pipelineInfo.GraphicsPipeline.NumRenderTargets = 1;
+        pipelineInfo.GraphicsPipeline.RTVFormats[0] = TEX_FORMAT_RGBA8_UNORM;
+        pipelineInfo.GraphicsPipeline.DSVFormat = TEX_FORMAT_D32_FLOAT;
+        pipelineInfo.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        pipelineInfo.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_BACK;
+        pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = layout;
+        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 2;
+        pipelineInfo.pVS = newVertexShader;
+        pipelineInfo.pPS = newPixelShader;
+        pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+        eg::editor::WriteStartupLog(L"Renderer: creating the scene pipeline state.");
+        device->CreateGraphicsPipelineState(pipelineInfo, &newPipeline);
+        if (!newPipeline) {
+            initializationError = L"Diligent could not create the scene graphics pipeline.";
+            return false;
+        }
+
+        IShaderResourceVariable* constantsVariable =
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "SceneConstants");
+        if (constantsVariable == nullptr) {
+            initializationError = L"The scene pipeline is missing its SceneConstants binding.";
+            return false;
+        }
+        constantsVariable->Set(constants);
+        IShaderResourceVariable* materialConstantsVariable =
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "SceneConstants");
+        if (materialConstantsVariable == nullptr) {
+            initializationError = L"The scene pipeline is missing its pixel-shader SceneConstants binding.";
+            return false;
+        }
+        materialConstantsVariable->Set(constants);
+        newPipeline->CreateShaderResourceBinding(&newSceneResources, true);
+        if (!newSceneResources) {
+            initializationError = L"Diligent could not bind the scene constant buffer.";
+            return false;
+        }
+        return true;
+    }
+
+    bool CreatePipeline()
+    {
+        BufferDesc constantDesc;
+        constantDesc.Name = "EG per-object scene constants";
+        constantDesc.Size = sizeof(SceneConstants);
+        constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
+        constantDesc.Usage = USAGE_DEFAULT;
+        eg::editor::WriteStartupLog(L"Renderer: creating the scene constant buffer.");
+        device->CreateBuffer(constantDesc, nullptr, &constants);
+        if (!constants) {
+            initializationError = L"Diligent could not create the scene constant buffer.";
+            return false;
+        }
+
+        std::wstring executablePath(32768, L'\0');
+        const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath.data(),
+                                                    static_cast<DWORD>(executablePath.size()));
+        if (pathLength == 0 || pathLength >= executablePath.size()) {
+            initializationError = L"Windows could not locate the editor executable path.";
+            return false;
+        }
+        executablePath.resize(pathLength);
+        shaderPath = std::filesystem::path(executablePath).parent_path() /
+            L"assets" / L"shaders" / L"scene.hlsl";
+        std::string source;
+        eg::editor::WriteStartupLog(L"Renderer: reading assets\\shaders\\scene.hlsl.");
+        if (!ReadShaderSource(source)) {
+            initializationError = L"The scene shader is missing. Keep assets\\shaders\\scene.hlsl beside EGEngine.exe.";
+            return false;
+        }
+        RefCntAutoPtr<IShader> newVertexShader;
+        RefCntAutoPtr<IShader> newPixelShader;
+        RefCntAutoPtr<IPipelineState> newPipeline;
+        RefCntAutoPtr<IShaderResourceBinding> newSceneResources;
+        if (!BuildPipeline(source, newVertexShader, newPixelShader, newPipeline,
+                           newSceneResources))
+            return false;
+        vertexShader = std::move(newVertexShader);
+        pixelShader = std::move(newPixelShader);
+        pipeline = std::move(newPipeline);
+        sceneResources = std::move(newSceneResources);
+        std::error_code error;
+        shaderWriteTime = std::filesystem::last_write_time(shaderPath, error);
+        if (error) shaderWriteTime = {};
+
+        std::vector<Vertex> vertices;
+        std::vector<Uint32> indices;
+        eg::editor::WriteStartupLog(L"Renderer: uploading primitive meshes.");
+        BuildCube(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, cube)) {
+            initializationError = L"Diligent could not upload the cube mesh.";
+            return false;
+        }
+        vertices.clear();
+        indices.clear();
+        BuildCapsule(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, capsule)) {
+            initializationError = L"Diligent could not upload the capsule mesh.";
+            return false;
+        }
+        vertices.clear();
+        indices.clear();
+        BuildSphere(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, sphere)) {
+            initializationError = L"Diligent could not upload the sphere mesh.";
+            return false;
+        }
+        vertices.clear();
+        indices.clear();
+        BuildPlane(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, plane)) {
+            initializationError = L"Diligent could not upload the plane mesh.";
+            return false;
+        }
+        vertices.clear();
+        indices.clear();
+        BuildCylinder(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, cylinder)) {
+            initializationError = L"Diligent could not upload the cylinder mesh.";
+            return false;
+        }
+        return true;
+    }
+
+    void ReloadShaderIfChanged()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < nextShaderPoll) return;
+        nextShaderPoll = now + std::chrono::milliseconds(350);
+        std::error_code error;
+        const auto currentWriteTime = std::filesystem::last_write_time(shaderPath, error);
+        if (error || currentWriteTime == shaderWriteTime) return;
+
+        std::string source;
+        RefCntAutoPtr<IShader> newVertexShader;
+        RefCntAutoPtr<IShader> newPixelShader;
+        RefCntAutoPtr<IPipelineState> newPipeline;
+        RefCntAutoPtr<IShaderResourceBinding> newSceneResources;
+        if (!ReadShaderSource(source) ||
+            !BuildPipeline(source, newVertexShader, newPixelShader, newPipeline,
+                           newSceneResources)) {
+            OutputDebugStringW(L"EG Engine: shader reload failed; keeping the active pipeline.\n");
+            nextShaderPoll = now + std::chrono::seconds(2);
+            return;
+        }
+
+        context->Flush();
+        vertexShader = std::move(newVertexShader);
+        pixelShader = std::move(newPixelShader);
+        pipeline = std::move(newPipeline);
+        sceneResources = std::move(newSceneResources);
+        shaderWriteTime = currentWriteTime;
+        OutputDebugStringW(L"EG Engine: scene shader reloaded successfully.\n");
+    }
+
+    bool CreateViewportTargets(Uint32 newWidth, Uint32 newHeight)
+    {
+        if (newWidth == 0 || newHeight == 0 || !device) return false;
+        RefCntAutoPtr<ITexture> newColor;
+        RefCntAutoPtr<ITextureView> newTarget;
+        RefCntAutoPtr<ITextureView> newShaderView;
+        RefCntAutoPtr<ITexture> newDepth;
+        RefCntAutoPtr<ITextureView> newDepthView;
+
+        TextureDesc colorDesc;
+        colorDesc.Name = "EG scene viewport color";
+        colorDesc.Type = RESOURCE_DIM_TEX_2D;
+        colorDesc.Width = newWidth;
+        colorDesc.Height = newHeight;
+        colorDesc.Format = TEX_FORMAT_RGBA8_UNORM;
+        colorDesc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
+        device->CreateTexture(colorDesc, nullptr, &newColor);
+        if (!newColor) return false;
+        newTarget = newColor->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+        newShaderView = newColor->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+
+        TextureDesc depthDesc;
+        depthDesc.Name = "EG scene viewport depth";
+        depthDesc.Type = RESOURCE_DIM_TEX_2D;
+        depthDesc.Width = newWidth;
+        depthDesc.Height = newHeight;
+        depthDesc.Format = TEX_FORMAT_D32_FLOAT;
+        depthDesc.BindFlags = BIND_DEPTH_STENCIL;
+        device->CreateTexture(depthDesc, nullptr, &newDepth);
+        if (!newDepth) return false;
+        newDepthView = newDepth->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+        if (!newTarget || !newShaderView || !newDepthView) return false;
+
+        viewportColor = std::move(newColor);
+        viewportTarget = std::move(newTarget);
+        viewportShaderView = std::move(newShaderView);
+        viewportDepth = std::move(newDepth);
+        viewportDepthView = std::move(newDepthView);
+        width = newWidth;
+        height = newHeight;
+        return true;
+    }
+
+    bool DeviceRemoved() const
+    {
+        if (!device) return true;
+        if (backend == DiligentBackend::Direct3D12) {
+            IRenderDeviceD3D12* nativeDevice = nullptr;
+            device->QueryInterface(IID_RenderDeviceD3D12,
+                                   reinterpret_cast<IObject**>(&nativeDevice));
+            if (nativeDevice == nullptr) return true;
+            const HRESULT reason = nativeDevice->GetD3D12Device()->GetDeviceRemovedReason();
+            nativeDevice->Release();
+            return FAILED(reason);
+        }
+        IRenderDeviceD3D11* nativeDevice = nullptr;
+        device->QueryInterface(IID_RenderDeviceD3D11,
+                               reinterpret_cast<IObject**>(&nativeDevice));
+        if (nativeDevice == nullptr) return true;
+        const HRESULT reason = nativeDevice->GetD3D11Device()->GetDeviceRemovedReason();
+        nativeDevice->Release();
+        return FAILED(reason);
+    }
+
+};
+
+DiligentRenderer::DiligentRenderer(const DiligentBackend backend)
+    : m_impl(std::make_unique<Impl>(backend)) {}
+DiligentRenderer::~DiligentRenderer() { Shutdown(); }
+
+bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width,
+                                  std::uint32_t height)
+{
+    Shutdown();
+    m_impl->initializationError = L"Renderer initialization failed before a stage was reported.";
+    if (window == nullptr || width == 0 || height == 0)
+    {
+        m_impl->initializationError = L"The editor window has an invalid size or handle.";
+        return false;
+    }
+    m_impl->window = window;
+
+    IDeviceContext* immediateContext = nullptr;
+    if (m_impl->backend == DiligentBackend::Direct3D12) {
+        eg::editor::WriteStartupLog(L"Renderer: resolving D3D12 device factory.");
+        m_impl->factoryD3D12 = GetEngineFactoryD3D12();
+        if (m_impl->factoryD3D12 == nullptr) {
+            m_impl->initializationError = L"The Diligent Direct3D 12 factory is unavailable.";
+            return false;
+        }
+        EngineD3D12CreateInfo engineInfo;
+        eg::editor::WriteStartupLog(L"Renderer: creating D3D12 device and context.");
+        m_impl->factoryD3D12->CreateDeviceAndContextsD3D12(engineInfo, &m_impl->device,
+                                                            &immediateContext);
+    } else {
+        eg::editor::WriteStartupLog(L"Renderer: resolving D3D11 device factory.");
+        m_impl->factoryD3D11 = GetEngineFactoryD3D11();
+        if (m_impl->factoryD3D11 == nullptr) {
+            m_impl->initializationError = L"The Diligent Direct3D 11 factory is unavailable.";
+            return false;
+        }
+        EngineD3D11CreateInfo engineInfo;
+        engineInfo.GraphicsAPIVersion = {11, 0};
+        eg::editor::WriteStartupLog(L"Renderer: creating D3D11 device and context.");
+        m_impl->factoryD3D11->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device,
+                                                            &immediateContext);
+    }
+    eg::editor::WriteStartupLog(L"Renderer: device/context call returned.");
+    m_impl->context.Attach(immediateContext);
+    if (!m_impl->device || !m_impl->context) {
+        m_impl->initializationError = L"Diligent could not create the Direct3D device or immediate context. Update the graphics driver and confirm Direct3D 11 is available.";
+        Shutdown();
+        return false;
+    }
+
+    SwapChainDesc swapChainDesc;
+    eg::editor::WriteStartupLog(L"Renderer: creating the swap chain.");
+    swapChainDesc.Width = width;
+    swapChainDesc.Height = height;
+    swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
+    swapChainDesc.DepthBufferFormat = TEX_FORMAT_D32_FLOAT;
+    Win32NativeWindow nativeWindow{window};
+    if (m_impl->backend == DiligentBackend::Direct3D12) {
+        m_impl->factoryD3D12->CreateSwapChainD3D12(m_impl->device, m_impl->context,
+            swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
+    } else {
+        m_impl->factoryD3D11->CreateSwapChainD3D11(m_impl->device, m_impl->context,
+            swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
+    }
+    if (!m_impl->swapChain) {
+        m_impl->initializationError = L"Diligent could not attach a Direct3D swap chain to the editor window.";
+        Shutdown();
+        return false;
+    }
+    eg::editor::WriteStartupLog(L"Renderer: swap chain created.");
+    if (!m_impl->CreatePipeline()) {
+        Shutdown();
+        return false;
+    }
+    eg::editor::WriteStartupLog(L"Renderer: scene pipeline and meshes created.");
+    eg::editor::WriteStartupLog(L"Renderer: creating viewport targets.");
+    if (!m_impl->CreateViewportTargets(width, height)) {
+        m_impl->initializationError = L"Diligent could not create the 3D viewport render targets.";
+        Shutdown();
+        return false;
+    }
+    eg::editor::WriteStartupLog(L"Renderer: viewport targets created.");
+
+    try {
+        eg::editor::WriteStartupLog(L"Renderer: creating Dear ImGui renderer.");
+        m_impl->imgui = Diligent::ImGuiImplWin32::Create(
+            Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
+            static_cast<HWND>(window));
+    } catch (const std::exception&) {
+        m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization threw an exception.";
+        Shutdown();
+        return false;
+    } catch (...) {
+        m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization failed unexpectedly.";
+        Shutdown();
+        return false;
+    }
+    if (!m_impl->imgui) {
+        m_impl->initializationError = L"Diligent could not create the Dear ImGui renderer.";
+        Shutdown();
+        return false;
+    }
+
+    m_impl->windowWidth = width;
+    m_impl->windowHeight = height;
+    m_impl->nextDeviceCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    m_impl->initialized = true;
+    return true;
+}
+
+void DiligentRenderer::Resize(std::uint32_t width, std::uint32_t height)
+{
+    if (!m_impl->initialized || width == 0 || height == 0 ||
+        (width == m_impl->windowWidth && height == m_impl->windowHeight))
+        return;
+    if (!m_impl->context || !m_impl->swapChain) return;
+    m_impl->context->SetRenderTargets(0, nullptr, nullptr,
+                                      RESOURCE_STATE_TRANSITION_MODE_NONE);
+    m_impl->context->Flush();
+    m_impl->swapChain->Resize(width, height);
+    const SwapChainDesc& desc = m_impl->swapChain->GetDesc();
+    m_impl->windowWidth = desc.Width;
+    m_impl->windowHeight = desc.Height;
+}
+
+void DiligentRenderer::ResizeViewport(std::uint32_t width, std::uint32_t height)
+{
+    if (!m_impl->initialized || width == 0 || height == 0 ||
+        (width == m_impl->width && height == m_impl->height))
+        return;
+    m_impl->context->Flush();
+    if (!m_impl->CreateViewportTargets(width, height))
+        OutputDebugStringW(L"EG Engine: viewport resize failed; retaining the previous targets.\n");
+}
+
+void DiligentRenderer::BeginFrame()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (m_impl->initialized && now >= m_impl->nextDeviceCheck) {
+        m_impl->nextDeviceCheck = now + std::chrono::seconds(1);
+        if (m_impl->DeviceRemoved()) {
+            OutputDebugStringW(L"EG Engine: Diligent device was removed; attempting backend recovery.\n");
+            m_impl->initialized = false;
+        }
+    }
+    if (!m_impl->initialized && m_impl->window != nullptr && now >= m_impl->nextRecoveryAttempt) {
+        const HWND window = static_cast<HWND>(m_impl->window);
+        RECT client{};
+        if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top) {
+            m_impl->nextRecoveryAttempt = now + std::chrono::seconds(2);
+            if (Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
+                           static_cast<std::uint32_t>(client.bottom - client.top)))
+                OutputDebugStringW(L"EG Engine: Diligent device recovery succeeded.\n");
+            else
+                OutputDebugStringW(L"EG Engine: Diligent device recovery failed; will retry.\n");
+        }
+    }
+    if (m_impl->initialized) {
+        m_impl->drawCalls = 0;
+        m_impl->ReloadShaderIfChanged();
+    }
+}
+
+void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::EditorCamera& camera)
+{
+    if (!m_impl->initialized || !m_impl->viewportTarget || !m_impl->viewportDepthView)
+        return;
+
+    ITextureView* renderTargets[] = {m_impl->viewportTarget};
+    m_impl->context->SetRenderTargets(1, renderTargets, m_impl->viewportDepthView,
+                                     RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    const Viewport viewport{m_impl->width, m_impl->height};
+    m_impl->context->SetViewports(1, &viewport, m_impl->width, m_impl->height);
+    constexpr float clearColor[] = {0.075F, 0.09F, 0.12F, 1.0F};
+    m_impl->context->ClearRenderTarget(m_impl->viewportTarget, clearColor,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_impl->context->ClearDepthStencil(m_impl->viewportDepthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+
+    const eg::Vec3 cameraPosition = camera.Position();
+    const eg::Vec3 cameraForward = camera.Forward();
+    const XMMATRIX view = XMMatrixLookToLH(
+        XMVectorSet(cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F),
+        XMVectorSet(cameraForward.x, cameraForward.y, cameraForward.z, 0.0F),
+        XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
+    const eg::editor::CameraSettings& settings = camera.Settings();
+    const float aspect = static_cast<float>(m_impl->width) / static_cast<float>(m_impl->height);
+    const XMMATRIX perspective = XMMatrixPerspectiveFovLH(
+        XMConvertToRadians(settings.fieldOfViewDegrees), aspect, settings.nearClip, settings.farClip);
+    const XMMATRIX orthographic = XMMatrixOrthographicLH(
+        settings.orthographicSize * aspect, settings.orthographicSize, settings.nearClip, settings.farClip);
+    const float blend = camera.ProjectionBlend();
+    const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
+
+    m_impl->context->SetPipelineState(m_impl->pipeline);
+    const Uint64 offsets[] = {0};
+    for (const eg::SceneObject& object : scene.Objects()) {
+        const eg::Transform& transform = object.transform;
+        const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y, transform.scale.z) *
+            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
+                                         XMConvertToRadians(transform.rotation.y),
+                                         XMConvertToRadians(transform.rotation.z)) *
+            XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
+        SceneConstants objectConstants{};
+        // The scene shader is compiled with PACK_MATRIX_ROW_MAJOR and uses row-vector
+        // multiplication, so upload the DirectXMath row-major matrices without transposing.
+        XMStoreFloat4x4(&objectConstants.worldViewProjection, world * view * projection);
+        XMStoreFloat4x4(&objectConstants.world, world);
+        const auto safeScale = [](const float value) {
+            constexpr float minimumMagnitude = 1.0e-6F;
+            if (std::abs(value) >= minimumMagnitude)
+                return value;
+            return value < 0.0F ? -minimumMagnitude : minimumMagnitude;
+        };
+        const XMMATRIX normalWorld = XMMatrixScaling(safeScale(transform.scale.x),
+                                                    safeScale(transform.scale.y),
+                                                    safeScale(transform.scale.z)) *
+            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
+                                         XMConvertToRadians(transform.rotation.y),
+                                         XMConvertToRadians(transform.rotation.z));
+        XMStoreFloat4x4(&objectConstants.normal,
+                        XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
+        objectConstants.materialColorRoughness = {object.material.color.x, object.material.color.y,
+            object.material.color.z, object.material.roughness};
+        m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
+                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        m_impl->context->CommitShaderResources(m_impl->sceneResources,
+            RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+
+        const MeshData& mesh = object.type == eg::ObjectType::Cube ? m_impl->cube
+            : object.type == eg::ObjectType::Sphere ? m_impl->sphere
+            : object.type == eg::ObjectType::Plane ? m_impl->plane
+            : object.type == eg::ObjectType::Cylinder ? m_impl->cylinder : m_impl->capsule;
+        IBuffer* vertexBuffer = mesh.vertices;
+        m_impl->context->SetVertexBuffers(0, 1, &vertexBuffer, offsets,
+                                         RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                         SET_VERTEX_BUFFERS_FLAG_RESET);
+        m_impl->context->SetIndexBuffer(mesh.indices, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        DrawIndexedAttribs draw;
+        draw.NumIndices = mesh.indexCount;
+        draw.IndexType = VT_UINT32;
+        draw.Flags = DRAW_FLAG_VERIFY_ALL;
+        m_impl->context->DrawIndexed(draw);
+        ++m_impl->drawCalls;
+    }
+    m_impl->context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+}
+
+void DiligentRenderer::BeginUiFrame()
+{
+    if (!m_impl->initialized || !m_impl->imgui)
+        return;
+    const SwapChainDesc& desc = m_impl->swapChain->GetDesc();
+    m_impl->imgui->NewFrame(desc.Width, desc.Height, desc.PreTransform);
+}
+
+bool DiligentRenderer::HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
+                                           std::uintptr_t wParam, std::intptr_t lParam,
+                                           std::intptr_t& result)
+{
+    if (!m_impl->imgui || window == nullptr)
+        return false;
+    const LRESULT handled = m_impl->imgui->Win32_ProcHandler(
+        static_cast<HWND>(window), message, static_cast<WPARAM>(wParam), static_cast<LPARAM>(lParam));
+    if (handled == 0)
+        return false;
+    result = static_cast<std::intptr_t>(handled);
+    return true;
+}
+
+void DiligentRenderer::EndFrame()
+{
+    if (!m_impl->initialized)
+        return;
+    ITextureView* backBuffer = m_impl->swapChain->GetCurrentBackBufferRTV();
+    if (backBuffer == nullptr)
+        return;
+    constexpr float clearColor[] = {0.075F, 0.085F, 0.11F, 1.0F};
+    ITextureView* renderTargets[] = {backBuffer};
+    m_impl->context->SetRenderTargets(1, renderTargets, nullptr,
+                                     RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    m_impl->context->ClearRenderTarget(backBuffer, clearColor,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    if (m_impl->imgui)
+        m_impl->imgui->Render(m_impl->context);
+    m_impl->swapChain->Present(1);
+}
+
+void DiligentRenderer::Shutdown()
+{
+    if (!m_impl)
+        return;
+    if (m_impl->context)
+        m_impl->context->Flush();
+    m_impl->initialized = false;
+    m_impl->imgui.reset();
+    m_impl->viewportDepthView.Release();
+    m_impl->viewportDepth.Release();
+    m_impl->viewportShaderView.Release();
+    m_impl->viewportTarget.Release();
+    m_impl->viewportColor.Release();
+    m_impl->sphere = {};
+    m_impl->capsule = {};
+    m_impl->cube = {};
+    m_impl->plane = {};
+    m_impl->cylinder = {};
+    m_impl->constants.Release();
+    m_impl->sceneResources.Release();
+    m_impl->pipeline.Release();
+    m_impl->pixelShader.Release();
+    m_impl->vertexShader.Release();
+    m_impl->swapChain.Release();
+    m_impl->context.Release();
+    m_impl->device.Release();
+    m_impl->factoryD3D11 = nullptr;
+    m_impl->factoryD3D12 = nullptr;
+    m_impl->width = 0;
+    m_impl->height = 0;
+    m_impl->windowWidth = 0;
+    m_impl->windowHeight = 0;
+}
+
+ViewportTextureHandle DiligentRenderer::ViewportTexture() const
+{
+    return m_impl->viewportShaderView.RawPtr();
+}
+
+const char* DiligentRenderer::ActiveBackend() const
+{
+    return DiligentBackendName(m_impl->backend);
+}
+
+const wchar_t* DiligentRenderer::InitializationError() const
+{
+    return m_impl->initializationError;
+}
+
+RendererStats DiligentRenderer::Stats() const
+{
+    return {m_impl->drawCalls};
+}
+
+} // namespace eg::render
