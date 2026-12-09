@@ -45,6 +45,9 @@ jobs:
 
   wicked-editor-spike:
     name: Spike - upstream Wicked Editor, unmodified
+    # The spike already produced a usable artifact (run 48190944078). Rebuilding it on every
+    # push doubles CI time, so it only runs when triggered by hand from the Actions tab.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     steps:
       - name: Check out repository with Wicked Engine
