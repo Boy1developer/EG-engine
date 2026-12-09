@@ -1,6 +1,7 @@
 #include <eg/render/DiligentRenderer.hpp>
 
 #include <eg/editor/EditorCamera.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/Scene.hpp>
 
 #ifndef NOMINMAX
@@ -271,6 +272,7 @@ public:
 
         shaderInfo.Desc = ShaderDesc{"EG scene vertex shader", SHADER_TYPE_VERTEX};
         shaderInfo.EntryPoint = "VSMain";
+        eg::editor::WriteStartupLog(L"Renderer: compiling the scene vertex shader.");
         device->CreateShader(shaderInfo, &newVertexShader);
         if (!newVertexShader) {
             initializationError = L"Diligent could not compile the scene vertex shader.";
@@ -279,6 +281,7 @@ public:
 
         shaderInfo.Desc = ShaderDesc{"EG scene pixel shader", SHADER_TYPE_PIXEL};
         shaderInfo.EntryPoint = "PSMain";
+        eg::editor::WriteStartupLog(L"Renderer: compiling the scene pixel shader.");
         device->CreateShader(shaderInfo, &newPixelShader);
         if (!newPixelShader) {
             initializationError = L"Diligent could not compile the scene pixel shader.";
@@ -301,6 +304,7 @@ public:
         pipelineInfo.pVS = newVertexShader;
         pipelineInfo.pPS = newPixelShader;
         pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+        eg::editor::WriteStartupLog(L"Renderer: creating the scene pipeline state.");
         device->CreateGraphicsPipelineState(pipelineInfo, &newPipeline);
         if (!newPipeline) {
             initializationError = L"Diligent could not create the scene graphics pipeline.";
@@ -324,6 +328,7 @@ public:
         constantDesc.Size = sizeof(SceneConstants);
         constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
         constantDesc.Usage = USAGE_DEFAULT;
+        eg::editor::WriteStartupLog(L"Renderer: creating the scene constant buffer.");
         device->CreateBuffer(constantDesc, nullptr, &constants);
         if (!constants) {
             initializationError = L"Diligent could not create the scene constant buffer.";
@@ -341,6 +346,7 @@ public:
         shaderPath = std::filesystem::path(executablePath).parent_path() /
             L"assets" / L"shaders" / L"scene.hlsl";
         std::string source;
+        eg::editor::WriteStartupLog(L"Renderer: reading assets\\shaders\\scene.hlsl.");
         if (!ReadShaderSource(source)) {
             initializationError = L"The scene shader is missing. Keep assets\\shaders\\scene.hlsl beside EGEngine.exe.";
             return false;
@@ -359,6 +365,7 @@ public:
 
         std::vector<Vertex> vertices;
         std::vector<Uint32> indices;
+        eg::editor::WriteStartupLog(L"Renderer: uploading primitive meshes.");
         BuildCube(vertices, indices);
         if (!CreateMesh(device, vertices, indices, cube)) {
             initializationError = L"Diligent could not upload the cube mesh.";
@@ -507,15 +514,18 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
 
     IDeviceContext* immediateContext = nullptr;
     if (m_impl->backend == DiligentBackend::Direct3D12) {
+        eg::editor::WriteStartupLog(L"Renderer: resolving D3D12 device factory.");
         m_impl->factoryD3D12 = GetEngineFactoryD3D12();
         if (m_impl->factoryD3D12 == nullptr) {
             m_impl->initializationError = L"The Diligent Direct3D 12 factory is unavailable.";
             return false;
         }
         EngineD3D12CreateInfo engineInfo;
+        eg::editor::WriteStartupLog(L"Renderer: creating D3D12 device and context.");
         m_impl->factoryD3D12->CreateDeviceAndContextsD3D12(engineInfo, &m_impl->device,
                                                             &immediateContext);
     } else {
+        eg::editor::WriteStartupLog(L"Renderer: resolving D3D11 device factory.");
         m_impl->factoryD3D11 = GetEngineFactoryD3D11();
         if (m_impl->factoryD3D11 == nullptr) {
             m_impl->initializationError = L"The Diligent Direct3D 11 factory is unavailable.";
@@ -523,9 +533,11 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         }
         EngineD3D11CreateInfo engineInfo;
         engineInfo.GraphicsAPIVersion = {11, 0};
+        eg::editor::WriteStartupLog(L"Renderer: creating D3D11 device and context.");
         m_impl->factoryD3D11->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device,
                                                             &immediateContext);
     }
+    eg::editor::WriteStartupLog(L"Renderer: device/context call returned.");
     m_impl->context.Attach(immediateContext);
     if (!m_impl->device || !m_impl->context) {
         m_impl->initializationError = L"Diligent could not create the Direct3D device or immediate context. Update the graphics driver and confirm Direct3D 11 is available.";
@@ -534,6 +546,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     }
 
     SwapChainDesc swapChainDesc;
+    eg::editor::WriteStartupLog(L"Renderer: creating the swap chain.");
     swapChainDesc.Width = width;
     swapChainDesc.Height = height;
     swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
@@ -551,17 +564,22 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         Shutdown();
         return false;
     }
+    eg::editor::WriteStartupLog(L"Renderer: swap chain created.");
     if (!m_impl->CreatePipeline()) {
         Shutdown();
         return false;
     }
+    eg::editor::WriteStartupLog(L"Renderer: scene pipeline and meshes created.");
+    eg::editor::WriteStartupLog(L"Renderer: creating viewport targets.");
     if (!m_impl->CreateViewportTargets(width, height)) {
         m_impl->initializationError = L"Diligent could not create the 3D viewport render targets.";
         Shutdown();
         return false;
     }
+    eg::editor::WriteStartupLog(L"Renderer: viewport targets created.");
 
     try {
+        eg::editor::WriteStartupLog(L"Renderer: creating Dear ImGui renderer.");
         m_impl->imgui = Diligent::ImGuiImplWin32::Create(
             Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
             static_cast<HWND>(window));

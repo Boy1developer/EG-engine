@@ -3,12 +3,11 @@
 #include <imgui.h>
 
 #include <eg/editor/EditorPanels.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/render/DiligentRenderer.hpp>
 
 #include <cstdint>
 #include <cwchar>
-#include <iterator>
-#include <string>
 
 namespace {
 
@@ -17,33 +16,6 @@ eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::editor::EditorPanels* g_editor = nullptr;
 bool g_cursorCaptured = false;
 bool g_windowMinimized = false;
-
-void WriteStartupLog(const wchar_t* message)
-{
-    wchar_t tempPath[32768]{};
-    const DWORD length = GetTempPathW(static_cast<DWORD>(std::size(tempPath)), tempPath);
-    if (length == 0 || length >= std::size(tempPath))
-        return;
-    std::wstring logPath(tempPath, length);
-    logPath += L"EGEngine-startup.log";
-    HANDLE file = CreateFileW(logPath.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
-                              FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return;
-
-    LARGE_INTEGER size{};
-    if (GetFileSizeEx(file, &size) && size.QuadPart == 0) {
-        constexpr wchar_t byteOrderMark = 0xFEFF;
-        DWORD written = 0;
-        WriteFile(file, &byteOrderMark, sizeof(byteOrderMark), &written, nullptr);
-    }
-    DWORD written = 0;
-    WriteFile(file, message, static_cast<DWORD>(std::wcslen(message) * sizeof(wchar_t)),
-              &written, nullptr);
-    constexpr wchar_t newline[] = L"\r\n";
-    WriteFile(file, newline, sizeof(newline) - sizeof(wchar_t), &written, nullptr);
-    CloseHandle(file);
-}
 
 bool TrySelectRendererBackend(const wchar_t* commandLine,
                              eg::render::DiligentBackend& backend)
@@ -278,15 +250,15 @@ void UpdateMouseCapture(HWND window, bool captureMouse)
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
-    WriteStartupLog(L"Starting EG Engine.");
+    eg::editor::WriteStartupLog(L"Starting EG Engine.");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
-    WriteStartupLog(L"Opening the renderer picker.");
+    eg::editor::WriteStartupLog(L"Opening the renderer picker.");
     if (!ChooseRendererBackend(commandLine, selectedBackend)) {
-        WriteStartupLog(L"Renderer selection was cancelled or the picker could not open.");
+        eg::editor::WriteStartupLog(L"Renderer selection was cancelled or the picker could not open.");
         return 0;
     }
-    WriteStartupLog(selectedBackend == eg::render::DiligentBackend::Direct3D11
+    eg::editor::WriteStartupLog(selectedBackend == eg::render::DiligentBackend::Direct3D11
         ? L"Selected Diligent Direct3D 11."
         : L"Selected Diligent Direct3D 12.");
 
@@ -301,7 +273,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     windowClass.lpszClassName = className;
     windowClass.hIconSm = windowClass.hIcon;
     if (RegisterClassExW(&windowClass) == 0) {
-        WriteStartupLog(L"Windows could not register the editor window class.");
+        eg::editor::WriteStartupLog(L"Windows could not register the editor window class.");
         return 1;
     }
 
@@ -312,20 +284,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         windowRect.right - windowRect.left, windowRect.bottom - windowRect.top,
         nullptr, nullptr, instance, nullptr);
     if (window == nullptr) {
-        WriteStartupLog(L"Windows could not create the editor window.");
+        eg::editor::WriteStartupLog(L"Windows could not create the editor window.");
         UnregisterClassW(className, instance);
         return 1;
     }
-    WriteStartupLog(L"Editor window created.");
+    eg::editor::WriteStartupLog(L"Editor window created.");
 
     RECT client{};
     GetClientRect(window, &client);
     eg::render::DiligentRenderer renderer(selectedBackend);
     g_renderer = &renderer;
-    WriteStartupLog(L"Initializing the Diligent renderer.");
+    eg::editor::WriteStartupLog(L"Initializing the Diligent renderer.");
     if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
                              static_cast<std::uint32_t>(client.bottom - client.top))) {
-        WriteStartupLog(renderer.InitializationError());
+        eg::editor::WriteStartupLog(renderer.InitializationError());
         MessageBoxW(window, renderer.InitializationError(),
                     L"EG Engine", MB_ICONERROR);
         g_renderer = nullptr;
@@ -336,7 +308,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     }
     OutputDebugStringA(renderer.ActiveBackend());
     OutputDebugStringA(" initialized successfully.\n");
-    WriteStartupLog(L"Diligent renderer initialized successfully; starting the editor loop.");
+    eg::editor::WriteStartupLog(L"Diligent renderer initialized successfully; starting the editor loop.");
 
     ImGui::StyleColorsDark();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
