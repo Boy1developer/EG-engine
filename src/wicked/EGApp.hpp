@@ -11,6 +11,11 @@ public:
     void Load() override;
     void Update(float dt) override;
 
+    // ImGui::NewFrame() is called from Update() and ImGui::Render() must be called before the
+    // frame ends. The frame is only closed when it was actually opened, so a frame in which
+    // this path was not updated (just activated, for example) cannot break Dear ImGui.
+    void RenderImGui(wi::graphics::CommandList cmd);
+
 private:
     enum class NewEntity { Cube, Plane, Light };
 
@@ -37,6 +42,7 @@ private:
 
     unsigned int dockspace_id_ = 0;
     bool rebuild_layout_ = true;
+    bool imgui_frame_open_ = false;
     bool show_scene_ = true;
     bool show_inspector_ = true;
     bool show_filesystem_ = true;
@@ -49,6 +55,7 @@ class EditorApp : public wi::Application {
 public:
     ~EditorApp() override;
     void Initialize() override;
+    void Update(float dt) override;
     void Compose(wi::graphics::CommandList cmd) override;
 
 private:
@@ -60,6 +67,7 @@ private:
     EditorRenderPath renderer_;
     bool imguiReady_ = false;
     bool editorStarted_ = false;
+    bool start_reported_ = false;
 };
 
 }  // namespace eg::wicked

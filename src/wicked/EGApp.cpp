@@ -163,21 +163,37 @@ void EditorApp::StartEditor() {
     BootLog("StartEditor: editor path activated");
 }
 
+void EditorApp::Update(float dt) {
+    // The editor is created from Update() and not from Compose(): creating textures, shaders and
+    // the render path submits engine command lists internally, and Compose() runs inside the
+    // final render pass that still has the swap chain's command list open. Submitting during it
+    // presented a half recorded frame and DX12 answered with DXGI_ERROR_INVALID_CALL (device
+    // removed). Update() runs before any command list of the frame is opened.
+    if (!editorStarted_) {
+        static const auto boot_time = std::chrono::steady_clock::now();
+        bool ready = wi::initializer::IsInitializeFinished();
+        if (!ready) {
+            ready = std::chrono::steady_clock::now() - boot_time >= std::chrono::seconds(30);
+            if (ready && !start_reported_) {
+                start_reported_ = true;
+                BootLog("Update: Wicked initialization did not finish in 30 seconds, starting anyway");
+            }
+        }
+        if (ready) {
+            StartEditor();
+            editorStarted_ = true;
+        }
+    }
+
+    // Wicked keeps drawing its own log screen while initialization is still running.
+    wi::Application::Update(dt);
+}
+
 void EditorApp::Compose(wi::graphics::CommandList cmd) {
     wi::Application::Compose(cmd);
 
-    if (!editorStarted_) {
-        static const auto boot_time = std::chrono::steady_clock::now();
-        if (!wi::initializer::IsInitializeFinished()) {
-            // Do not hang on the log screen forever if a Wicked subsystem never reports ready.
-            if (std::chrono::steady_clock::now() - boot_time < std::chrono::seconds(30))
-                return;  // Wicked is drawing its log screen; there is no active path yet.
-            BootLog("Compose: Wicked initialization did not finish in 30 seconds, starting anyway");
-        }
-        StartEditor();
-        editorStarted_ = true;
-        return;  // The first Dear ImGui frame starts from the render path update.
-    }
+    if (!editorStarted_)
+        return;
 
     static bool logged = false;
     if (!logged) {
@@ -185,8 +201,7 @@ void EditorApp::Compose(wi::graphics::CommandList cmd) {
         BootLog("Compose: first frame");
     }
 
-    ImGui::Render();
-    ImGuiRendererRender(cmd);
+    renderer_.RenderImGui(cmd);
 }
 
 void EditorRenderPath::Load() {
@@ -782,11 +797,21 @@ void EditorRenderPath::Update(float dt) {
 
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
+    imgui_frame_open_ = true;
 
     UpdateCamera();
     DrawEditorUI();
 
     RenderPath3D::Update(dt);
+}
+
+void EditorRenderPath::RenderImGui(wi::graphics::CommandList cmd) {
+    if (!imgui_frame_open_)
+        return;
+    imgui_frame_open_ = false;
+
+    ImGui::Render();
+    ImGuiRendererRender(cmd);
 }
 
 }  // namespace eg::wicked
