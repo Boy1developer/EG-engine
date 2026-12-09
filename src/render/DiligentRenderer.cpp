@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 
+#include <EngineFactoryD3D12.h>
 #include <EngineFactoryD3D11.h>
 #include <DeviceContext.h>
 #include <GraphicsTypes.h>
@@ -177,7 +178,10 @@ float4 PSMain(VSOutput input) : SV_TARGET {
 
 class DiligentRenderer::Impl {
 public:
-    IEngineFactoryD3D11* factory = nullptr;
+    explicit Impl(const DiligentBackend selectedBackend) : backend(selectedBackend) {}
+    DiligentBackend backend;
+    IEngineFactoryD3D11* factoryD3D11 = nullptr;
+    IEngineFactoryD3D12* factoryD3D12 = nullptr;
     RefCntAutoPtr<IRenderDevice> device;
     RefCntAutoPtr<IDeviceContext> context;
     RefCntAutoPtr<ISwapChain> swapChain;
@@ -312,7 +316,8 @@ public:
     }
 };
 
-DiligentRenderer::DiligentRenderer() : m_impl(std::make_unique<Impl>()) {}
+DiligentRenderer::DiligentRenderer(const DiligentBackend backend)
+    : m_impl(std::make_unique<Impl>(backend)) {}
 DiligentRenderer::~DiligentRenderer() { Shutdown(); }
 
 bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width,
@@ -322,14 +327,23 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     if (window == nullptr || width == 0 || height == 0)
         return false;
 
-    m_impl->factory = GetEngineFactoryD3D11();
-    if (m_impl->factory == nullptr)
-        return false;
-
-    EngineD3D11CreateInfo engineInfo;
-    engineInfo.GraphicsAPIVersion = {11, 0};
     IDeviceContext* immediateContext = nullptr;
-    m_impl->factory->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device, &immediateContext);
+    if (m_impl->backend == DiligentBackend::Direct3D12) {
+        m_impl->factoryD3D12 = GetEngineFactoryD3D12();
+        if (m_impl->factoryD3D12 == nullptr)
+            return false;
+        EngineD3D12CreateInfo engineInfo;
+        m_impl->factoryD3D12->CreateDeviceAndContextsD3D12(engineInfo, &m_impl->device,
+                                                            &immediateContext);
+    } else {
+        m_impl->factoryD3D11 = GetEngineFactoryD3D11();
+        if (m_impl->factoryD3D11 == nullptr)
+            return false;
+        EngineD3D11CreateInfo engineInfo;
+        engineInfo.GraphicsAPIVersion = {11, 0};
+        m_impl->factoryD3D11->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device,
+                                                            &immediateContext);
+    }
     m_impl->context.Attach(immediateContext);
     if (!m_impl->device || !m_impl->context) {
         Shutdown();
@@ -342,8 +356,13 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
     swapChainDesc.DepthBufferFormat = TEX_FORMAT_D32_FLOAT;
     Win32NativeWindow nativeWindow{window};
-    m_impl->factory->CreateSwapChainD3D11(m_impl->device, m_impl->context, swapChainDesc,
-                                          FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
+    if (m_impl->backend == DiligentBackend::Direct3D12) {
+        m_impl->factoryD3D12->CreateSwapChainD3D12(m_impl->device, m_impl->context,
+            swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
+    } else {
+        m_impl->factoryD3D11->CreateSwapChainD3D11(m_impl->device, m_impl->context,
+            swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
+    }
     if (!m_impl->swapChain || !m_impl->CreatePipeline() ||
         !m_impl->CreateViewportTargets(width, height)) {
         Shutdown();
@@ -538,7 +557,8 @@ void DiligentRenderer::Shutdown()
     m_impl->swapChain.Release();
     m_impl->context.Release();
     m_impl->device.Release();
-    m_impl->factory = nullptr;
+    m_impl->factoryD3D11 = nullptr;
+    m_impl->factoryD3D12 = nullptr;
     m_impl->width = 0;
     m_impl->height = 0;
     m_impl->windowWidth = 0;
@@ -550,7 +570,12 @@ ViewportTextureHandle DiligentRenderer::ViewportTexture() const
     return m_impl->viewportShaderView.RawPtr();
 }
 
-const char* DiligentRenderer::ActiveBackend() const { return "Diligent Engine / Direct3D 11"; }
+const char* DiligentRenderer::ActiveBackend() const
+{
+    return m_impl->backend == DiligentBackend::Direct3D12
+        ? "Diligent Engine / Direct3D 12"
+        : "Diligent Engine / Direct3D 11";
+}
 
 RendererStats DiligentRenderer::Stats() const
 {

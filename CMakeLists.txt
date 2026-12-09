@@ -67,7 +67,7 @@ set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
 set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
 set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Do not build Diligent tests" FORCE)
 set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
-set(DILIGENT_NO_DIRECT3D12 ON CACHE BOOL "Defer the Diligent D3D12 backend" FORCE)
+set(DILIGENT_NO_DIRECT3D12 OFF CACHE BOOL "Build the Diligent D3D12 backend" FORCE)
 set(DILIGENT_NO_OPENGL ON CACHE BOOL "Do not build the unused OpenGL backend" FORCE)
 set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend" FORCE)
 set(DILIGENT_NO_WEBGPU ON CACHE BOOL "Do not build the unused WebGPU backend" FORCE)
@@ -143,7 +143,11 @@ if(EG_ENGINE_FETCH_IMGUI)
         )
         target_link_libraries(eg_diligent_renderer
             PUBLIC eg_renderer_interface
-            PRIVATE Diligent-GraphicsEngineD3D11-static Diligent-Imgui DirectXMath
+            PRIVATE
+                Diligent-GraphicsEngineD3D11-static
+                Diligent-GraphicsEngineD3D12-static
+                Diligent-Imgui
+                DirectXMath
         )
         eg_engine_enable_strict_warnings(eg_diligent_renderer)
 

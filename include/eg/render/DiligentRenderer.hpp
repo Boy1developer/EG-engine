@@ -7,9 +7,14 @@
 
 namespace eg::render {
 
+enum class DiligentBackend : std::uint8_t {
+    Direct3D11,
+    Direct3D12,
+};
+
 class DiligentRenderer final : public IRenderer {
 public:
-    DiligentRenderer();
+    explicit DiligentRenderer(DiligentBackend backend = DiligentBackend::Direct3D11);
     ~DiligentRenderer() override;
 
     DiligentRenderer(const DiligentRenderer&) = delete;

@@ -6,6 +6,7 @@
 #include <eg/render/DiligentRenderer.hpp>
 
 #include <cstdint>
+#include <cwchar>
 
 namespace {
 
@@ -13,6 +14,25 @@ constexpr int kIconResourceId = 101;
 eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::editor::EditorPanels* g_editor = nullptr;
 bool g_cursorCaptured = false;
+
+eg::render::DiligentBackend SelectRendererBackend(const wchar_t* commandLine)
+{
+    constexpr DWORD kBackendBufferCapacity = 32;
+    wchar_t configuredBackend[kBackendBufferCapacity]{};
+    const DWORD length = GetEnvironmentVariableW(L"EG_ENGINE_RENDERER_BACKEND",
+                                                  configuredBackend,
+                                                  kBackendBufferCapacity);
+    eg::render::DiligentBackend backend = eg::render::DiligentBackend::Direct3D11;
+    if (length > 0 && length < kBackendBufferCapacity &&
+        _wcsicmp(configuredBackend, L"D3D12") == 0)
+        backend = eg::render::DiligentBackend::Direct3D12;
+
+    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d11") != nullptr)
+        backend = eg::render::DiligentBackend::Direct3D11;
+    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d12") != nullptr)
+        backend = eg::render::DiligentBackend::Direct3D12;
+    return backend;
+}
 
 LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -91,7 +111,7 @@ void UpdateMouseCapture(HWND window, bool captureMouse)
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
     const wchar_t* className = L"EGEngineEditorWindow";
     WNDCLASSEXW windowClass{};
@@ -119,11 +139,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     RECT client{};
     GetClientRect(window, &client);
-    eg::render::DiligentRenderer renderer;
+    eg::render::DiligentRenderer renderer(SelectRendererBackend(commandLine));
     g_renderer = &renderer;
     if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
                              static_cast<std::uint32_t>(client.bottom - client.top))) {
-        MessageBoxW(window, L"Could not initialize the Diligent Direct3D 11 renderer.",
+        MessageBoxW(window, L"Could not initialize the selected Diligent renderer backend.",
                     L"EG Engine", MB_ICONERROR);
         g_renderer = nullptr;
         renderer.Shutdown();
@@ -131,6 +151,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         UnregisterClassW(className, instance);
         return 1;
     }
+    OutputDebugStringA(renderer.ActiveBackend());
+    OutputDebugStringA(" initialized successfully.\n");
 
     ImGui::StyleColorsDark();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
