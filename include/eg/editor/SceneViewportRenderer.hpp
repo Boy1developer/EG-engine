@@ -13,6 +13,8 @@ namespace eg::editor {
 class SceneViewportRenderer {
 public:
     void UpdateCameraState(const EditorCamera& camera, float width, float height);
+    bool ProjectToScreen(Vec3 world, float viewportX, float viewportY, float width,
+                         float height, Vec3& screen) const;
     std::uint64_t Pick(const Scene& scene, float screenX, float screenY,
                        float viewportX, float viewportY, float width, float height) const;
     std::vector<std::uint64_t> SelectInRectangle(const Scene& scene, float left, float top,

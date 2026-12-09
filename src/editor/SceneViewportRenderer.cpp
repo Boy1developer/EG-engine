@@ -113,6 +113,29 @@ void SceneViewportRenderer::UpdateCameraState(const EditorCamera& camera, float 
     m_orthographic = camera.Projection() == CameraProjection::Orthographic;
 }
 
+bool SceneViewportRenderer::ProjectToScreen(const Vec3 world, const float viewportX,
+                                            const float viewportY, const float width,
+                                            const float height, Vec3& screen) const
+{
+    if (width <= 0.0F || height <= 0.0F)
+        return false;
+    using namespace DirectX;
+    const XMMATRIX viewProjection = XMLoadFloat4x4(&m_view) * XMLoadFloat4x4(&m_projection);
+    XMFLOAT4 clip{};
+    XMStoreFloat4(&clip, XMVector4Transform(
+        XMVectorSet(world.x, world.y, world.z, 1.0F), viewProjection));
+    if (clip.w <= 1.0e-5F)
+        return false;
+    const float x = clip.x / clip.w;
+    const float y = clip.y / clip.w;
+    const float z = clip.z / clip.w;
+    if (z < 0.0F || z > 1.0F)
+        return false;
+    screen = {viewportX + (x + 1.0F) * width * 0.5F,
+              viewportY + (1.0F - y) * height * 0.5F, z};
+    return true;
+}
+
 std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, float screenY,
                                           float viewportX, float viewportY, float width,
                                           float height) const

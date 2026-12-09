@@ -9,6 +9,7 @@
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,8 @@ private:
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
     void DrawProperties(Scene& scene);
+    void SetStatus(std::string message);
+    void DrawConsole();
 
     std::uint64_t m_selectedObjectId = 0;
     enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };
@@ -50,6 +53,9 @@ private:
     bool m_propertyEditActive = false;
     char m_scenePath[260] = "scene.egscene";
     std::string m_status;
+    std::deque<std::string> m_consoleMessages;
+    bool m_showViewportGrid = true;
+    bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
     RecentScenes m_recentScenes;
     bool m_recentScenesLoaded = false;

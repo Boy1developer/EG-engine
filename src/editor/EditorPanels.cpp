@@ -74,9 +74,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
+    const float tableHeight = (std::max)(120.0F, ImGui::GetContentRegionAvail().y - 96.0F);
     if (ImGui::BeginTable("EditorLayout", 3,
                           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
-                              ImGuiTableFlags_SizingStretchProp)) {
+                              ImGuiTableFlags_SizingStretchProp, ImVec2(0.0F, tableHeight))) {
         ImGui::TableSetupColumn("Objects", ImGuiTableColumnFlags_WidthFixed, 230.0F);
         ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Properties", ImGuiTableColumnFlags_WidthFixed, 300.0F);
@@ -88,6 +89,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         DrawProperties(frameScene);
         ImGui::EndTable();
     }
+    DrawConsole();
     ImGui::End();
     ImGui::PopStyleVar(2);
 }
@@ -117,7 +119,9 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     if (ImGui::Button("Save") || saveShortcut) {
         if (SaveScene(scene, m_scenePath, &m_status)) {
             recordRecentScene();
-            m_status = std::string("Saved ") + m_scenePath;
+            SetStatus(std::string("Saved ") + m_scenePath);
+        } else {
+            SetStatus(m_status);
         }
     }
     ImGui::SameLine();
@@ -129,7 +133,9 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             m_propertyEditObjectId = 0;
             m_selectedObjectId = 0;
             m_selectedObjectIds.clear();
-            m_status = std::string("Loaded ") + m_scenePath;
+            SetStatus(std::string("Loaded ") + m_scenePath);
+        } else {
+            SetStatus(m_status);
         }
     }
     ImGui::SameLine();
@@ -141,7 +147,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         m_history.PushSceneSnapshot(before, scene.Objects());
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
-        m_status = "New scene";
+        SetStatus("New scene");
     }
     ImGui::SameLine();
     if (ImGui::BeginCombo("Recent", "Recent scenes")) {
@@ -153,6 +159,9 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
                     m_history.Clear();
                     m_selectedObjectId = 0;
                     m_selectedObjectIds.clear();
+                    SetStatus(std::string("Loaded ") + m_scenePath);
+                } else {
+                    SetStatus(m_status);
                 }
             }
         }
@@ -163,18 +172,22 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     if (!m_runtimeSession.IsPlaying()) {
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
-            m_status = "Play mode (fixed 60 Hz)";
+            SetStatus("Play mode (fixed 60 Hz)");
         }
     } else {
         if (m_runtimeSession.IsPaused()) {
-            if (ImGui::Button("Resume")) m_runtimeSession.Resume();
+            if (ImGui::Button("Resume")) {
+                m_runtimeSession.Resume();
+                SetStatus("Runtime resumed");
+            }
         } else if (ImGui::Button("Pause")) {
             m_runtimeSession.Pause();
+            SetStatus("Runtime paused");
         }
         ImGui::SameLine();
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
-            m_status = "Edit mode";
+            SetStatus("Edit mode");
         }
         ImGui::SameLine();
         ImGui::TextDisabled("%llu fixed ticks",
@@ -194,6 +207,31 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
     }
+}
+
+void EditorPanels::SetStatus(std::string message)
+{
+    m_status = std::move(message);
+    m_consoleMessages.push_back(m_status);
+    if (m_consoleMessages.size() > 100)
+        m_consoleMessages.pop_front();
+}
+
+void EditorPanels::DrawConsole()
+{
+    if (!ImGui::BeginChild("ConsolePanel", ImVec2(0.0F, 88.0F), ImGuiChildFlags_Borders)) {
+        ImGui::EndChild();
+        return;
+    }
+    ImGui::TextUnformatted("Console / Log");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) m_consoleMessages.clear();
+    ImGui::Separator();
+    for (const std::string& message : m_consoleMessages)
+        ImGui::TextWrapped("%s", message.c_str());
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
+        ImGui::SetScrollHereY(1.0F);
+    ImGui::EndChild();
 }
 
 void EditorPanels::DrawObjectList(Scene& scene)
@@ -290,7 +328,7 @@ void EditorPanels::DrawObjectList(Scene& scene)
                     if (scene.SetParent(childId, object.id))
                         m_history.PushSceneSnapshot(before, scene.Objects());
                     else
-                        m_status = "Cannot parent an object to itself or one of its descendants";
+                        SetStatus("Cannot parent an object to itself or one of its descendants");
                 }
                 ImGui::EndDragDropTarget();
             }
@@ -325,6 +363,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::SameLine();
     if (ImGui::Button(m_camera.Projection() == CameraProjection::Perspective ? "Perspective" : "Orthographic"))
         m_camera.ToggleProjection();
+    ImGui::SameLine();
+    ImGui::Checkbox("Grid", &m_showViewportGrid);
+    ImGui::SameLine();
+    ImGui::Checkbox("Stats", &m_showViewportStats);
     ImGui::SameLine();
     if (ImGui::Button("Camera Settings")) ImGui::OpenPopup("CameraSettingsPopup");
     if (ImGui::BeginPopup("CameraSettingsPopup")) {
@@ -445,6 +487,43 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
         ImGui::Image(textureId, size);
         const bool viewportImageHovered = ImGui::IsItemHovered();
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->PushClipRect(viewportPosition, viewportBottomRight, true);
+        if (m_showViewportGrid) {
+            constexpr int gridExtent = 24;
+            for (int coordinate = -gridExtent; coordinate <= gridExtent; ++coordinate) {
+                Vec3 first{};
+                Vec3 second{};
+                const float offset = static_cast<float>(coordinate);
+                const ImU32 color = coordinate == 0 ? IM_COL32(114, 145, 170, 130)
+                                                      : IM_COL32(130, 148, 166, 38);
+                if (viewport.ProjectToScreen({offset, 0.0F, -gridExtent}, viewportPosition.x,
+                        viewportPosition.y, size.x, size.y, first) &&
+                    viewport.ProjectToScreen({offset, 0.0F, gridExtent}, viewportPosition.x,
+                        viewportPosition.y, size.x, size.y, second))
+                    drawList->AddLine({first.x, first.y}, {second.x, second.y}, color, 1.0F);
+                if (viewport.ProjectToScreen({-gridExtent, 0.0F, offset}, viewportPosition.x,
+                        viewportPosition.y, size.x, size.y, first) &&
+                    viewport.ProjectToScreen({gridExtent, 0.0F, offset}, viewportPosition.x,
+                        viewportPosition.y, size.x, size.y, second))
+                    drawList->AddLine({first.x, first.y}, {second.x, second.y}, color, 1.0F);
+            }
+        }
+        if (m_showViewportStats) {
+            const ImGuiIO& statsIo = ImGui::GetIO();
+            const eg::render::RendererStats stats = renderer.Stats();
+            char overlay[160]{};
+            std::snprintf(overlay, sizeof(overlay), "%.1f FPS  |  %.2f ms  |  Draw calls: %u  |  %s",
+                statsIo.Framerate, statsIo.DeltaTime * 1000.0F, stats.drawCalls,
+                renderer.ActiveBackend());
+            const ImVec2 textPosition(viewportPosition.x + 10.0F, viewportPosition.y + 10.0F);
+            const ImVec2 textSize = ImGui::CalcTextSize(overlay);
+            drawList->AddRectFilled({textPosition.x - 5.0F, textPosition.y - 3.0F},
+                {textPosition.x + textSize.x + 5.0F, textPosition.y + textSize.y + 3.0F},
+                IM_COL32(12, 14, 18, 190), 3.0F);
+            drawList->AddText(textPosition, IM_COL32(235, 240, 245, 255), overlay);
+        }
+        drawList->PopClipRect();
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
         const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
