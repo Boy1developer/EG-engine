@@ -58,10 +58,9 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
     DrawSceneToolbar(scene);
-    Scene& frameScene = m_runtimeScene ? *m_runtimeScene : scene;
-    if (m_runtimeScene) {
-        m_runtimeTicks += m_fixedTimestep.Advance(ImGui::GetIO().DeltaTime, [](double) {});
-    }
+    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
+    Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
+        ? *m_runtimeSession.RuntimeScene() : scene;
 
     if (ImGui::BeginTable("EditorLayout", 3,
                           ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
@@ -85,14 +84,14 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
 {
     ImGuiIO& io = ImGui::GetIO();
     const bool command = io.KeyCtrl || io.KeySuper;
-    const bool shortcutAllowed = !m_runtimeScene && !io.WantTextInput && !ImGui::IsAnyItemActive();
+    const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput && !ImGui::IsAnyItemActive();
     const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
     const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
 
     ImGui::SetNextItemWidth(250.0F);
     ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
     ImGui::SameLine();
-    ImGui::BeginDisabled(m_runtimeScene.has_value());
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
     if (ImGui::Button("Save") || saveShortcut) {
         if (SaveScene(scene, m_scenePath, &m_status))
             m_status = std::string("Saved ") + m_scenePath;
@@ -121,22 +120,25 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (!m_runtimeScene) {
+    if (!m_runtimeSession.IsPlaying()) {
         if (ImGui::Button("Play")) {
-            m_runtimeScene = scene;
-            m_fixedTimestep.Reset();
-            m_runtimeTicks = 0;
+            m_runtimeSession.Start(scene);
             m_status = "Play mode (fixed 60 Hz)";
         }
     } else {
+        if (m_runtimeSession.IsPaused()) {
+            if (ImGui::Button("Resume")) m_runtimeSession.Resume();
+        } else if (ImGui::Button("Pause")) {
+            m_runtimeSession.Pause();
+        }
+        ImGui::SameLine();
         if (ImGui::Button("Stop")) {
-            m_runtimeScene.reset();
-            m_fixedTimestep.Reset();
+            m_runtimeSession.Stop();
             m_status = "Edit mode";
         }
         ImGui::SameLine();
         ImGui::TextDisabled("%llu fixed ticks",
-                            static_cast<unsigned long long>(m_runtimeTicks));
+                            static_cast<unsigned long long>(m_runtimeSession.TickCount()));
     }
     ImGui::SameLine();
     if (!m_status.empty())
@@ -166,7 +168,7 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 const SceneSnapshot before = scene.Objects();
                 // Copy the id by value; AddObject can reallocate the object list.
                 const std::uint64_t id = scene.AddObject(type).id;
-                if (!m_runtimeScene)
+                if (!m_runtimeSession.IsPlaying())
                     m_history.PushSceneSnapshot(before, scene.Objects());
                 m_selectedObjectId = id;
                 m_selectedObjectIds = {id};
@@ -337,7 +339,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     SceneObject& copy = scene.AddObject(type);
                     copy.transform = transform;
                     copy.transform.position.x += 1.0F;
-                    if (!m_runtimeScene)
+                    if (!m_runtimeSession.IsPlaying())
                         m_history.PushSceneSnapshot(before, scene.Objects());
                     m_selectedObjectId = copy.id;
                     m_selectedObjectIds = {copy.id};
@@ -348,7 +350,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
                 const SceneSnapshot before = scene.Objects();
                 for (const std::uint64_t id : ids) scene.RemoveObject(id);
-                if (!m_runtimeScene)
+                if (!m_runtimeSession.IsPlaying())
                     m_history.PushSceneSnapshot(before, scene.Objects());
                 m_selectedObjectId = 0;
                 m_selectedObjectIds.clear();
@@ -456,7 +458,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         if (const SceneObject* item = scene.FindObject(before.objectId))
                             after.push_back({before.objectId, item->transform});
                     }
-                    if (!m_runtimeScene)
+                    if (!m_runtimeSession.IsPlaying())
                         m_history.Push(m_gizmoBefore, std::move(after));
                     m_gizmoBefore.clear();
                 }
@@ -592,7 +594,7 @@ void EditorPanels::DrawProperties(Scene& scene)
             m_propertyEditBefore = frameBefore;
             m_propertyEditObjectId = frameBefore.id;
         }
-        if (!m_runtimeScene && m_propertyEditObjectId == object->id)
+        if (!m_runtimeSession.IsPlaying() && m_propertyEditObjectId == object->id)
             m_history.PushObjectEdit(std::move(m_propertyEditBefore), *object);
         m_propertyEditActive = false;
         m_propertyEditObjectId = 0;

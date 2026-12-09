@@ -1,14 +1,13 @@
 #pragma once
 
 #include <eg/engine/Scene.hpp>
-#include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,9 +49,7 @@ private:
     bool m_propertyEditActive = false;
     char m_scenePath[260] = "scene.egscene";
     std::string m_status;
-    std::optional<Scene> m_runtimeScene;
-    FixedTimestep m_fixedTimestep;
-    std::uint64_t m_runtimeTicks = 0;
+    RuntimeSession m_runtimeSession;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
     float m_selectionStartX = 0.0F;

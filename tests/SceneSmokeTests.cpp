@@ -1,5 +1,6 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -46,6 +47,40 @@ void TestFixedTimestep()
     clock.Reset();
     Check(clock.DroppedSeconds() == 0.0 && clock.InterpolationAlpha() == 0.0,
           "fixed timestep reset clears accumulated state");
+}
+
+void TestRuntimeSession()
+{
+    eg::Scene editScene;
+    const auto editId = editScene.AddObject(eg::ObjectType::Cube).id;
+    eg::RuntimeSession session;
+    session.Start(editScene);
+    Check(session.State() == eg::RuntimeState::Running, "Play starts a runtime session");
+    Check(session.RuntimeScene() != nullptr && session.RuntimeScene()->FindObject(editId) != nullptr,
+          "Play creates a separate runtime scene copy");
+    std::size_t updates = 0;
+    double receivedDelta = 0.0;
+    session.Advance(1.0 / 30.0, [&](eg::Scene& runtime, double delta) {
+        ++updates;
+        receivedDelta = delta;
+        runtime.FindObject(editId)->transform.position.x += 1.0F;
+    });
+    Check(updates == 2 && session.TickCount() == 2, "runtime callback receives fixed updates");
+    Check(std::abs(receivedDelta - 1.0 / 60.0) < 1.0e-10,
+          "runtime callback receives the fixed delta time");
+    Check(session.ElapsedSeconds() > 0.033 && session.ElapsedSeconds() < 0.034,
+          "runtime session tracks elapsed simulation time");
+    session.Pause();
+    Check(session.IsPaused(), "Pause changes runtime state");
+    Check(session.Advance(1.0, [&](eg::Scene&, double) { ++updates; }) == 0 && updates == 2,
+          "paused sessions do not run updates");
+    session.Resume();
+    Check(session.State() == eg::RuntimeState::Running, "Resume restarts runtime updates");
+    session.Stop();
+    Check(session.State() == eg::RuntimeState::Stopped && session.RuntimeScene() == nullptr,
+          "Stop discards the runtime copy");
+    Check(editScene.FindObject(editId)->transform.position.x == 0.0F,
+          "runtime changes never mutate the edit scene");
 }
 
 void TestSceneSerialization()
@@ -96,6 +131,7 @@ int main()
 {
     TestSceneSerialization();
     TestFixedTimestep();
+    TestRuntimeSession();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");
