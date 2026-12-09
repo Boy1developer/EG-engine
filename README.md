@@ -69,7 +69,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. D3D11 is the default backend; D3D12 is selectable at launch. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene CTest checks before uploading the Release executable.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene CTest checks before uploading the Release executable.
 
 ### Download the GitHub build
 
@@ -110,7 +110,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. Diligent Engine is the sole renderer for both the scene viewport and ImGui presentation. D3D11 is the default backend; D3D12 is selected with `EG_ENGINE_RENDERER_BACKEND=D3D12` or `--renderer=d3d12` at launch. Use `D3D11` or `--renderer=d3d11` to select D3D11. Vulkan remains a documented, disabled backend stub. ImGuizmo provides Move, Rotate, and Scale controls; D3D12 interactive runtime validation and production hardening remain.
+The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. Diligent Engine is the sole renderer for both the scene viewport and ImGui presentation. Normal launches show a Direct3D 11/12 picker before renderer initialization. For automation, set `EG_ENGINE_RENDERER_BACKEND=D3D12` or pass `--renderer=d3d12`; select Direct3D 11 with `D3D11` or `--renderer=d3d11`. Vulkan remains a documented, disabled backend stub. ImGuizmo provides Move, Rotate, and Scale controls; D3D12 interactive runtime validation and production hardening remain.
 
 ---
 
@@ -181,6 +181,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [ ] Add custom transform-axis hover highlights beyond ImGuizmo's built-in visuals
 - [x] Integrate the initial Diligent Engine Direct3D 11 backend into the editor viewport and ImGui frame loop
 - [x] Add runtime Diligent D3D11/D3D12 backend selection
+- [x] Add a startup renderer picker for normal editor launches
+- [x] Show a startup backend picker for normal launches before renderer initialization
 - [ ] Validate D3D12 interactively and harden renderer lifecycle
 - [ ] Upload Debug and Release editor artifacts in CI
 - [x] Build and link the Diligent D3D12 backend in Debug and Release CI
