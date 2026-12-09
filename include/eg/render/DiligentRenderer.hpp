@@ -43,6 +43,7 @@ public:
                              std::intptr_t& result);
     ViewportTextureHandle ViewportTexture() const override;
     const char* ActiveBackend() const override;
+    const wchar_t* InitializationError() const;
     RendererStats Stats() const override;
 
 private:

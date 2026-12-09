@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <exception>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -244,6 +245,7 @@ public:
     Uint32 windowHeight = 0;
     Uint32 drawCalls = 0;
     bool initialized = false;
+    const wchar_t* initializationError = L"Renderer initialization did not complete.";
     std::filesystem::path shaderPath;
     std::filesystem::file_time_type shaderWriteTime{};
     std::chrono::steady_clock::time_point nextShaderPoll{};
@@ -270,14 +272,18 @@ public:
         shaderInfo.Desc = ShaderDesc{"EG scene vertex shader", SHADER_TYPE_VERTEX};
         shaderInfo.EntryPoint = "VSMain";
         device->CreateShader(shaderInfo, &newVertexShader);
-        if (!newVertexShader)
+        if (!newVertexShader) {
+            initializationError = L"Diligent could not compile the scene vertex shader.";
             return false;
+        }
 
         shaderInfo.Desc = ShaderDesc{"EG scene pixel shader", SHADER_TYPE_PIXEL};
         shaderInfo.EntryPoint = "PSMain";
         device->CreateShader(shaderInfo, &newPixelShader);
-        if (!newPixelShader)
+        if (!newPixelShader) {
+            initializationError = L"Diligent could not compile the scene pixel shader.";
             return false;
+        }
 
         constexpr LayoutElement layout[] = {
             {"ATTRIB", 0, 0, 3, VT_FLOAT32, False},
@@ -296,13 +302,17 @@ public:
         pipelineInfo.pPS = newPixelShader;
         pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
         device->CreateGraphicsPipelineState(pipelineInfo, &newPipeline);
-        if (!newPipeline)
+        if (!newPipeline) {
+            initializationError = L"Diligent could not create the scene graphics pipeline.";
             return false;
+        }
 
         IShaderResourceVariable* constantsVariable =
             newPipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "SceneConstants");
-        if (constantsVariable == nullptr)
+        if (constantsVariable == nullptr) {
+            initializationError = L"The scene pipeline is missing its SceneConstants binding.";
             return false;
+        }
         constantsVariable->Set(constants);
         return true;
     }
@@ -315,19 +325,26 @@ public:
         constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
         constantDesc.Usage = USAGE_DEFAULT;
         device->CreateBuffer(constantDesc, nullptr, &constants);
-        if (!constants) return false;
+        if (!constants) {
+            initializationError = L"Diligent could not create the scene constant buffer.";
+            return false;
+        }
 
         std::wstring executablePath(32768, L'\0');
         const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath.data(),
                                                     static_cast<DWORD>(executablePath.size()));
-        if (pathLength == 0 || pathLength >= executablePath.size())
+        if (pathLength == 0 || pathLength >= executablePath.size()) {
+            initializationError = L"Windows could not locate the editor executable path.";
             return false;
+        }
         executablePath.resize(pathLength);
         shaderPath = std::filesystem::path(executablePath).parent_path() /
             L"assets" / L"shaders" / L"scene.hlsl";
         std::string source;
-        if (!ReadShaderSource(source))
+        if (!ReadShaderSource(source)) {
+            initializationError = L"The scene shader is missing. Keep assets\\shaders\\scene.hlsl beside EGEngine.exe.";
             return false;
+        }
         RefCntAutoPtr<IShader> newVertexShader;
         RefCntAutoPtr<IShader> newPixelShader;
         RefCntAutoPtr<IPipelineState> newPipeline;
@@ -343,25 +360,39 @@ public:
         std::vector<Vertex> vertices;
         std::vector<Uint32> indices;
         BuildCube(vertices, indices);
-        if (!CreateMesh(device, vertices, indices, cube))
+        if (!CreateMesh(device, vertices, indices, cube)) {
+            initializationError = L"Diligent could not upload the cube mesh.";
             return false;
+        }
         vertices.clear();
         indices.clear();
         BuildCapsule(vertices, indices);
-        if (!CreateMesh(device, vertices, indices, capsule))
+        if (!CreateMesh(device, vertices, indices, capsule)) {
+            initializationError = L"Diligent could not upload the capsule mesh.";
             return false;
+        }
         vertices.clear();
         indices.clear();
         BuildSphere(vertices, indices);
-        if (!CreateMesh(device, vertices, indices, sphere)) return false;
+        if (!CreateMesh(device, vertices, indices, sphere)) {
+            initializationError = L"Diligent could not upload the sphere mesh.";
+            return false;
+        }
         vertices.clear();
         indices.clear();
         BuildPlane(vertices, indices);
-        if (!CreateMesh(device, vertices, indices, plane)) return false;
+        if (!CreateMesh(device, vertices, indices, plane)) {
+            initializationError = L"Diligent could not upload the plane mesh.";
+            return false;
+        }
         vertices.clear();
         indices.clear();
         BuildCylinder(vertices, indices);
-        return CreateMesh(device, vertices, indices, cylinder);
+        if (!CreateMesh(device, vertices, indices, cylinder)) {
+            initializationError = L"Diligent could not upload the cylinder mesh.";
+            return false;
+        }
+        return true;
     }
 
     void ReloadShaderIfChanged()
@@ -466,22 +497,30 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
                                   std::uint32_t height)
 {
     Shutdown();
+    m_impl->initializationError = L"Renderer initialization failed before a stage was reported.";
     if (window == nullptr || width == 0 || height == 0)
+    {
+        m_impl->initializationError = L"The editor window has an invalid size or handle.";
         return false;
+    }
     m_impl->window = window;
 
     IDeviceContext* immediateContext = nullptr;
     if (m_impl->backend == DiligentBackend::Direct3D12) {
         m_impl->factoryD3D12 = GetEngineFactoryD3D12();
-        if (m_impl->factoryD3D12 == nullptr)
+        if (m_impl->factoryD3D12 == nullptr) {
+            m_impl->initializationError = L"The Diligent Direct3D 12 factory is unavailable.";
             return false;
+        }
         EngineD3D12CreateInfo engineInfo;
         m_impl->factoryD3D12->CreateDeviceAndContextsD3D12(engineInfo, &m_impl->device,
                                                             &immediateContext);
     } else {
         m_impl->factoryD3D11 = GetEngineFactoryD3D11();
-        if (m_impl->factoryD3D11 == nullptr)
+        if (m_impl->factoryD3D11 == nullptr) {
+            m_impl->initializationError = L"The Diligent Direct3D 11 factory is unavailable.";
             return false;
+        }
         EngineD3D11CreateInfo engineInfo;
         engineInfo.GraphicsAPIVersion = {11, 0};
         m_impl->factoryD3D11->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device,
@@ -489,6 +528,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     }
     m_impl->context.Attach(immediateContext);
     if (!m_impl->device || !m_impl->context) {
+        m_impl->initializationError = L"Diligent could not create the Direct3D device or immediate context. Update the graphics driver and confirm Direct3D 11 is available.";
         Shutdown();
         return false;
     }
@@ -506,8 +546,17 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         m_impl->factoryD3D11->CreateSwapChainD3D11(m_impl->device, m_impl->context,
             swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
     }
-    if (!m_impl->swapChain || !m_impl->CreatePipeline() ||
-        !m_impl->CreateViewportTargets(width, height)) {
+    if (!m_impl->swapChain) {
+        m_impl->initializationError = L"Diligent could not attach a Direct3D swap chain to the editor window.";
+        Shutdown();
+        return false;
+    }
+    if (!m_impl->CreatePipeline()) {
+        Shutdown();
+        return false;
+    }
+    if (!m_impl->CreateViewportTargets(width, height)) {
+        m_impl->initializationError = L"Diligent could not create the 3D viewport render targets.";
         Shutdown();
         return false;
     }
@@ -516,11 +565,17 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         m_impl->imgui = Diligent::ImGuiImplWin32::Create(
             Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
             static_cast<HWND>(window));
+    } catch (const std::exception&) {
+        m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization threw an exception.";
+        Shutdown();
+        return false;
     } catch (...) {
+        m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization failed unexpectedly.";
         Shutdown();
         return false;
     }
     if (!m_impl->imgui) {
+        m_impl->initializationError = L"Diligent could not create the Dear ImGui renderer.";
         Shutdown();
         return false;
     }
@@ -747,6 +802,11 @@ ViewportTextureHandle DiligentRenderer::ViewportTexture() const
 const char* DiligentRenderer::ActiveBackend() const
 {
     return DiligentBackendName(m_impl->backend);
+}
+
+const wchar_t* DiligentRenderer::InitializationError() const
+{
+    return m_impl->initializationError;
 }
 
 RendererStats DiligentRenderer::Stats() const

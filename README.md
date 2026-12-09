@@ -80,6 +80,8 @@ GitHub Actions builds a Windows x64 editor executable whenever changes are pushe
 
 Both configurations are development builds retained by GitHub Actions for 14 days. The Debug artifact is intended for debugging; the Release artifact is optimized. Neither is a stable release.
 
+If startup stops after choosing a backend, the editor shows the failing initialization stage. It also writes a diagnostic log to `%TEMP%\EGEngine-startup.log`; include that file when reporting a startup problem.
+
 You can also run the same workflow manually from the **Actions** tab by choosing **Build Windows Editor** and selecting **Run workflow**.
 
 ### Requirements
