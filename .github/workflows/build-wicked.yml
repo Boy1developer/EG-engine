@@ -24,7 +24,24 @@ jobs:
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DEG_ENGINE_USE_WICKED=ON
 
       - name: Build editor
-        run: cmake --build build --config Release --target eg_wicked_editor --parallel
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target eg_wicked_editor --parallel 2>&1 |
+            Tee-Object -FilePath build-editor.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Job logs need authentication to download, but check-run annotations are public, so a
+      # failing build re-publishes its compiler errors as annotations for review.
+      - name: Report build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path build-editor.log) {
+            Select-String -Path build-editor.log -Pattern 'error [A-Z]+[0-9]+|error:|fatal error' |
+              Select-Object -First 20 |
+              ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            Get-Content build-editor.log -Tail 40 | ForEach-Object { Write-Host $_ }
+          }
 
       - name: Build and run tests
         run: |
