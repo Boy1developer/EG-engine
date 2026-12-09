@@ -791,4 +791,3 @@ void EditorPanels::DrawProperties(Scene& scene)
 }
 
 } // namespace eg::editor
-
