@@ -572,9 +572,7 @@ ViewportTextureHandle DiligentRenderer::ViewportTexture() const
 
 const char* DiligentRenderer::ActiveBackend() const
 {
-    return m_impl->backend == DiligentBackend::Direct3D12
-        ? "Diligent Engine / Direct3D 12"
-        : "Diligent Engine / Direct3D 11";
+    return DiligentBackendName(m_impl->backend);
 }
 
 RendererStats DiligentRenderer::Stats() const

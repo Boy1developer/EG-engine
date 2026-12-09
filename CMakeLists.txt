@@ -203,7 +203,7 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(eg_engine_renderer_guard_tests tests/RendererGuardTests.cpp)
-    target_link_libraries(eg_engine_renderer_guard_tests PRIVATE eg_diligent_renderer)
+    target_include_directories(eg_engine_renderer_guard_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
     add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
 endif()

@@ -12,6 +12,13 @@ enum class DiligentBackend : std::uint8_t {
     Direct3D12,
 };
 
+constexpr const char* DiligentBackendName(DiligentBackend backend)
+{
+    return backend == DiligentBackend::Direct3D12
+        ? "Diligent Engine / Direct3D 12"
+        : "Diligent Engine / Direct3D 11";
+}
+
 class DiligentRenderer final : public IRenderer {
 public:
     explicit DiligentRenderer(DiligentBackend backend = DiligentBackend::Direct3D11);
