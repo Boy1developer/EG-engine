@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, Play/Pause/Resume/Stop with a fixed-step scene copy, persistent recent scenes, a projected viewport grid, FPS/frame-time/draw-call/backend stats, a Console/Log panel, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole/core renderer. D3D11 is the default backend; D3D12 is selectable and both backends are built in CI. Interactive D3D12 runtime validation and renderer hardening remain outstanding. Jolt physics and Event Sheet scripting remain future work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation run through Diligent Engine’s Direct3D 11 backend. Cubes, capsules, and the other supported primitives render in the viewport with editable material colors. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo, Play/Pause/Resume/Stop with a fixed-step scene copy, persistent recent scenes, a projected viewport grid, FPS/frame-time/draw-call/backend stats, and a Console/Log panel. Its workspace panels are resolution-aware and resizable. The editor camera supports fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole renderer. D3D11 is the default backend; D3D12 is selectable and both backends build in CI, while interactive D3D12 validation remains outstanding. Jolt physics and Event Sheet scripting remain future work.
 
 ---
 
@@ -47,13 +47,14 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Right-click the object list to add an object. New objects start at `(0, 0, 0)` with unit scale and become selected automatically.
 - The properties panel edits the object name and its position, rotation, and size on the X, Y, and Z axes; the Material section edits base color and roughness.
 - Click a mesh in the viewport to select it; Ctrl/Shift selection is available for working with multiple objects, and the object list and properties inspector stay synchronized.
+- Resize the Objects, Scene, and Properties panels by dragging their vertical dividers. Drag the divider above Console / Log to change its height. Panel widths adapt to the editor window, and toolbar controls wrap only when the available width requires it.
 - Use the Q/Hand, W/Move, E/Rotate, R/Scale, and T/Universal toolbar tools; Local/Global space, Pivot/Center options, and configurable transform snapping are available.
 - Select multiple objects with Ctrl-click or a Shift range in the hierarchy, or drag a box in the viewport; transform the selection together.
 - Undo/redo transform drags, object creation, deletion, duplication, and inspector edits with Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z). Ctrl+D duplicates the selection and Delete removes it.
-- Right mouse + WASD flies the camera; Q/E move vertically, Shift increases speed, and Ctrl/Alt slows down. Scroll while flying adjusts speed; the viewport shows the updated speed briefly.
+- Right mouse + WASD flies the camera; A/D strafe left/right on screen, Q/E move vertically, Shift increases speed, and Ctrl/Alt slows down. Scroll while flying adjusts speed; the viewport shows the updated speed briefly.
 - Alt+left mouse orbits around the pivot, middle mouse pans, and scroll zooms when not flying. The Q/Hand tool uses left-drag to pan.
 - Press F to smoothly focus the selected object; double-click its hierarchy row to focus it. Press P or use the toolbar to switch between perspective and orthographic projection.
-- Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable; horizontal and vertical mouse-look can be inverted independently.
+- Use the View Gizmo in the viewport corner to manipulate camera orientation. Camera speed, acceleration, smoothing, FOV, clip planes, orthographic size, and input sensitivities are configurable. Horizontal mouse-look is inverted by default; horizontal and vertical directions can be inverted independently in Camera Settings.
 - Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact. Scene format v3 stores hierarchy and material values and continues to load v1/v2 documents. Successfully saved or loaded scenes appear in a persistent, validated list of up to ten recent files.
 - Play runs a separate runtime scene copy on a bounded fixed 60 Hz clock; Pause/Resume control updates, and Stop discards the copy to restore the untouched edit scene. Runtime callbacks receive the fixed delta time, with elapsed simulation time and tick count available.
 - The editor content fills the application window without an extra titled ImGui window.
@@ -69,7 +70,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene/profiler CTest checks. It uploads separate Debug and Release editor artifacts, each with the runtime shader.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene, editor history, camera input, runtime, recent scene, and profiler CTest checks. It uploads separate Debug and Release editor artifacts, each with the runtime shader.
 
 ### Download the GitHub build
 
@@ -148,7 +149,7 @@ The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/s
 | `resources/` | Windows icon resource template |
 | `scripts/` | Local build helper |
 | `CMakeLists.txt` | CMake targets, pinned dependencies, strict project warnings, and CTest configuration |
-| `tests/` | Dependency-free scene and transform-history smoke tests |
+| `tests/` | Dependency-free scene, camera input, runtime, serialization, and editor-history smoke tests |
 
 ---
 
@@ -166,6 +167,8 @@ The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/s
 - [x] Bounded undo/redo history for completed gizmo transform operations
 - [x] Perspective/orthographic camera modes, camera settings, focus, and View Gizmo
 - [x] Fly, orbit, pan, and zoom editor-camera controls with raw mouse capture during fly
+- [x] Screen-relative A/D strafe and independently configurable horizontal/vertical mouse-look direction
+- [x] Resolution-aware editor panel layout, draggable panel/Console splitters, and width-aware toolbar wrapping
 - [x] Duplicate and delete selected objects
 - [x] Dear ImGui object list and properties panel
 - [x] Zig and CMake build path without Visual Studio
