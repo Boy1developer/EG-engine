@@ -1,5 +1,6 @@
 #include "EGApp.hpp"
 
+#include "BootLog.hpp"
 #include "EditorIcons.hpp"
 #include "EditorTheme.hpp"
 #include "WickedImGui.hpp"
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -92,6 +94,8 @@ EditorApp::~EditorApp() {
 }
 
 void EditorApp::Initialize() {
+    BootLog("Initialize: enter");
+
     // Keep the engine log next to the executable: the Output panel shows the same text, but a
     // file survives a crash and can be attached to a bug report.
     wi::backlog::SetLogFile("eg_engine.log");
@@ -108,6 +112,7 @@ void EditorApp::Initialize() {
     io.IniFilename = kLayoutFile;
     ImGui::StyleColorsDark();
     ApplyEditorTheme();
+    BootLog("Initialize: ImGui context created");
 
     // Default UI font plus the icon font merged into it.
     io.Fonts->AddFontDefault();
@@ -117,12 +122,26 @@ void EditorApp::Initialize() {
         config.PixelSnapH = true;
         config.GlyphMinAdvanceX = kIconFontSize;
         static const ImWchar icon_ranges[] = {0xF000, 0xF8FF, 0};
-        io.Fonts->AddFontFromFileTTF("fa-solid-900.ttf", kIconFontSize, &config, icon_ranges);
+        if (io.Fonts->AddFontFromFileTTF("fa-solid-900.ttf", kIconFontSize, &config, icon_ranges) == nullptr)
+            BootLog("Initialize: icon font was rejected");
+        else
+            BootLog("Initialize: icon font merged");
+    } else {
+        BootLog("Initialize: icon font file missing");
     }
 
     ImGui_ImplWin32_Init(window);
+    BootLog("Initialize: ImGui win32 backend ready");
 
+    // Wicked starts initializing its systems on worker threads and returns immediately. The
+    // window shows its log screen until that finishes; StartEditor() is called from the first
+    // Compose() after it is done.
     wi::Application::Initialize();
+    BootLog("Initialize: Wicked initialization started");
+}
+
+void EditorApp::StartEditor() {
+    BootLog("StartEditor: enter");
 
     // Hide Wicked's built-in overlays; EG draws its own panels.
     infoDisplay.active = false;
@@ -131,18 +150,41 @@ void EditorApp::Initialize() {
     infoDisplay.resolution = false;
     infoDisplay.heap_allocation_counter = false;
 
-    ImGuiRendererInit();
+    const bool imgui_ok = ImGuiRendererInit();
     imguiReady_ = true;
+    BootLog(imgui_ok ? "StartEditor: ImGui renderer ready" : "StartEditor: ImGui renderer FAILED");
 
     renderer_.init(canvas);
     renderer_.Load();
+    BootLog("StartEditor: render path loaded");
 
     wi::backlog::Lock();
     ActivatePath(&renderer_);
+    BootLog("StartEditor: editor path activated");
 }
 
 void EditorApp::Compose(wi::graphics::CommandList cmd) {
     wi::Application::Compose(cmd);
+
+    if (!editorStarted_) {
+        static const auto boot_time = std::chrono::steady_clock::now();
+        if (!wi::initializer::IsInitializeFinished()) {
+            // Do not hang on the log screen forever if a Wicked subsystem never reports ready.
+            if (std::chrono::steady_clock::now() - boot_time < std::chrono::seconds(30))
+                return;  // Wicked is drawing its log screen; there is no active path yet.
+            BootLog("Compose: Wicked initialization did not finish in 30 seconds, starting anyway");
+        }
+        StartEditor();
+        editorStarted_ = true;
+        return;  // The first Dear ImGui frame starts from the render path update.
+    }
+
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        BootLog("Compose: first frame");
+    }
+
     ImGui::Render();
     ImGuiRendererRender(cmd);
 }
@@ -153,7 +195,9 @@ void EditorRenderPath::Load() {
     wi::eventhandler::SetVSync(true);
     setFXAAEnabled(true);
     BuildStarterScene();
+    BootLog("Load: starter scene built");
     RenderPath3D::Load();
+    BootLog("Load: RenderPath3D::Load returned");
 }
 
 void EditorRenderPath::BuildStarterScene() {
@@ -730,6 +774,12 @@ void EditorRenderPath::DrawStatsPanel() {
 }
 
 void EditorRenderPath::Update(float dt) {
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        BootLog("Update: first editor frame");
+    }
+
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
 

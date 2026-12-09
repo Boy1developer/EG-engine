@@ -52,8 +52,14 @@ public:
     void Compose(wi::graphics::CommandList cmd) override;
 
 private:
+    // Creating GPU resources and the render path while Wicked is still initializing its systems
+    // on worker threads races with them, so that work is deferred until the engine reports
+    // that initialization finished.
+    void StartEditor();
+
     EditorRenderPath renderer_;
     bool imguiReady_ = false;
+    bool editorStarted_ = false;
 };
 
 }  // namespace eg::wicked

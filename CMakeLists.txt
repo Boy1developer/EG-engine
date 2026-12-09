@@ -207,6 +207,7 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
 
     add_executable(eg_wicked_editor WIN32
         src/wicked/WinMain.cpp
+        src/wicked/BootLog.cpp
         src/wicked/EGApp.cpp
         src/wicked/EditorTheme.cpp
         src/wicked/WickedImGui.cpp

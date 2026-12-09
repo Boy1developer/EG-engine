@@ -1,4 +1,5 @@
-// Windows entry point for the Wicked-based EG Engine editor.
+﻿// Windows entry point for the Wicked-based EG Engine editor.
+#include "BootLog.hpp"
 #include "EGApp.hpp"
 
 #include <imgui.h>
@@ -11,18 +12,6 @@
 
 namespace {
 eg::wicked::EditorApp g_app;
-
-std::filesystem::path g_boot_log_path;
-
-// Small breadcrumb log next to the exe. A crash inside a graphics driver kills the process
-// before anything can be reported, so each startup step is written to disk as it happens.
-void BootLog(const char* message) {
-    if (g_boot_log_path.empty())
-        return;
-    std::ofstream log(g_boot_log_path, std::ios::app);
-    if (log)
-        log << message << '\n';
-}
 }
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -62,13 +51,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     const std::filesystem::path exeDirectory = std::filesystem::path(exePath).parent_path();
     SetCurrentDirectoryW(exeDirectory.c_str());
 
-    g_boot_log_path = exeDirectory / L"eg_boot.log";
+    const std::filesystem::path boot_log_path = exeDirectory / L"eg_boot.log";
     {
-        std::ofstream log(g_boot_log_path, std::ios::trunc);
+        std::ofstream log(boot_log_path, std::ios::trunc);
         if (log)
             log << "EG Engine boot log\n";
     }
-    BootLog("working directory set");
+    eg::wicked::BootLogOpen(boot_log_path);
+    eg::wicked::BootLogInstallCrashHandler();
+    eg::wicked::BootLog("working directory set");
 
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
@@ -83,7 +74,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     if (!explicit_backend)
         arguments += L" dx12";
     wi::arguments::Parse(arguments.c_str());
-    BootLog(explicit_backend && arguments.find(L"vulkan") != std::wstring::npos ? "backend: vulkan"
+    eg::wicked::BootLog(explicit_backend && arguments.find(L"vulkan") != std::wstring::npos ? "backend: vulkan"
                                                                                : "backend: dx12");
 
     WNDCLASSEXW windowClass = {};
@@ -98,16 +89,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
     HWND window = CreateWindowW(windowClass.lpszClassName, L"EG Engine", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0, 1600,
                                 900, nullptr, nullptr, instance, nullptr);
     if (!window) {
-        BootLog("window creation failed");
+        eg::wicked::BootLog("window creation failed");
         return 1;
     }
-    BootLog("window created");
+    eg::wicked::BootLog("window created");
 
     g_app.allow_hdr = false;  // Dear ImGui does not support HDR output.
     g_app.SetWindow(window);
     ShowWindow(window, showCommand);
     UpdateWindow(window);
-    BootLog("entering main loop");
+    eg::wicked::BootLog("entering main loop");
 
     MSG message = {};
     bool first_frame_done = false;
@@ -119,10 +110,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ LPWSTR c
             g_app.Run();
             if (!first_frame_done) {
                 first_frame_done = true;
-                BootLog("first frame submitted");
+                eg::wicked::BootLog("first frame submitted");
             }
         }
     }
-    BootLog("main loop exited");
+    eg::wicked::BootLog("main loop exited");
     return static_cast<int>(message.wParam);
 }
