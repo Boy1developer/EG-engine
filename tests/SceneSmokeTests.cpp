@@ -86,6 +86,27 @@ void TestEditorCameraMouseDirection()
     camera.Update(input);
     Check(camera.Yaw() < 0.0F,
           "editor orbit camera uses the selected horizontal mouse direction");
+
+    camera.Reset();
+    camera.Settings().smoothing = false;
+    input = {};
+    input.deltaTime = 0.1F;
+    input.viewportHovered = true;
+    input.rightPressed = true;
+    input.rightDown = true;
+    input.moveLeft = true;
+    camera.Update(input);
+    Check(camera.Position().x > 0.0F,
+          "A moves the editor camera left on screen when looking down negative Z");
+
+    camera.Reset();
+    camera.Settings().smoothing = false;
+    input.rightPressed = true;
+    input.moveLeft = false;
+    input.moveRight = true;
+    camera.Update(input);
+    Check(camera.Position().x < 0.0F,
+          "D moves the editor camera right on screen when looking down negative Z");
 }
 
 void TestRuntimeSession()

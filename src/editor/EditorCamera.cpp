@@ -50,16 +50,18 @@ Vec3 EditorCamera::Forward() const
 
 Vec3 EditorCamera::Right() const
 {
-    return Normalize({std::cos(m_yaw), 0.0F, std::sin(m_yaw)});
+    // XMMatrixLookToLH uses cross(up, forward) for screen-right. The editor camera
+    // looks down -Z at yaw zero, so its screen-right world direction is -X.
+    return Normalize({-std::cos(m_yaw), 0.0F, -std::sin(m_yaw)});
 }
 
 Vec3 EditorCamera::Up() const
 {
     const Vec3 forward = Forward();
     const Vec3 right = Right();
-    return Normalize({right.y * forward.z - right.z * forward.y,
-                      right.z * forward.x - right.x * forward.z,
-                      right.x * forward.y - right.y * forward.x});
+    return Normalize({forward.y * right.z - forward.z * right.y,
+                      forward.z * right.x - forward.x * right.z,
+                      forward.x * right.y - forward.y * right.x});
 }
 
 void EditorCamera::SetSpeed(const float speed)

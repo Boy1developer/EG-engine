@@ -19,6 +19,7 @@
 #include <GraphicsTypes.h>
 #include <PipelineState.h>
 #include <RenderDevice.h>
+#include <ShaderResourceBinding.h>
 #include <SwapChain.h>
 #include <Texture.h>
 #include <TextureView.h>
@@ -228,6 +229,7 @@ public:
     RefCntAutoPtr<IShader> vertexShader;
     RefCntAutoPtr<IShader> pixelShader;
     RefCntAutoPtr<IPipelineState> pipeline;
+    RefCntAutoPtr<IShaderResourceBinding> sceneResources;
     RefCntAutoPtr<IBuffer> constants;
     RefCntAutoPtr<ITexture> viewportColor;
     RefCntAutoPtr<ITextureView> viewportTarget;
@@ -262,7 +264,8 @@ public:
 
     bool BuildPipeline(std::string_view source, RefCntAutoPtr<IShader>& newVertexShader,
                        RefCntAutoPtr<IShader>& newPixelShader,
-                       RefCntAutoPtr<IPipelineState>& newPipeline)
+                       RefCntAutoPtr<IPipelineState>& newPipeline,
+                       RefCntAutoPtr<IShaderResourceBinding>& newSceneResources)
     {
         ShaderCreateInfo shaderInfo;
         const std::string sourceStorage(source);
@@ -318,6 +321,11 @@ public:
             return false;
         }
         constantsVariable->Set(constants);
+        newPipeline->CreateShaderResourceBinding(&newSceneResources, true);
+        if (!newSceneResources) {
+            initializationError = L"Diligent could not bind the scene constant buffer.";
+            return false;
+        }
         return true;
     }
 
@@ -354,11 +362,14 @@ public:
         RefCntAutoPtr<IShader> newVertexShader;
         RefCntAutoPtr<IShader> newPixelShader;
         RefCntAutoPtr<IPipelineState> newPipeline;
-        if (!BuildPipeline(source, newVertexShader, newPixelShader, newPipeline))
+        RefCntAutoPtr<IShaderResourceBinding> newSceneResources;
+        if (!BuildPipeline(source, newVertexShader, newPixelShader, newPipeline,
+                           newSceneResources))
             return false;
         vertexShader = std::move(newVertexShader);
         pixelShader = std::move(newPixelShader);
         pipeline = std::move(newPipeline);
+        sceneResources = std::move(newSceneResources);
         std::error_code error;
         shaderWriteTime = std::filesystem::last_write_time(shaderPath, error);
         if (error) shaderWriteTime = {};
@@ -415,8 +426,10 @@ public:
         RefCntAutoPtr<IShader> newVertexShader;
         RefCntAutoPtr<IShader> newPixelShader;
         RefCntAutoPtr<IPipelineState> newPipeline;
+        RefCntAutoPtr<IShaderResourceBinding> newSceneResources;
         if (!ReadShaderSource(source) ||
-            !BuildPipeline(source, newVertexShader, newPixelShader, newPipeline)) {
+            !BuildPipeline(source, newVertexShader, newPixelShader, newPipeline,
+                           newSceneResources)) {
             OutputDebugStringW(L"EG Engine: shader reload failed; keeping the active pipeline.\n");
             nextShaderPoll = now + std::chrono::seconds(2);
             return;
@@ -426,6 +439,7 @@ public:
         vertexShader = std::move(newVertexShader);
         pixelShader = std::move(newPixelShader);
         pipeline = std::move(newPipeline);
+        sceneResources = std::move(newSceneResources);
         shaderWriteTime = currentWriteTime;
         OutputDebugStringW(L"EG Engine: scene shader reloaded successfully.\n");
     }
@@ -721,6 +735,8 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
             object.material.color.z, object.material.roughness};
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        m_impl->context->CommitShaderResources(m_impl->sceneResources,
+            RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
         const MeshData& mesh = object.type == eg::ObjectType::Cube ? m_impl->cube
             : object.type == eg::ObjectType::Sphere ? m_impl->sphere
@@ -800,6 +816,7 @@ void DiligentRenderer::Shutdown()
     m_impl->plane = {};
     m_impl->cylinder = {};
     m_impl->constants.Release();
+    m_impl->sceneResources.Release();
     m_impl->pipeline.Release();
     m_impl->pixelShader.Release();
     m_impl->vertexShader.Release();
