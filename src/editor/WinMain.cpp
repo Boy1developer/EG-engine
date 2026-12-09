@@ -15,23 +15,137 @@ eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::editor::EditorPanels* g_editor = nullptr;
 bool g_cursorCaptured = false;
 
-eg::render::DiligentBackend SelectRendererBackend(const wchar_t* commandLine)
+bool TrySelectRendererBackend(const wchar_t* commandLine,
+                             eg::render::DiligentBackend& backend)
 {
+    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d11") != nullptr) {
+        backend = eg::render::DiligentBackend::Direct3D11;
+        return true;
+    }
+    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d12") != nullptr) {
+        backend = eg::render::DiligentBackend::Direct3D12;
+        return true;
+    }
+
     constexpr DWORD kBackendBufferCapacity = 32;
     wchar_t configuredBackend[kBackendBufferCapacity]{};
     const DWORD length = GetEnvironmentVariableW(L"EG_ENGINE_RENDERER_BACKEND",
                                                   configuredBackend,
                                                   kBackendBufferCapacity);
-    eg::render::DiligentBackend backend = eg::render::DiligentBackend::Direct3D11;
-    if (length > 0 && length < kBackendBufferCapacity &&
-        _wcsicmp(configuredBackend, L"D3D12") == 0)
-        backend = eg::render::DiligentBackend::Direct3D12;
-
-    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d11") != nullptr)
+    if (length == 0 || length >= kBackendBufferCapacity)
+        return false;
+    if (_wcsicmp(configuredBackend, L"D3D11") == 0) {
         backend = eg::render::DiligentBackend::Direct3D11;
-    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d12") != nullptr)
+        return true;
+    }
+    if (_wcsicmp(configuredBackend, L"D3D12") == 0) {
         backend = eg::render::DiligentBackend::Direct3D12;
-    return backend;
+        return true;
+    }
+    return false;
+}
+
+struct BackendPickerState {
+    eg::render::DiligentBackend backend = eg::render::DiligentBackend::Direct3D11;
+    bool accepted = false;
+    bool done = false;
+};
+
+constexpr int kChooseD3D11 = 1001;
+constexpr int kChooseD3D12 = 1002;
+
+LRESULT CALLBACK BackendPickerProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    auto* state = reinterpret_cast<BackendPickerState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        state = static_cast<BackendPickerState*>(create->lpCreateParams);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+    }
+
+    switch (message) {
+    case WM_CREATE: {
+        const HINSTANCE instance = GetModuleHandleW(nullptr);
+        HWND label = CreateWindowExW(0, L"STATIC",
+            L"Choose the graphics backend for this editor session:",
+            WS_CHILD | WS_VISIBLE, 24, 22, 390, 28, window, nullptr, instance, nullptr);
+        HWND d3d11 = CreateWindowExW(0, L"BUTTON", L"Direct3D 11 (Recommended)",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            24, 76, 185, 42, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChooseD3D11)), instance, nullptr);
+        HWND d3d12 = CreateWindowExW(0, L"BUTTON", L"Direct3D 12",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            224, 76, 185, 42, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kChooseD3D12)), instance, nullptr);
+        const HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessageW(d3d11, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SendMessageW(d3d12, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        SetFocus(d3d11);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (state != nullptr && (LOWORD(wParam) == kChooseD3D11 || LOWORD(wParam) == kChooseD3D12)) {
+            state->backend = LOWORD(wParam) == kChooseD3D12
+                ? eg::render::DiligentBackend::Direct3D12
+                : eg::render::DiligentBackend::Direct3D11;
+            state->accepted = true;
+            state->done = true;
+            DestroyWindow(window);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if (state != nullptr) state->done = true;
+        DestroyWindow(window);
+        return 0;
+    case WM_DESTROY:
+        if (state != nullptr) state->done = true;
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+bool ChooseRendererBackend(const wchar_t* commandLine,
+                           eg::render::DiligentBackend& backend)
+{
+    if (TrySelectRendererBackend(commandLine, backend))
+        return true;
+
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    const wchar_t className[] = L"EGEngineBackendPickerWindow";
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = BackendPickerProcedure;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(static_cast<INT_PTR>(COLOR_BTNFACE + 1));
+    windowClass.lpszClassName = className;
+    if (RegisterClassExW(&windowClass) == 0)
+        return false;
+
+    BackendPickerState state{};
+    constexpr int width = 440;
+    constexpr int height = 170;
+    const int x = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
+    const int y = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
+    HWND picker = CreateWindowExW(WS_EX_DLGMODALFRAME, className,
+        L"EG Engine - Choose Renderer", WS_CAPTION | WS_SYSMENU,
+        x, y, width, height, nullptr, nullptr, instance, &state);
+    if (picker != nullptr) {
+        ShowWindow(picker, SW_SHOW);
+        UpdateWindow(picker);
+        MSG message{};
+        while (!state.done && GetMessageW(&message, nullptr, 0, 0) > 0) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    UnregisterClassW(className, instance);
+    if (!state.accepted)
+        return false;
+    backend = state.backend;
+    return true;
 }
 
 LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -113,6 +227,10 @@ void UpdateMouseCapture(HWND window, bool captureMouse)
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
+    eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
+    if (!ChooseRendererBackend(commandLine, selectedBackend))
+        return 0;
+
     const wchar_t* className = L"EGEngineEditorWindow";
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
@@ -139,7 +257,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 
     RECT client{};
     GetClientRect(window, &client);
-    eg::render::DiligentRenderer renderer(SelectRendererBackend(commandLine));
+    eg::render::DiligentRenderer renderer(selectedBackend);
     g_renderer = &renderer;
     if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
                              static_cast<std::uint32_t>(client.bottom - client.top))) {
