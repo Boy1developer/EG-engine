@@ -69,13 +69,13 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene CTest checks before uploading the Release executable.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene/profiler CTest checks. It uploads separate Debug and Release editor artifacts.
 
 ### Download the GitHub build
 
 1. Open the [Actions page](https://github.com/Boy1developer/EG-engine/actions).
 2. Select the latest successful **Build Windows Editor** run.
-3. Download the `EGEngine-windows-x64` artifact and unzip it.
+3. Download either `EGEngine-windows-x64-Debug` or `EGEngine-windows-x64-Release` and unzip it.
 4. Run `EGEngine.exe`.
 
 The artifact is a development build retained by GitHub Actions for 14 days. It is not a stable release.
@@ -170,6 +170,7 @@ The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/s
 - [x] Windows CI smoke tests for scene creation, serialization, fixed-step runtime/Pause semantics, recent scenes, and editor-history undo/redo
 - [x] CMake link-graph guard and CTest assertion that Diligent is the only renderer
 - [x] Add a projected world grid, viewport performance/backend overlay, and editor Console/Log panel
+- [x] Add rolling frame-time average/p95 and a 1000-cube profiling scene
 
 **Planned**
 
@@ -186,7 +187,7 @@ The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/s
 - [x] Hot reload scene shader edits with safe Diligent pipeline replacement
 - [ ] Hot reload mesh and texture assets without restarting the editor
 - [ ] Validate D3D12 interactively and continue renderer production hardening
-- [ ] Upload Debug and Release editor artifacts in CI
+- [x] Upload separate Debug and Release editor artifacts in CI
 - [x] Build and link the Diligent D3D12 backend in Debug and Release CI
 - [ ] Connect Jolt Physics to scene objects
 - [x] Save and load versioned JSON scenes with validation and stable object IDs
