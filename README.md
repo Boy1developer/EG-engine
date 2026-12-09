@@ -22,7 +22,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 
 </div>
 
-> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole/core renderer. D3D11 is the default backend; D3D12 is selectable and both backends are built in CI. Interactive D3D12 runtime validation and renderer hardening remain outstanding. Jolt physics and Event Sheet scripting remain future work.
+> **📌 Project status:** EG Engine is an early prototype. The Windows editor’s scene viewport and Dear ImGui presentation now run through the initial Diligent Engine Direct3D 11 backend. The editor supports object picking, ImGuizmo transform tools, multi-selection, undo/redo for gizmo transforms, Play/Pause/Resume/Stop with a fixed-step scene copy, persistent recent scenes, and a standalone editor camera with fly, orbit, pan, zoom, focus, and perspective/orthographic views. Diligent is the sole/core renderer. D3D11 is the default backend; D3D12 is selectable and both backends are built in CI. Interactive D3D12 runtime validation and renderer hardening remain outstanding. Jolt physics and Event Sheet scripting remain future work.
 
 ---
 
@@ -69,7 +69,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. D3D11 is the default backend; D3D12 is selectable at launch. The Windows workflow builds both Diligent backend libraries in Debug and Release and runs scene/editor-history smoke tests with CTest before uploading the Release executable.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. D3D11 is the default backend; D3D12 is selectable at launch. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene CTest checks before uploading the Release executable.
 
 ### Download the GitHub build
 
@@ -167,7 +167,8 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Dear ImGui object list and properties panel
 - [x] Zig and CMake build path without Visual Studio
 - [x] GitHub Actions dependency caching and strict warnings on project-owned targets
-- [x] Windows CI smoke tests for scene creation, serialization, fixed-step timing, and scene/editor-history undo/redo
+- [x] Windows CI smoke tests for scene creation, serialization, fixed-step runtime/Pause semantics, recent scenes, and editor-history undo/redo
+- [x] CMake link-graph guard and CTest assertion that Diligent is the only renderer
 
 **Planned**
 
@@ -181,10 +182,12 @@ The local build produces `EGEngine.exe` along with the `eg_engine_core`, `eg_img
 - [x] Integrate the initial Diligent Engine Direct3D 11 backend into the editor viewport and ImGui frame loop
 - [x] Add runtime Diligent D3D11/D3D12 backend selection
 - [ ] Validate D3D12 interactively and harden renderer lifecycle
+- [ ] Upload Debug and Release editor artifacts in CI
 - [x] Build and link the Diligent D3D12 backend in Debug and Release CI
 - [ ] Connect Jolt Physics to scene objects
 - [x] Save and load versioned JSON scenes with validation and stable object IDs
-- [x] Add an Edit/Play split with a bounded fixed-timestep runtime scene copy
+- [x] Add an Edit/Play/Pause/Stop split with an isolated runtime scene copy and exposed fixed-delta callback
+- [x] Add persistent, validated recent-scene history (up to ten files)
 - [ ] Add Event Sheet editing
 - [ ] Add optional C++ scripting support
 - [ ] Add more object types and editor tools
