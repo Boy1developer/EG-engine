@@ -92,6 +92,10 @@ EditorApp::~EditorApp() {
 }
 
 void EditorApp::Initialize() {
+    // Keep the engine log next to the executable: the Output panel shows the same text, but a
+    // file survives a crash and can be attached to a bug report.
+    wi::backlog::SetLogFile("eg_engine.log");
+
 #ifdef EG_WICKED_SHADER_SOURCE_DIR
     // Wicked compiles its shaders at run time; point it at the sources inside the submodule.
     wi::renderer::SetShaderSourcePath(EG_WICKED_SHADER_SOURCE_DIR);

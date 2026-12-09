@@ -17,6 +17,53 @@ Sampler g_sampler;
 InputLayout g_inputLayout;
 PipelineState g_pso;
 
+// Compiles one of the two Dear ImGui shaders next to the executable with DXC, reusing the
+// bytecode a previous run cached. wi::renderer::LoadShader() is not used on purpose: with
+// embedded engine shaders it first reports "shader dump doesn't contain shader" for any shader
+// that is not part of the engine build, which reads like a fatal error in the Output panel even
+// though the runtime compile that follows succeeds.
+bool CompileImGuiShader(ShaderStage stage, const char* sourceFile, const char* binaryFile, Shader& shader) {
+    GraphicsDevice* device = GetDevice();
+    const std::string directory = wi::helper::GetCurrentPath() + "/";
+    const std::string binaryPath = directory + binaryFile;
+
+    if (wi::helper::FileExists(binaryPath) && !wi::shadercompiler::IsShaderOutdated(binaryPath)) {
+        wi::vector<uint8_t> bytecode;
+        if (wi::helper::FileRead(binaryPath, bytecode) && !bytecode.empty() &&
+            device->CreateShader(stage, bytecode.data(), bytecode.size(), &shader, "main")) {
+            return true;
+        }
+    }
+
+    wi::shadercompiler::CompilerInput input;
+    input.format = device->GetShaderFormat();
+    input.stage = stage;
+    input.entrypoint = "main";
+    input.shadersourcefilename = directory + sourceFile;
+    input.include_directories.push_back(directory);
+
+    wi::shadercompiler::CompilerOutput output;
+    wi::shadercompiler::Compile(input, output);
+
+    if (!output.IsValid()) {
+        wi::backlog::post("[EG] Dear ImGui shader failed to compile: " + input.shadersourcefilename + "\n" +
+                              output.error_message,
+                          wi::backlog::LogLevel::Error);
+        return false;
+    }
+    if (!output.error_message.empty())
+        wi::backlog::post(output.error_message, wi::backlog::LogLevel::Warning);
+
+    wi::shadercompiler::SaveShaderAndMetadata(binaryPath, output);
+
+    if (!device->CreateShader(stage, output.shaderdata, output.shadersize, &shader, "main")) {
+        wi::backlog::post("[EG] Could not create a Shader object for " + binaryPath,
+                          wi::backlog::LogLevel::Error);
+        return false;
+    }
+    return true;
+}
+
 bool CreateDeviceObjects() {
     ImGuiIO& io = ImGui::GetIO();
 
@@ -67,7 +114,10 @@ bool CreateDeviceObjects() {
     desc.rs = wi::renderer::GetRasterizerState(wi::enums::RSTYPE_DOUBLESIDED);
     desc.bs = wi::renderer::GetBlendState(wi::enums::BSTYPE_TRANSPARENT);
     desc.pt = PrimitiveTopology::TRIANGLELIST;
-    device->CreatePipelineState(&desc, &g_pso);
+    if (!device->CreatePipelineState(&desc, &g_pso)) {
+        wi::backlog::post("[EG] Could not create the Dear ImGui pipeline state.", wi::backlog::LogLevel::Error);
+        return false;
+    }
     return true;
 }
 
@@ -76,15 +126,18 @@ bool CreateDeviceObjects() {
 bool ImGuiRendererInit() {
     // ImGuiVS.hlsl / ImGuiPS.hlsl sit next to the executable (copied by CMake); the working
     // directory is set to the executable folder in WinMain.
-    const std::string shaderSourcePath = wi::renderer::GetShaderSourcePath();
-    wi::renderer::SetShaderSourcePath(wi::helper::GetCurrentPath() + "/");
-    wi::renderer::LoadShader(ShaderStage::VS, g_vs, "ImGuiVS.cso");
-    wi::renderer::LoadShader(ShaderStage::PS, g_ps, "ImGuiPS.cso");
-    wi::renderer::SetShaderSourcePath(shaderSourcePath);
+    const bool shaders_ready = CompileImGuiShader(ShaderStage::VS, "ImGuiVS.hlsl", "ImGuiVS.cso", g_vs) &&
+                               CompileImGuiShader(ShaderStage::PS, "ImGuiPS.hlsl", "ImGuiPS.cso", g_ps);
 
     ImGuiIO& io = ImGui::GetIO();
     io.BackendRendererName = "eg_wicked";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+
+    if (!shaders_ready) {
+        wi::backlog::post("[EG] The editor UI cannot be drawn without its shaders. Make sure ImGuiVS.hlsl, "
+                          "ImGuiPS.hlsl and dxcompiler.dll are next to EGEngine.exe.",
+                          wi::backlog::LogLevel::Error);
+    }
     return CreateDeviceObjects();
 }
 
