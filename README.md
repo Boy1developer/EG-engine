@@ -60,7 +60,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ### 🚧 Planned engine features
 
-- Interactive D3D12 runtime validation and production hardening.
+- Interactive D3D12 runtime validation and broader renderer production hardening.
 - Jolt Physics integration.
 - Event Sheet authoring and optional C++ scripting.
 - Additional object types.
@@ -185,7 +185,7 @@ The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/s
 - [x] Show a startup backend picker for normal launches before renderer initialization
 - [x] Hot reload scene shader edits with safe Diligent pipeline replacement
 - [ ] Hot reload mesh and texture assets without restarting the editor
-- [ ] Validate D3D12 interactively and harden renderer lifecycle
+- [ ] Validate D3D12 interactively and continue renderer production hardening
 - [ ] Upload Debug and Release editor artifacts in CI
 - [x] Build and link the Diligent D3D12 backend in Debug and Release CI
 - [ ] Connect Jolt Physics to scene objects

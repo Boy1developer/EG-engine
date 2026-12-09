@@ -14,6 +14,7 @@ constexpr int kIconResourceId = 101;
 eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::editor::EditorPanels* g_editor = nullptr;
 bool g_cursorCaptured = false;
+bool g_windowMinimized = false;
 
 bool TrySelectRendererBackend(const wchar_t* commandLine,
                              eg::render::DiligentBackend& backend)
@@ -181,12 +182,33 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
             while (ShowCursor(TRUE) < 0) {}
         }
         break;
-    case WM_SIZE:
-        if (g_renderer != nullptr && wParam != SIZE_MINIMIZED) {
+    case WM_SIZE: {
+        g_windowMinimized = wParam == SIZE_MINIMIZED;
+        if (g_renderer != nullptr && !g_windowMinimized) {
             const UINT width = static_cast<UINT>(LOWORD(lParam));
             const UINT height = static_cast<UINT>(HIWORD(lParam));
             if (width > 0 && height > 0)
                 g_renderer->Resize(width, height);
+        }
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+        SetWindowPos(window, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left, suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        const UINT dpi = HIWORD(wParam);
+        if (ImGui::GetCurrentContext() != nullptr)
+            ImGui::GetIO().FontGlobalScale = static_cast<float>(dpi) / 96.0F;
+        return 0;
+    }
+    case WM_DISPLAYCHANGE:
+        if (g_renderer != nullptr) {
+            RECT client{};
+            if (GetClientRect(window, &client) && client.right > client.left &&
+                client.bottom > client.top)
+                g_renderer->Resize(static_cast<UINT>(client.right),
+                                   static_cast<UINT>(client.bottom));
         }
         return 0;
     case WM_SYSCOMMAND:
@@ -227,6 +249,7 @@ void UpdateMouseCapture(HWND window, bool captureMouse)
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
     if (!ChooseRendererBackend(commandLine, selectedBackend))
         return 0;
@@ -302,6 +325,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         }
         if (!running)
             break;
+        if (g_windowMinimized) {
+            WaitMessage();
+            continue;
+        }
 
         renderer.BeginFrame();
         renderer.BeginUiFrame();

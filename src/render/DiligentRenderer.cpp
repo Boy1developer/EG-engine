@@ -10,6 +10,8 @@
 
 #include <EngineFactoryD3D12.h>
 #include <EngineFactoryD3D11.h>
+#include <RenderDeviceD3D11.h>
+#include <RenderDeviceD3D12.h>
 #include <DeviceContext.h>
 #include <GraphicsTypes.h>
 #include <PipelineState.h>
@@ -211,6 +213,9 @@ class DiligentRenderer::Impl {
 public:
     explicit Impl(const DiligentBackend selectedBackend) : backend(selectedBackend) {}
     DiligentBackend backend;
+    NativeWindowHandle window = nullptr;
+    std::chrono::steady_clock::time_point nextDeviceCheck{};
+    std::chrono::steady_clock::time_point nextRecoveryAttempt{};
     IEngineFactoryD3D11* factoryD3D11 = nullptr;
     IEngineFactoryD3D12* factoryD3D12 = nullptr;
     RefCntAutoPtr<IRenderDevice> device;
@@ -387,11 +392,12 @@ public:
 
     bool CreateViewportTargets(Uint32 newWidth, Uint32 newHeight)
     {
-        viewportTarget.Release();
-        viewportShaderView.Release();
-        viewportDepthView.Release();
-        viewportColor.Release();
-        viewportDepth.Release();
+        if (newWidth == 0 || newHeight == 0 || !device) return false;
+        RefCntAutoPtr<ITexture> newColor;
+        RefCntAutoPtr<ITextureView> newTarget;
+        RefCntAutoPtr<ITextureView> newShaderView;
+        RefCntAutoPtr<ITexture> newDepth;
+        RefCntAutoPtr<ITextureView> newDepthView;
 
         TextureDesc colorDesc;
         colorDesc.Name = "EG scene viewport color";
@@ -400,11 +406,10 @@ public:
         colorDesc.Height = newHeight;
         colorDesc.Format = TEX_FORMAT_RGBA8_UNORM;
         colorDesc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
-        device->CreateTexture(colorDesc, nullptr, &viewportColor);
-        if (!viewportColor)
-            return false;
-        viewportTarget = viewportColor->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
-        viewportShaderView = viewportColor->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        device->CreateTexture(colorDesc, nullptr, &newColor);
+        if (!newColor) return false;
+        newTarget = newColor->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+        newShaderView = newColor->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
 
         TextureDesc depthDesc;
         depthDesc.Name = "EG scene viewport depth";
@@ -413,17 +418,42 @@ public:
         depthDesc.Height = newHeight;
         depthDesc.Format = TEX_FORMAT_D32_FLOAT;
         depthDesc.BindFlags = BIND_DEPTH_STENCIL;
-        device->CreateTexture(depthDesc, nullptr, &viewportDepth);
-        if (!viewportDepth)
-            return false;
-        viewportDepthView = viewportDepth->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
-        if (!viewportTarget || !viewportShaderView || !viewportDepthView)
-            return false;
+        device->CreateTexture(depthDesc, nullptr, &newDepth);
+        if (!newDepth) return false;
+        newDepthView = newDepth->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+        if (!newTarget || !newShaderView || !newDepthView) return false;
 
+        viewportColor = std::move(newColor);
+        viewportTarget = std::move(newTarget);
+        viewportShaderView = std::move(newShaderView);
+        viewportDepth = std::move(newDepth);
+        viewportDepthView = std::move(newDepthView);
         width = newWidth;
         height = newHeight;
         return true;
     }
+
+    bool DeviceRemoved() const
+    {
+        if (!device) return true;
+        if (backend == DiligentBackend::Direct3D12) {
+            IRenderDeviceD3D12* nativeDevice = nullptr;
+            device->QueryInterface(IID_RenderDeviceD3D12,
+                                   reinterpret_cast<IObject**>(&nativeDevice));
+            if (nativeDevice == nullptr) return true;
+            const HRESULT reason = nativeDevice->GetD3D12Device()->GetDeviceRemovedReason();
+            nativeDevice->Release();
+            return FAILED(reason);
+        }
+        IRenderDeviceD3D11* nativeDevice = nullptr;
+        device->QueryInterface(IID_RenderDeviceD3D11,
+                               reinterpret_cast<IObject**>(&nativeDevice));
+        if (nativeDevice == nullptr) return true;
+        const HRESULT reason = nativeDevice->GetD3D11Device()->GetDeviceRemovedReason();
+        nativeDevice->Release();
+        return FAILED(reason);
+    }
+
 };
 
 DiligentRenderer::DiligentRenderer(const DiligentBackend backend)
@@ -436,6 +466,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     Shutdown();
     if (window == nullptr || width == 0 || height == 0)
         return false;
+    m_impl->window = window;
 
     IDeviceContext* immediateContext = nullptr;
     if (m_impl->backend == DiligentBackend::Direct3D12) {
@@ -494,6 +525,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
 
     m_impl->windowWidth = width;
     m_impl->windowHeight = height;
+    m_impl->nextDeviceCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     m_impl->initialized = true;
     return true;
 }
@@ -503,6 +535,7 @@ void DiligentRenderer::Resize(std::uint32_t width, std::uint32_t height)
     if (!m_impl->initialized || width == 0 || height == 0 ||
         (width == m_impl->windowWidth && height == m_impl->windowHeight))
         return;
+    if (!m_impl->context || !m_impl->swapChain) return;
     m_impl->context->SetRenderTargets(0, nullptr, nullptr,
                                       RESOURCE_STATE_TRANSITION_MODE_NONE);
     m_impl->context->Flush();
@@ -518,11 +551,32 @@ void DiligentRenderer::ResizeViewport(std::uint32_t width, std::uint32_t height)
         (width == m_impl->width && height == m_impl->height))
         return;
     m_impl->context->Flush();
-    m_impl->CreateViewportTargets(width, height);
+    if (!m_impl->CreateViewportTargets(width, height))
+        OutputDebugStringW(L"EG Engine: viewport resize failed; retaining the previous targets.\n");
 }
 
 void DiligentRenderer::BeginFrame()
 {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_impl->initialized && now >= m_impl->nextDeviceCheck) {
+        m_impl->nextDeviceCheck = now + std::chrono::seconds(1);
+        if (m_impl->DeviceRemoved()) {
+            OutputDebugStringW(L"EG Engine: Diligent device was removed; attempting backend recovery.\n");
+            m_impl->initialized = false;
+        }
+    }
+    if (!m_impl->initialized && m_impl->window != nullptr && now >= m_impl->nextRecoveryAttempt) {
+        const HWND window = static_cast<HWND>(m_impl->window);
+        RECT client{};
+        if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top) {
+            m_impl->nextRecoveryAttempt = now + std::chrono::seconds(2);
+            if (Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
+                           static_cast<std::uint32_t>(client.bottom - client.top)))
+                OutputDebugStringW(L"EG Engine: Diligent device recovery succeeded.\n");
+            else
+                OutputDebugStringW(L"EG Engine: Diligent device recovery failed; will retry.\n");
+        }
+    }
     if (m_impl->initialized) {
         m_impl->drawCalls = 0;
         m_impl->ReloadShaderIfChanged();
@@ -666,6 +720,8 @@ void DiligentRenderer::Shutdown()
     m_impl->sphere = {};
     m_impl->capsule = {};
     m_impl->cube = {};
+    m_impl->plane = {};
+    m_impl->cylinder = {};
     m_impl->constants.Release();
     m_impl->pipeline.Release();
     m_impl->pixelShader.Release();
