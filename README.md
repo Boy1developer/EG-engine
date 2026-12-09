@@ -84,6 +84,8 @@ You can also run the same workflow manually from the **Actions** tab by choosing
 
 ### Requirements
 
+The Windows editor and Diligent renderer are mandatory CMake targets. CMake does not provide a core-only or renderer-free configuration; Diligent Engine, Dear ImGui, ImGuizmo, and DirectXMath are fetched at pinned versions during configuration.
+
 - Windows 64-bit
 - CMake 3.24 or newer
 - Python available as `python`

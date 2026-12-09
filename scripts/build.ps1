@@ -25,8 +25,7 @@ Set-Content -LiteralPath $ranlibWrapper -Encoding ascii -Value "@echo off`r`n`"$
     "-DCMAKE_CXX_COMPILER=$zigExe" `
     '-DCMAKE_CXX_COMPILER_ARG1=c++' `
     "-DEG_ENGINE_AR=$arWrapper" `
-    "-DEG_ENGINE_RANLIB=$ranlibWrapper" `
-    '-DEG_ENGINE_FETCH_IMGUI=ON'
+    "-DEG_ENGINE_RANLIB=$ranlibWrapper"
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 
 & cmake --build $buildDir --config Debug --parallel
