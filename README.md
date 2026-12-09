@@ -78,7 +78,7 @@ GitHub Actions builds a Windows x64 editor executable whenever changes are pushe
 3. Download either `EGEngine-windows-x64-Debug` or `EGEngine-windows-x64-Release` and unzip it.
 4. Run `EGEngine.exe`.
 
-The artifact is a development build retained by GitHub Actions for 14 days. It is not a stable release.
+Both configurations are development builds retained by GitHub Actions for 14 days. The Debug artifact is intended for debugging; the Release artifact is optimized. Neither is a stable release.
 
 You can also run the same workflow manually from the **Actions** tab by choosing **Build Windows Editor** and selecting **Run workflow**.
 
