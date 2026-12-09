@@ -17,10 +17,15 @@ public:
     {
         m_paths.clear();
         std::ifstream input(storageFile);
+        if (!input)
+            return false;
+        std::vector<std::string> savedPaths;
         std::string path;
         while (std::getline(input, path))
-            AddExisting(path);
-        return static_cast<bool>(input) || input.eof();
+            savedPaths.push_back(path);
+        for (auto entry = savedPaths.rbegin(); entry != savedPaths.rend(); ++entry)
+            AddExisting(*entry);
+        return input.eof();
     }
 
     bool Record(const std::filesystem::path& scenePath,
