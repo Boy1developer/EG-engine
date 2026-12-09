@@ -617,7 +617,7 @@ void EditorRenderPath::DrawFileSystemPanel() {
     ImGui::TextDisabled("%s", root.string().c_str());
     ImGui::Separator();
 
-    const auto list = [&cache](const fs::path& directory) -> const std::vector<Entry>& {
+    const auto list = [](const fs::path& directory) -> const std::vector<Entry>& {
         const std::string key = directory.string();
         const auto cached = cache.find(key);
         if (cached != cache.end())
