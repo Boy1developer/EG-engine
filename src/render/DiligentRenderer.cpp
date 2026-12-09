@@ -48,6 +48,7 @@ struct SceneConstants {
     XMFLOAT4X4 worldViewProjection;
     XMFLOAT4X4 world;
     XMFLOAT4X4 normal;
+    XMFLOAT4 materialColorRoughness;
 };
 
 struct MeshData {
@@ -78,6 +79,49 @@ void BuildCube(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
             {.5F, .5F, .5F}, {.5F, .5F, -.5F});
     AddFace(vertices, indices, {0, -1, 0}, {-.5F, -.5F, -.5F}, {.5F, -.5F, -.5F},
             {.5F, -.5F, .5F}, {-.5F, -.5F, .5F});
+}
+
+void BuildPlane(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    AddFace(vertices, indices, {0, 1, 0}, {-0.5F, 0, -0.5F}, {-0.5F, 0, 0.5F},
+            {0.5F, 0, 0.5F}, {0.5F, 0, -0.5F});
+}
+
+void BuildCylinder(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
+{
+    constexpr int slices = 32;
+    constexpr float radius = 0.5F;
+    for (int slice = 0; slice < slices; ++slice) {
+        const float angleA = XM_2PI * static_cast<float>(slice) / slices;
+        const float angleB = XM_2PI * static_cast<float>(slice + 1) / slices;
+        const XMFLOAT3 normalA{std::cos(angleA), 0.0F, std::sin(angleA)};
+        const XMFLOAT3 normalB{std::cos(angleB), 0.0F, std::sin(angleB)};
+        const Uint32 base = static_cast<Uint32>(vertices.size());
+        vertices.insert(vertices.end(), {
+            {{radius * normalA.x, -0.5F, radius * normalA.z}, normalA},
+            {{radius * normalA.x, 0.5F, radius * normalA.z}, normalA},
+            {{radius * normalB.x, -0.5F, radius * normalB.z}, normalB},
+            {{radius * normalB.x, 0.5F, radius * normalB.z}, normalB},
+        });
+        indices.insert(indices.end(), {base, base + 1, base + 2,
+                                        base + 1, base + 3, base + 2});
+    }
+    for (int cap = 0; cap < 2; ++cap) {
+        const float y = cap == 0 ? -0.5F : 0.5F;
+        const XMFLOAT3 normal{0.0F, cap == 0 ? -1.0F : 1.0F, 0.0F};
+        const Uint32 center = static_cast<Uint32>(vertices.size());
+        vertices.push_back({{0.0F, y, 0.0F}, normal});
+        for (int slice = 0; slice <= slices; ++slice) {
+            const float angle = XM_2PI * static_cast<float>(slice) / slices;
+            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal});
+        }
+        for (int slice = 0; slice < slices; ++slice) {
+            const Uint32 current = center + 1 + static_cast<Uint32>(slice);
+            const Uint32 next = current + 1;
+            if (cap == 0) indices.insert(indices.end(), {center, current, next});
+            else indices.insert(indices.end(), {center, next, current});
+        }
+    }
 }
 
 void BuildSphere(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
@@ -185,6 +229,8 @@ public:
     MeshData cube;
     MeshData capsule;
     MeshData sphere;
+    MeshData plane;
+    MeshData cylinder;
     Uint32 width = 0;
     Uint32 height = 0;
     Uint32 windowWidth = 0;
@@ -300,7 +346,15 @@ public:
         vertices.clear();
         indices.clear();
         BuildSphere(vertices, indices);
-        return CreateMesh(device, vertices, indices, sphere);
+        if (!CreateMesh(device, vertices, indices, sphere)) return false;
+        vertices.clear();
+        indices.clear();
+        BuildPlane(vertices, indices);
+        if (!CreateMesh(device, vertices, indices, plane)) return false;
+        vertices.clear();
+        indices.clear();
+        BuildCylinder(vertices, indices);
+        return CreateMesh(device, vertices, indices, cylinder);
     }
 
     void ReloadShaderIfChanged()
@@ -532,11 +586,15 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
                                          XMConvertToRadians(transform.rotation.z));
         XMStoreFloat4x4(&objectConstants.normal,
                         XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
+        objectConstants.materialColorRoughness = {object.material.color.x, object.material.color.y,
+            object.material.color.z, object.material.roughness};
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
         const MeshData& mesh = object.type == eg::ObjectType::Cube ? m_impl->cube
-            : object.type == eg::ObjectType::Sphere ? m_impl->sphere : m_impl->capsule;
+            : object.type == eg::ObjectType::Sphere ? m_impl->sphere
+            : object.type == eg::ObjectType::Plane ? m_impl->plane
+            : object.type == eg::ObjectType::Cylinder ? m_impl->cylinder : m_impl->capsule;
         IBuffer* vertexBuffer = mesh.vertices;
         m_impl->context->SetVertexBuffers(0, 1, &vertexBuffer, offsets,
                                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION,

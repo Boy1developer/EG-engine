@@ -27,7 +27,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 2;
+constexpr std::uint64_t kSceneFormatVersion = 3;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -385,7 +385,7 @@ bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3&
     return true;
 }
 
-bool ReadObject(const JsonValue& value, SceneObject& result, const bool hasParentId)
+bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t formatVersion)
 {
     const auto* object = std::get_if<JsonValue::Object>(&value.value);
     if (object == nullptr) return false;
@@ -395,7 +395,7 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const bool hasParen
         !ReadString(*object, "name", result.name)) return false;
     const auto [ptr, error] = std::from_chars(idText.data(), idText.data() + idText.size(), result.id);
     if (error != std::errc{} || ptr != idText.data() + idText.size() || result.id == 0) return false;
-    if (hasParentId) {
+    if (formatVersion >= 2) {
         std::string parentIdText;
         if (!ReadString(*object, "parentId", parentIdText)) return false;
         const auto [parentPtr, parentError] = std::from_chars(
@@ -406,6 +406,8 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const bool hasParen
     if (typeText == "cube") result.type = ObjectType::Cube;
     else if (typeText == "capsule") result.type = ObjectType::Capsule;
     else if (typeText == "sphere") result.type = ObjectType::Sphere;
+    else if (typeText == "plane") result.type = ObjectType::Plane;
+    else if (typeText == "cylinder") result.type = ObjectType::Cylinder;
     else return false;
 
     const JsonValue* transformValue = Find(*object, "transform");
@@ -414,6 +416,24 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const bool hasParen
     if (transform == nullptr || !ReadVec3(*transform, "position", result.transform.position) ||
         !ReadVec3(*transform, "rotation", result.transform.rotation) ||
         !ReadVec3(*transform, "scale", result.transform.scale)) return false;
+    if (formatVersion >= 3) {
+        const JsonValue* materialValue = Find(*object, "material");
+        if (materialValue == nullptr) return false;
+        const auto* material = std::get_if<JsonValue::Object>(&materialValue->value);
+        if (material == nullptr || !ReadVec3(*material, "color", result.material.color))
+            return false;
+        const JsonValue* roughnessValue = Find(*material, "roughness");
+        const auto* roughness = roughnessValue == nullptr
+            ? nullptr : std::get_if<double>(&roughnessValue->value);
+        if (roughness == nullptr || !std::isfinite(*roughness) ||
+            *roughness < 0.0 || *roughness > 1.0)
+            return false;
+        result.material.roughness = static_cast<float>(*roughness);
+        const Vec3 color = result.material.color;
+        if (color.x < 0.0F || color.x > 1.0F || color.y < 0.0F || color.y > 1.0F ||
+            color.z < 0.0F || color.z > 1.0F)
+            return false;
+    }
     return true;
 }
 
@@ -443,6 +463,8 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
         case ObjectType::Cube: stream << "cube"; break;
         case ObjectType::Capsule: stream << "capsule"; break;
         case ObjectType::Sphere: stream << "sphere"; break;
+        case ObjectType::Plane: stream << "plane"; break;
+        case ObjectType::Cylinder: stream << "cylinder"; break;
         default:
             SetError(error, "Scene contains an unsupported object type.");
             return false;
@@ -465,7 +487,21 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
             SetError(error, "Scene contains a non-finite scale value.");
             return false;
         }
-        stream << "}}";
+        const Vec3 color = object.material.color;
+        if (!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z) ||
+            color.x < 0.0F || color.x > 1.0F || color.y < 0.0F || color.y > 1.0F ||
+            color.z < 0.0F || color.z > 1.0F ||
+            !std::isfinite(object.material.roughness) || object.material.roughness < 0.0F ||
+            object.material.roughness > 1.0F) {
+            SetError(error, "Scene contains invalid material values.");
+            return false;
+        }
+        stream << "}, \"material\": {\"color\": ";
+        if (!WriteVec3(stream, color)) {
+            SetError(error, "Scene contains an invalid material color.");
+            return false;
+        }
+        stream << ", \"roughness\": " << object.material.roughness << "}}";
     }
     stream << "\n  ]\n}\n";
     if (!stream) {
@@ -506,7 +542,8 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     }
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
-    if (version == nullptr || (*version != 1.0 && *version != static_cast<double>(kSceneFormatVersion))) {
+    if (version == nullptr || (*version != 1.0 && *version != 2.0 &&
+        *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
@@ -520,7 +557,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     loaded.reserve(objects->size());
     for (const JsonValue& value : *objects) {
         SceneObject item;
-        if (!ReadObject(value, item, *version >= 2.0)) {
+        if (!ReadObject(value, item, static_cast<std::uint64_t>(*version))) {
             SetError(error, "Scene object has an invalid ID, type, name, or transform.");
             return false;
         }

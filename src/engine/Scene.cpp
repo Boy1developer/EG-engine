@@ -15,22 +15,19 @@ SceneObject& Scene::AddObject(const ObjectType type)
     object.type = type;
     object.transform = {}; // Every new object starts at the world origin.
 
-    if (type == ObjectType::Cube) {
-        do { object.name = "Cube " + std::to_string(++m_cubeCount); }
-        while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
-            return existing.name == object.name;
-        }));
-    } else if (type == ObjectType::Capsule) {
-        do { object.name = "Capsule " + std::to_string(++m_capsuleCount); }
-        while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
-            return existing.name == object.name;
-        }));
-    } else {
-        do { object.name = "Sphere " + std::to_string(++m_sphereCount); }
-        while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
-            return existing.name == object.name;
-        }));
+    const char* typeName = "Cube";
+    std::uint32_t* typeCount = &m_cubeCount;
+    switch (type) {
+    case ObjectType::Cube: break;
+    case ObjectType::Capsule: typeName = "Capsule"; typeCount = &m_capsuleCount; break;
+    case ObjectType::Sphere: typeName = "Sphere"; typeCount = &m_sphereCount; break;
+    case ObjectType::Plane: typeName = "Plane"; typeCount = &m_planeCount; break;
+    case ObjectType::Cylinder: typeName = "Cylinder"; typeCount = &m_cylinderCount; break;
     }
+    do { object.name = std::string(typeName) + " " + std::to_string(++(*typeCount)); }
+    while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
+        return existing.name == object.name;
+    }));
 
     m_objects.push_back(std::move(object));
     return m_objects.back();
@@ -43,6 +40,8 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
     std::uint32_t cubes = 0;
     std::uint32_t capsules = 0;
     std::uint32_t spheres = 0;
+    std::uint32_t planes = 0;
+    std::uint32_t cylinders = 0;
     for (const SceneObject& object : objects) {
         if (object.id == 0 || !ids.insert(object.id).second ||
             object.id == std::numeric_limits<std::uint64_t>::max())
@@ -52,6 +51,8 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
         case ObjectType::Cube: ++cubes; break;
         case ObjectType::Capsule: ++capsules; break;
         case ObjectType::Sphere: ++spheres; break;
+        case ObjectType::Plane: ++planes; break;
+        case ObjectType::Cylinder: ++cylinders; break;
         default: return false;
         }
     }
@@ -76,6 +77,8 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
     m_cubeCount = (std::max)(m_cubeCount, cubes);
     m_capsuleCount = (std::max)(m_capsuleCount, capsules);
     m_sphereCount = (std::max)(m_sphereCount, spheres);
+    m_planeCount = (std::max)(m_planeCount, planes);
+    m_cylinderCount = (std::max)(m_cylinderCount, cylinders);
     return true;
 }
 

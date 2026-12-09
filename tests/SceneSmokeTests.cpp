@@ -168,7 +168,11 @@ void TestSceneSerialization()
     Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
     eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
     sphere.name = "Sphere\tobject";
+    sphere.material.color = {0.1F, 0.4F, 0.8F};
+    sphere.material.roughness = 0.25F;
     Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
+    const std::uint64_t planeId = source.AddObject(eg::ObjectType::Plane).id;
+    const std::uint64_t cylinderId = source.AddObject(eg::ObjectType::Cylinder).id;
 
     std::string encoded;
     std::string error;
@@ -176,12 +180,27 @@ void TestSceneSerialization()
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
-    Check(loaded.Objects().size() == 2, "scene round-trip preserves object count");
+    Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
     Check(loaded.Objects()[0].id == capsuleId, "scene round-trip preserves stable IDs and order");
     Check(loaded.Objects()[1].name == sphere.name, "scene round-trip preserves escaped names");
     Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
+    Check(loaded.Objects()[1].material.color.z == 0.8F &&
+          loaded.Objects()[1].material.roughness == 0.25F,
+          "scene round-trip preserves material color and roughness");
+    Check(loaded.Objects()[2].type == eg::ObjectType::Plane &&
+          loaded.Objects()[3].type == eg::ObjectType::Cylinder,
+          "scene round-trip preserves the Plane and Cylinder primitive types");
+    Check(loaded.Objects()[2].id == planeId && loaded.Objects()[3].id == cylinderId,
+          "new primitive IDs remain stable through serialization");
     const std::uint64_t addedId = loaded.AddObject(eg::ObjectType::Sphere).id;
-    Check(addedId > sphere.id, "scene load advances the stable-ID allocator");
+    Check(addedId > cylinderId, "scene load advances the stable-ID allocator");
+
+    eg::Scene legacy;
+    const std::string legacyDocument = R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"8","type":"cube","name":"Legacy","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})";
+    Check(eg::DeserializeScene(legacyDocument, legacy, &error),
+          "version 1 scenes remain loadable after the version 3 material schema");
+    Check(legacy.Objects()[0].material.roughness == 0.5F && legacy.Objects()[0].parentId == 0,
+          "legacy scenes receive default material and root hierarchy values");
 
     const std::size_t originalCount = loaded.Objects().size();
     Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"2","id":"2"}]})", loaded, &error),

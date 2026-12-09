@@ -55,6 +55,37 @@ bool RaySphere(XMFLOAT3 origin, XMFLOAT3 direction, XMFLOAT3 center, float radiu
     return hit >= 0.0F;
 }
 
+bool RayCylinder(XMFLOAT3 origin, XMFLOAT3 direction, float& hit)
+{
+    float nearest = FLT_MAX;
+    const float a = direction.x * direction.x + direction.z * direction.z;
+    if (a > 1.0e-6F) {
+        const float b = origin.x * direction.x + origin.z * direction.z;
+        const float c = origin.x * origin.x + origin.z * origin.z - 0.25F;
+        const float discriminant = b * b - a * c;
+        if (discriminant >= 0.0F) {
+            const float root = std::sqrt(discriminant);
+            const float candidates[] = {(-b - root) / a, (-b + root) / a};
+            for (const float candidate : candidates) {
+                const float y = origin.y + candidate * direction.y;
+                if (candidate >= 0.0F && y >= -0.5F && y <= 0.5F)
+                    nearest = (std::min)(nearest, candidate);
+            }
+        }
+    }
+    if (std::abs(direction.y) > 1.0e-6F) {
+        for (const float capY : {-0.5F, 0.5F}) {
+            const float candidate = (capY - origin.y) / direction.y;
+            const float x = origin.x + candidate * direction.x;
+            const float z = origin.z + candidate * direction.z;
+            if (candidate >= 0.0F && x * x + z * z <= 0.25F)
+                nearest = (std::min)(nearest, candidate);
+        }
+    }
+    hit = nearest;
+    return nearest < FLT_MAX;
+}
+
 bool RayCapsule(XMFLOAT3 origin, XMFLOAT3 direction, float& hit)
 {
     float nearest = FLT_MAX;
@@ -181,6 +212,11 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         const bool hit = object.type == ObjectType::Cube
             ? RayBox(localOrigin, localDirection, {-0.5F, -0.5F, -0.5F},
                      {0.5F, 0.5F, 0.5F}, localHit)
+            : object.type == ObjectType::Plane
+                ? RayBox(localOrigin, localDirection, {-0.5F, -0.01F, -0.5F},
+                         {0.5F, 0.01F, 0.5F}, localHit)
+            : object.type == ObjectType::Cylinder
+                ? RayCylinder(localOrigin, localDirection, localHit)
             : object.type == ObjectType::Sphere
                 ? RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
                             localHit)
@@ -220,7 +256,8 @@ std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
                                          XMConvertToRadians(transform.rotation.z)) *
             XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
         const XMMATRIX transformToClip = world * viewProjection;
-        const float halfHeight = object.type == ObjectType::Capsule ? 1.0F : 0.5F;
+        const float halfHeight = object.type == ObjectType::Capsule ? 1.0F
+            : object.type == ObjectType::Plane ? 0.01F : 0.5F;
         float minX = FLT_MAX;
         float minY = FLT_MAX;
         float maxX = -FLT_MAX;

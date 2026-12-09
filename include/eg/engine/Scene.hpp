@@ -10,6 +10,8 @@ enum class ObjectType : std::uint8_t {
     Cube,
     Capsule,
     Sphere,
+    Plane,
+    Cylinder,
 };
 
 struct Vec3 {
@@ -24,12 +26,18 @@ struct Transform {
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
 
+struct Material {
+    Vec3 color{0.28F, 0.62F, 0.92F};
+    float roughness = 0.5F;
+};
+
 struct SceneObject {
     std::uint64_t id = 0;
     ObjectType type = ObjectType::Cube;
     std::string name;
     std::uint64_t parentId = 0; // Hierarchy grouping; transform values remain world-space.
     Transform transform{};
+    Material material{};
 };
 
 class Scene {
@@ -50,6 +58,8 @@ private:
     std::uint32_t m_cubeCount = 0;
     std::uint32_t m_capsuleCount = 0;
     std::uint32_t m_sphereCount = 0;
+    std::uint32_t m_planeCount = 0;
+    std::uint32_t m_cylinderCount = 0;
 };
 
 } // namespace eg

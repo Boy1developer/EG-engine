@@ -266,6 +266,10 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 addObject(ObjectType::Capsule);
             if (ImGui::MenuItem("Sphere"))
                 addObject(ObjectType::Sphere);
+            if (ImGui::MenuItem("Plane"))
+                addObject(ObjectType::Plane);
+            if (ImGui::MenuItem("Cylinder"))
+                addObject(ObjectType::Cylinder);
             ImGui::EndMenu();
         }
         ImGui::EndPopup();
@@ -741,6 +745,16 @@ void EditorPanels::DrawProperties(Scene& scene)
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
+    ImGui::SeparatorText("Material");
+    float materialColor[] = {object->material.color.x, object->material.color.y,
+                             object->material.color.z};
+    if (ImGui::ColorEdit3("Color", materialColor))
+        object->material.color = {materialColor[0], materialColor[1], materialColor[2]};
+    editActivated |= ImGui::IsItemActivated();
+    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SliderFloat("Roughness", &object->material.roughness, 0.0F, 1.0F, "%.2f");
+    editActivated |= ImGui::IsItemActivated();
+    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::EndChild();
     if (editActivated && !m_propertyEditActive) {
         m_propertyEditBefore = frameBefore;
