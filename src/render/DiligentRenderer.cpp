@@ -321,6 +321,13 @@ public:
             return false;
         }
         constantsVariable->Set(constants);
+        IShaderResourceVariable* materialConstantsVariable =
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "SceneConstants");
+        if (materialConstantsVariable == nullptr) {
+            initializationError = L"The scene pipeline is missing its pixel-shader SceneConstants binding.";
+            return false;
+        }
+        materialConstantsVariable->Set(constants);
         newPipeline->CreateShaderResourceBinding(&newSceneResources, true);
         if (!newSceneResources) {
             initializationError = L"Diligent could not bind the scene constant buffer.";
