@@ -208,6 +208,7 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
     add_executable(eg_wicked_editor WIN32
         src/wicked/WinMain.cpp
         src/wicked/EGApp.cpp
+        src/wicked/EditorTheme.cpp
         src/wicked/WickedImGui.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
     )
@@ -218,7 +219,7 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
     target_compile_definitions(eg_wicked_editor PRIVATE UNICODE _UNICODE
         "EG_WICKED_SHADER_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/extern/WickedEngine/WickedEngine/shaders/\"")
 
-    # Runtime files next to EGEngine.exe: DXC (shader compiler) and the ImGui shaders.
+    # Runtime files next to EGEngine.exe: DXC (shader compiler), the ImGui shaders and the icon font.
     add_custom_command(TARGET eg_wicked_editor POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/extern/WickedEngine/WickedEngine/dxcompiler.dll"
@@ -226,6 +227,9 @@ if(EG_ENGINE_USE_WICKED AND WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/src/wicked/shaders/ImGuiVS.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/wicked/shaders/ImGuiPS.hlsl"
+            "$<TARGET_FILE_DIR:eg_wicked_editor>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/fa-solid-900.ttf"
             "$<TARGET_FILE_DIR:eg_wicked_editor>"
     )
 endif()

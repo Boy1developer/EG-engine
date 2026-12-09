@@ -1,0 +1,36 @@
+#pragma once
+
+// Font Awesome 6 Free Solid codepoints, licensed under SIL OFL 1.1.
+// The font file ships in assets/fonts/fa-solid-900.ttf and is merged into the
+// default ImGui font at startup. Keep these escapes byte-exact for UTF-8.
+
+#define EG_ICON_CUBE "\xEF\x86\xB2"
+#define EG_ICON_CUBES "\xEF\x86\xB3"
+#define EG_ICON_FOLDER "\xEF\x81\xBB"
+#define EG_ICON_FILE "\xEF\x85\x9B"
+#define EG_ICON_SAVE "\xEF\x83\x87"
+#define EG_ICON_PLAY "\xEF\x81\x8B"
+#define EG_ICON_PAUSE "\xEF\x81\x8C"
+#define EG_ICON_STOP "\xEF\x81\x8D"
+#define EG_ICON_STEP "\xEF\x81\x91"
+#define EG_ICON_PLUS "\xEF\x81\xA7"
+#define EG_ICON_TRASH "\xEF\x8B\xAD"
+#define EG_ICON_GEAR "\xEF\x80\x93"
+#define EG_ICON_LIGHT "\xEF\x83\xAB"
+#define EG_ICON_SITEMAP "\xEF\x83\xA8"
+#define EG_ICON_SLIDERS "\xEF\x87\x9E"
+#define EG_ICON_TERMINAL "\xEF\x84\xA0"
+#define EG_ICON_CODE "\xEF\x84\xA1"
+#define EG_ICON_XMARK "\xEF\x80\x8D"
+#define EG_ICON_CHEVRON_RIGHT "\xEF\x81\x94"
+#define EG_ICON_CHEVRON_DOWN "\xEF\x81\xB8"
+#define EG_ICON_SEARCH "\xEF\x80\x82"
+#define EG_ICON_LAYER_GROUP "\xEF\x97\xBD"
+#define EG_ICON_CAMERA "\xEF\x80\xB0"
+#define EG_ICON_MOVE "\xEF\x81\x87"
+#define EG_ICON_ROTATE "\xEF\x8B\xB1"
+#define EG_ICON_SCALE "\xEF\x81\xA5"
+#define EG_ICON_BOLT "\xEF\x83\xA7"
+#define EG_ICON_REFRESH "\xEF\x80\xA1"
+#define EG_ICON_CARET_DOWN "\xEF\x83\x97"
+#define EG_ICON_CARET_RIGHT "\xEF\x83\x9A"

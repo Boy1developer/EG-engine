@@ -213,3 +213,17 @@ This branch moves rendering, scene and physics onto [Wicked Engine](https://gith
     cmake --build build --config Release --target eg_wicked_editor
 
 The first run compiles Wicked's shaders, which takes a few minutes on a slow machine.
+
+### Editor shell
+
+`src/wicked/EGApp.cpp` draws the whole editor with Dear ImGui docking: a Godot-style dark
+theme, a default dock layout (Scene and FileSystem on the left, Inspector on the right, Output
+at the bottom, the 3D view in the central node) and menu / transport bars. Icons come from
+Font Awesome 6 Free Solid (`assets/fonts/fa-solid-900.ttf`), which is copied next to
+`EGEngine.exe` by the build and merged into the ImGui font at startup.
+
+### Third-party assets
+
+- **Font Awesome Free 6** icons, font licensed under the SIL Open Font License 1.1.
+  See `assets/fonts/LICENSE.txt`. Copyright Fonticons, Inc.
+

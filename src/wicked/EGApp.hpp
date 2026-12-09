@@ -4,21 +4,45 @@
 
 namespace eg::wicked {
 
-// 3D render path: owns the starter scene, the orbit camera and the ImGui editor panels.
+// 3D render path that also owns the editor shell: starter scene, orbit camera,
+// menu bar, dockspace and the Scene / Inspector / FileSystem / Output panels.
 class EditorRenderPath : public wi::RenderPath3D {
 public:
     void Load() override;
     void Update(float dt) override;
 
 private:
+    enum class NewEntity { Cube, Plane, Light };
+
     void BuildStarterScene();
+    void AddEntity(NewEntity kind);
     void UpdateCamera();
-    void DrawPanels();
+
+    void DrawEditorUI();
+    void DrawMenuBar();
+    void DrawDockSpace();
+    void BuildDefaultLayout();
+    void DrawScenePanel();
+    void DrawInspectorPanel();
+    void DrawFileSystemPanel();
+    void DrawOutputPanel();
+    void DrawStatsPanel();
 
     float yaw_ = 0.6F;      // radians, rotation around +Y
     float pitch_ = 0.35F;   // radians, positive looks down
     float distance_ = 9.0F;
     wi::ecs::Entity selected_ = wi::ecs::INVALID_ENTITY;
+    wi::ecs::Entity rename_entity_ = wi::ecs::INVALID_ENTITY;
+    char rename_buffer_[128] = {};
+
+    unsigned int dockspace_id_ = 0;
+    bool rebuild_layout_ = true;
+    bool show_scene_ = true;
+    bool show_inspector_ = true;
+    bool show_filesystem_ = true;
+    bool show_output_ = true;
+    bool show_stats_ = false;
+    char scene_filter_[128] = {};
 };
 
 class EditorApp : public wi::Application {
