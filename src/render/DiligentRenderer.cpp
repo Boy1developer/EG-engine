@@ -7,6 +7,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <d3d11.h>
+#include <d3d12.h>
 
 #include <EngineFactoryD3D12.h>
 #include <EngineFactoryD3D11.h>
