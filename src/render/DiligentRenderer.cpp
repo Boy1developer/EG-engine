@@ -699,8 +699,10 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
                                          XMConvertToRadians(transform.rotation.z)) *
             XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
         SceneConstants objectConstants{};
-        XMStoreFloat4x4(&objectConstants.worldViewProjection, XMMatrixTranspose(world * view * projection));
-        XMStoreFloat4x4(&objectConstants.world, XMMatrixTranspose(world));
+        // The scene shader is compiled with PACK_MATRIX_ROW_MAJOR and uses row-vector
+        // multiplication, so upload the DirectXMath row-major matrices without transposing.
+        XMStoreFloat4x4(&objectConstants.worldViewProjection, world * view * projection);
+        XMStoreFloat4x4(&objectConstants.world, world);
         const auto safeScale = [](const float value) {
             constexpr float minimumMagnitude = 1.0e-6F;
             if (std::abs(value) >= minimumMagnitude)
