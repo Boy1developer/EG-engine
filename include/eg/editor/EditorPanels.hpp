@@ -37,7 +37,7 @@ private:
                       eg::render::IRenderer& renderer);
     void DrawProperties(Scene& scene);
     void SetStatus(std::string message);
-    void DrawConsole();
+    void DrawConsole(float height);
 
     std::uint64_t m_selectedObjectId = 0;
     enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };
@@ -68,6 +68,9 @@ private:
     bool m_gizmoWasUsing = false;
     float m_rawMouseDeltaX = 0.0F;
     float m_rawMouseDeltaY = 0.0F;
+    float m_objectsPanelWidth = 230.0F;
+    float m_propertiesPanelWidth = 300.0F;
+    float m_consolePanelHeight = 120.0F;
     GizmoMode m_gizmoMode = GizmoMode::Translate;
 };
 

@@ -23,6 +23,23 @@ std::filesystem::path RecentScenesStoragePath()
     return std::filesystem::path(appData) / "EGEngine" / "recent-scenes.txt";
 }
 
+float DrawSplitter(const char* id, const ImVec2 size, const bool vertical)
+{
+    ImGui::InvisibleButton(id, size);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    if (hovered || active)
+        ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
+    const ImU32 color = active ? IM_COL32(70, 145, 230, 210)
+        : hovered ? IM_COL32(90, 120, 160, 180) : IM_COL32(55, 62, 74, 150);
+    ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(),
+                                               ImGui::GetItemRectMax(), color);
+    if (!active)
+        return 0.0F;
+    const ImGuiIO& io = ImGui::GetIO();
+    return vertical ? io.MouseDelta.x : io.MouseDelta.y;
+}
+
 bool DrawVec3(const char* label, float values[3], bool& activated, bool& committed)
 {
     bool changed = false;
@@ -75,22 +92,58 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
-    const float tableHeight = (std::max)(120.0F, ImGui::GetContentRegionAvail().y - 96.0F);
-    if (ImGui::BeginTable("EditorLayout", 3,
-                          ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV |
-                              ImGuiTableFlags_SizingStretchProp, ImVec2(0.0F, tableHeight))) {
-        ImGui::TableSetupColumn("Objects", ImGuiTableColumnFlags_WidthFixed, 230.0F);
-        ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Properties", ImGuiTableColumnFlags_WidthFixed, 300.0F);
-        ImGui::TableNextColumn();
-        DrawObjectList(frameScene);
-        ImGui::TableNextColumn();
-        DrawViewport(frameScene, viewport, renderer);
-        ImGui::TableNextColumn();
-        DrawProperties(frameScene);
-        ImGui::EndTable();
-    }
-    DrawConsole();
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0F, 0.0F));
+    const ImVec2 available = ImGui::GetContentRegionAvail();
+    constexpr float splitterSize = 6.0F;
+    const float scale = std::clamp(available.x / 760.0F, 0.35F, 1.0F);
+    const float minObjects = 160.0F * scale;
+    const float minProperties = 260.0F * scale;
+    const float minScene = 280.0F * scale;
+    const float maxObjects = (std::max)(minObjects,
+        available.x - minProperties - minScene - splitterSize * 2.0F);
+    m_objectsPanelWidth = std::clamp(m_objectsPanelWidth, minObjects, maxObjects);
+    const float maxProperties = (std::max)(minProperties,
+        available.x - m_objectsPanelWidth - minScene - splitterSize * 2.0F);
+    m_propertiesPanelWidth = std::clamp(m_propertiesPanelWidth, minProperties, maxProperties);
+    const float sceneWidth = (std::max)(1.0F,
+        available.x - m_objectsPanelWidth - m_propertiesPanelWidth - splitterSize * 2.0F);
+    const float minSceneHeight = (std::min)(120.0F,
+        (std::max)(1.0F, available.y - 54.0F));
+    const float maxConsoleHeight = (std::max)(48.0F,
+        (std::min)(available.y - minSceneHeight - splitterSize, available.y * 0.5F));
+    const float consoleHeight = std::clamp(m_consolePanelHeight, 48.0F, maxConsoleHeight);
+    const float sceneHeight = (std::max)(minSceneHeight,
+        available.y - consoleHeight - splitterSize);
+
+    ImGui::BeginChild("ObjectsPanelHost", ImVec2(m_objectsPanelWidth, sceneHeight),
+                      ImGuiChildFlags_Borders);
+    DrawObjectList(frameScene);
+    ImGui::EndChild();
+    ImGui::SameLine(0.0F, 0.0F);
+    m_objectsPanelWidth = std::clamp(m_objectsPanelWidth +
+        DrawSplitter("ObjectsSceneSplitter", ImVec2(splitterSize, sceneHeight), true),
+        minObjects, maxObjects);
+    ImGui::SameLine(0.0F, 0.0F);
+    ImGui::BeginChild("ScenePanelHost", ImVec2(sceneWidth, sceneHeight),
+                      ImGuiChildFlags_Borders);
+    DrawViewport(frameScene, viewport, renderer);
+    ImGui::EndChild();
+    ImGui::SameLine(0.0F, 0.0F);
+    m_propertiesPanelWidth = std::clamp(m_propertiesPanelWidth -
+        DrawSplitter("ScenePropertiesSplitter", ImVec2(splitterSize, sceneHeight), true),
+        minProperties, maxProperties);
+    ImGui::SameLine(0.0F, 0.0F);
+    ImGui::BeginChild("PropertiesPanelHost", ImVec2(m_propertiesPanelWidth, sceneHeight),
+                      ImGuiChildFlags_Borders);
+    DrawProperties(frameScene);
+    ImGui::EndChild();
+
+    const float consoleDragDelta =
+        DrawSplitter("MainConsoleSplitter", ImVec2(available.x, splitterSize), false);
+    m_consolePanelHeight = std::clamp(m_consolePanelHeight - consoleDragDelta,
+        48.0F, maxConsoleHeight);
+    DrawConsole(consoleHeight);
+    ImGui::PopStyleVar();
     ImGui::End();
     ImGui::PopStyleVar(2);
 }
@@ -113,7 +166,9 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
     const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
 
-    ImGui::SetNextItemWidth(250.0F);
+    const float scenePathWidth = std::clamp(ImGui::GetContentRegionAvail().x * 0.24F,
+                                             128.0F, 250.0F);
+    ImGui::SetNextItemWidth(scenePathWidth);
     ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
     ImGui::SameLine();
     ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
@@ -139,7 +194,6 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             SetStatus(m_status);
         }
     }
-    ImGui::SameLine();
     if (ImGui::Button("New Scene")) {
         const SceneSnapshot before = scene.Objects();
         scene.ReplaceObjects({});
@@ -194,7 +248,6 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         ImGui::TextDisabled("%llu fixed ticks",
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
     }
-    ImGui::SameLine();
     if (!m_status.empty())
         ImGui::TextDisabled("%s", m_status.c_str());
 
@@ -218,9 +271,9 @@ void EditorPanels::SetStatus(std::string message)
         m_consoleMessages.pop_front();
 }
 
-void EditorPanels::DrawConsole()
+void EditorPanels::DrawConsole(const float height)
 {
-    if (!ImGui::BeginChild("ConsolePanel", ImVec2(0.0F, 88.0F), ImGuiChildFlags_Borders)) {
+    if (!ImGui::BeginChild("ConsolePanel", ImVec2(0.0F, height), ImGuiChildFlags_Borders)) {
         ImGui::EndChild();
         return;
     }
@@ -352,10 +405,23 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
 {
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
-    const auto toolButton = [this](const char* label, const GizmoMode mode) {
-        if (ImGui::Selectable(label, m_gizmoMode == mode, ImGuiSelectableFlags_None, ImVec2(48.0F, 0.0F)))
+    const float toolRowWidth = ImGui::GetContentRegionAvail().x;
+    const float toolRowStart = ImGui::GetCursorScreenPos().x;
+    float toolRowUsed = 0.0F;
+    const auto toolButton = [this, &toolRowUsed, toolRowWidth, toolRowStart]
+                            (const char* label, const GizmoMode mode) {
+        const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
+        if (toolRowUsed > 0.0F) {
+            if (toolRowUsed + ImGui::GetStyle().ItemSpacing.x + width > toolRowWidth) {
+                toolRowUsed = 0.0F;
+            } else {
+                ImGui::SameLine();
+            }
+        }
+        if (ImGui::Selectable(label, m_gizmoMode == mode, ImGuiSelectableFlags_None,
+                              ImVec2(width, 0.0F)))
             m_gizmoMode = mode;
-        ImGui::SameLine();
+        toolRowUsed = ImGui::GetItemRectMax().x - toolRowStart;
     };
     toolButton("Q Hand", GizmoMode::Hand);
     toolButton("W Move", GizmoMode::Translate);
@@ -381,11 +447,9 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::SameLine();
     if (ImGui::Button(m_camera.Projection() == CameraProjection::Perspective ? "Perspective" : "Orthographic"))
         m_camera.ToggleProjection();
-    ImGui::SameLine();
     ImGui::Checkbox("Grid", &m_showViewportGrid);
     ImGui::SameLine();
     ImGui::Checkbox("Stats", &m_showViewportStats);
-    ImGui::SameLine();
     if (ImGui::Button("Camera Settings")) ImGui::OpenPopup("CameraSettingsPopup");
     if (ImGui::BeginPopup("CameraSettingsPopup")) {
         CameraSettings& settings = m_camera.Settings();
@@ -405,7 +469,6 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (ImGui::Button("Reset Camera")) m_camera.Reset();
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
     if (ImGui::Button("Snapping")) ImGui::OpenPopup("SnapSettingsPopup");
     if (ImGui::BeginPopup("SnapSettingsPopup")) {
         ImGui::Checkbox("Enable snap", &m_snapEnabled);
@@ -415,7 +478,6 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         ImGui::DragFloat("Scale", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
     ImGui::TextDisabled("Right mouse + WASD: fly | MMB: pan | Alt+LMB: orbit");
 
     const ImVec2 size = ImGui::GetContentRegionAvail();
