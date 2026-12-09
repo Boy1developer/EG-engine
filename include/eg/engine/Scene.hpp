@@ -35,6 +35,7 @@ class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
     bool RemoveObject(std::uint64_t id);
+    bool ReplaceObjects(std::vector<SceneObject> objects);
     SceneObject* FindObject(std::uint64_t id);
     const SceneObject* FindObject(std::uint64_t id) const;
 

@@ -40,6 +40,7 @@ endif()
 
 add_library(eg_engine_core
     src/engine/Scene.cpp
+    src/engine/SceneSerializer.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)

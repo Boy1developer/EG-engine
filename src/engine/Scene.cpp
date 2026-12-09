@@ -1,6 +1,8 @@
 #include <eg/engine/Scene.hpp>
 
 #include <algorithm>
+#include <limits>
+#include <unordered_set>
 #include <utility>
 
 namespace eg {
@@ -22,6 +24,34 @@ SceneObject& Scene::AddObject(const ObjectType type)
 
     m_objects.push_back(std::move(object));
     return m_objects.back();
+}
+
+bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
+{
+    std::unordered_set<std::uint64_t> ids;
+    std::uint64_t largestId = 0;
+    std::uint32_t cubes = 0;
+    std::uint32_t capsules = 0;
+    std::uint32_t spheres = 0;
+    for (const SceneObject& object : objects) {
+        if (object.id == 0 || !ids.insert(object.id).second ||
+            object.id == std::numeric_limits<std::uint64_t>::max())
+            return false;
+        largestId = (std::max)(largestId, object.id);
+        switch (object.type) {
+        case ObjectType::Cube: ++cubes; break;
+        case ObjectType::Capsule: ++capsules; break;
+        case ObjectType::Sphere: ++spheres; break;
+        default: return false;
+        }
+    }
+
+    m_objects = std::move(objects);
+    m_nextId = largestId + 1;
+    m_cubeCount = cubes;
+    m_capsuleCount = capsules;
+    m_sphereCount = spheres;
+    return true;
 }
 
 bool Scene::RemoveObject(const std::uint64_t id)

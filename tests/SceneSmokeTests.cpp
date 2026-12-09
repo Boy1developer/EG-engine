@@ -1,9 +1,11 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneSerializer.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
 #include <type_traits>
@@ -25,10 +27,54 @@ bool NearlyEqual(const float left, const float right)
     return std::abs(left - right) <= 1.0e-5F;
 }
 
+void TestSceneSerialization()
+{
+    eg::Scene source;
+    eg::SceneObject& cube = source.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t cubeId = cube.id;
+    cube.name = "Cube \"one\"\n\xe2\x98\x83";
+    cube.transform.position = {-12.25F, 0.125F, 99.0F};
+    cube.transform.rotation = {0.5F, -1.0F, 3.14159F};
+    cube.transform.scale = {2.0F, 0.5F, 4.0F};
+    const std::uint64_t capsuleId = source.AddObject(eg::ObjectType::Capsule).id;
+    Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
+    eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
+    sphere.name = "Sphere\tobject";
+
+    std::string encoded;
+    std::string error;
+    Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
+    Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
+    Check(loaded.Objects().size() == 2, "scene round-trip preserves object count");
+    Check(loaded.Objects()[0].id == capsuleId, "scene round-trip preserves stable IDs and order");
+    Check(loaded.Objects()[1].name == sphere.name, "scene round-trip preserves escaped names");
+    const std::uint64_t addedId = loaded.AddObject(eg::ObjectType::Sphere).id;
+    Check(addedId > sphere.id, "scene load advances the stable-ID allocator");
+
+    const std::size_t originalCount = loaded.Objects().size();
+    Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"2","id":"2"}]})", loaded, &error),
+          "duplicate JSON keys are rejected");
+    Check(loaded.Objects().size() == originalCount, "failed load leaves the previous scene unchanged");
+    Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":99,"objects":[]})", loaded, &error),
+          "unsupported scene format versions are rejected");
+
+    const auto path = std::filesystem::temp_directory_path() / "eg-engine-scene-smoke.egscene";
+    Check(eg::SaveScene(source, path, &error), "scene saves atomically to disk: " + error);
+    eg::Scene fromFile;
+    Check(eg::LoadScene(path, fromFile, &error), "scene loads from disk: " + error);
+    Check(fromFile.Objects().size() == source.Objects().size(), "file round-trip preserves object count");
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
 } // namespace
 
 int main()
 {
+    TestSceneSerialization();
+
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");
 
@@ -79,6 +125,15 @@ int main()
     Check(history.Redo(scene), "transform history redoes an undone edit");
     Check(NearlyEqual(scene.FindObject(secondId)->transform.position.x, after.position.x),
           "redo restores the edited transform");
+
+    const eg::editor::SceneSnapshot beforeDelete = scene.Objects();
+    Check(scene.RemoveObject(secondId), "snapshot history test deletes an object");
+    const eg::editor::SceneSnapshot afterDelete = scene.Objects();
+    history.PushSceneSnapshot(beforeDelete, afterDelete);
+    Check(history.Undo(scene), "scene snapshot history undoes object deletion");
+    Check(scene.FindObject(secondId) != nullptr, "undo restores deleted object identity");
+    Check(history.Redo(scene), "scene snapshot history redoes object deletion");
+    Check(scene.FindObject(secondId) == nullptr, "redo reapplies object deletion");
 
     std::cout << "Scene smoke tests passed.\n";
     return EXIT_SUCCESS;

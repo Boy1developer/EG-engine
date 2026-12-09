@@ -1,0 +1,594 @@
+#include <eg/engine/SceneSerializer.hpp>
+
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <iomanip>
+#include <iterator>
+#include <limits>
+#include <locale>
+#include <map>
+#include <sstream>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace eg {
+namespace {
+
+constexpr std::uint64_t kSceneFormatVersion = 1;
+constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
+
+struct JsonValue {
+    using Array = std::vector<JsonValue>;
+    using Object = std::map<std::string, JsonValue, std::less<>>;
+    std::variant<std::nullptr_t, bool, double, std::string, Array, Object> value;
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(const std::string_view input) : m_input(input) {}
+
+    bool Parse(JsonValue& result, std::string& error)
+    {
+        SkipWhitespace();
+        if (!ParseValue(result, 0)) {
+            error = m_error;
+            return false;
+        }
+        SkipWhitespace();
+        if (m_position != m_input.size()) {
+            Fail("Unexpected characters after the JSON document");
+            error = m_error;
+            return false;
+        }
+        return true;
+    }
+
+private:
+    void SkipWhitespace()
+    {
+        while (m_position < m_input.size()) {
+            const char c = m_input[m_position];
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
+                break;
+            ++m_position;
+        }
+    }
+
+    bool Fail(const char* message)
+    {
+        if (m_error.empty()) {
+            m_error = message;
+            m_error += " at byte ";
+            m_error += std::to_string(m_position);
+        }
+        return false;
+    }
+
+    bool Consume(const char expected)
+    {
+        if (m_position >= m_input.size() || m_input[m_position] != expected)
+            return Fail("Unexpected character");
+        ++m_position;
+        return true;
+    }
+
+    bool ParseValue(JsonValue& result, const unsigned depth)
+    {
+        if (depth > 64)
+            return Fail("JSON nesting exceeds the supported limit");
+        SkipWhitespace();
+        if (m_position >= m_input.size())
+            return Fail("Unexpected end of JSON input");
+        switch (m_input[m_position]) {
+        case '{': return ParseObject(result, depth + 1);
+        case '[': return ParseArray(result, depth + 1);
+        case '"': {
+            std::string value;
+            if (!ParseString(value)) return false;
+            result.value = std::move(value);
+            return true;
+        }
+        case 't': return ParseLiteral("true", JsonValue{true}, result);
+        case 'f': return ParseLiteral("false", JsonValue{false}, result);
+        case 'n': return ParseLiteral("null", JsonValue{nullptr}, result);
+        default: return ParseNumber(result);
+        }
+    }
+
+    bool ParseLiteral(const std::string_view literal, JsonValue value, JsonValue& result)
+    {
+        if (m_input.substr(m_position, literal.size()) != literal)
+            return Fail("Invalid JSON literal");
+        m_position += literal.size();
+        result = std::move(value);
+        return true;
+    }
+
+    static void AppendUtf8(std::string& output, const std::uint32_t codepoint)
+    {
+        if (codepoint <= 0x7fU) {
+            output.push_back(static_cast<char>(codepoint));
+        } else if (codepoint <= 0x7ffU) {
+            output.push_back(static_cast<char>(0xc0U | (codepoint >> 6U)));
+            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
+        } else if (codepoint <= 0xffffU) {
+            output.push_back(static_cast<char>(0xe0U | (codepoint >> 12U)));
+            output.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3fU)));
+            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
+        } else {
+            output.push_back(static_cast<char>(0xf0U | (codepoint >> 18U)));
+            output.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3fU)));
+            output.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3fU)));
+            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
+        }
+    }
+
+    bool ParseHex4(std::uint32_t& value)
+    {
+        value = 0;
+        if (m_input.size() - m_position < 4)
+            return Fail("Incomplete Unicode escape");
+        for (unsigned i = 0; i < 4; ++i) {
+            const char c = m_input[m_position++];
+            unsigned digit = 0;
+            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
+            else return Fail("Invalid Unicode escape");
+            value = (value << 4U) | digit;
+        }
+        return true;
+    }
+
+    bool ParseString(std::string& result)
+    {
+        if (!Consume('"')) return false;
+        while (m_position < m_input.size()) {
+            const unsigned char c = static_cast<unsigned char>(m_input[m_position++]);
+            if (c == '"') return true;
+            if (c < 0x20U) return Fail("Unescaped control character in JSON string");
+            if (c != '\\') {
+                result.push_back(static_cast<char>(c));
+                continue;
+            }
+            if (m_position >= m_input.size()) return Fail("Incomplete JSON escape");
+            const char escaped = m_input[m_position++];
+            switch (escaped) {
+            case '"': result.push_back('"'); break;
+            case '\\': result.push_back('\\'); break;
+            case '/': result.push_back('/'); break;
+            case 'b': result.push_back('\b'); break;
+            case 'f': result.push_back('\f'); break;
+            case 'n': result.push_back('\n'); break;
+            case 'r': result.push_back('\r'); break;
+            case 't': result.push_back('\t'); break;
+            case 'u': {
+                std::uint32_t codepoint = 0;
+                if (!ParseHex4(codepoint)) return false;
+                if (codepoint >= 0xd800U && codepoint <= 0xdbffU) {
+                    if (m_input.size() - m_position < 6 || m_input[m_position] != '\\' ||
+                        m_input[m_position + 1] != 'u')
+                        return Fail("Missing low surrogate in Unicode escape");
+                    m_position += 2;
+                    std::uint32_t low = 0;
+                    if (!ParseHex4(low)) return false;
+                    if (low < 0xdc00U || low > 0xdfffU)
+                        return Fail("Invalid low surrogate in Unicode escape");
+                    codepoint = 0x10000U + ((codepoint - 0xd800U) << 10U) + (low - 0xdc00U);
+                } else if (codepoint >= 0xdc00U && codepoint <= 0xdfffU) {
+                    return Fail("Unexpected low surrogate in Unicode escape");
+                }
+                AppendUtf8(result, codepoint);
+                break;
+            }
+            default: return Fail("Invalid JSON string escape");
+            }
+        }
+        return Fail("Unterminated JSON string");
+    }
+
+    bool ParseNumber(JsonValue& result)
+    {
+        const std::size_t start = m_position;
+        if (m_position < m_input.size() && m_input[m_position] == '-') ++m_position;
+        if (m_position >= m_input.size()) return Fail("Incomplete JSON number");
+        if (m_input[m_position] == '0') {
+            ++m_position;
+        } else if (m_input[m_position] >= '1' && m_input[m_position] <= '9') {
+            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
+                   m_input[m_position] <= '9') ++m_position;
+        } else {
+            return Fail("Invalid JSON number");
+        }
+        if (m_position < m_input.size() && m_input[m_position] == '.') {
+            ++m_position;
+            const std::size_t fractionStart = m_position;
+            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
+                   m_input[m_position] <= '9') ++m_position;
+            if (fractionStart == m_position) return Fail("Invalid JSON fraction");
+        }
+        if (m_position < m_input.size() && (m_input[m_position] == 'e' || m_input[m_position] == 'E')) {
+            ++m_position;
+            if (m_position < m_input.size() && (m_input[m_position] == '+' || m_input[m_position] == '-'))
+                ++m_position;
+            const std::size_t exponentStart = m_position;
+            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
+                   m_input[m_position] <= '9') ++m_position;
+            if (exponentStart == m_position) return Fail("Invalid JSON exponent");
+        }
+        std::string token(m_input.substr(start, m_position - start));
+        char* end = nullptr;
+        const double value = std::strtod(token.c_str(), &end);
+        if (end != token.c_str() + token.size() || !std::isfinite(value))
+            return Fail("JSON number is not finite or representable");
+        result.value = value;
+        return true;
+    }
+
+    bool ParseArray(JsonValue& result, const unsigned depth)
+    {
+        ++m_position;
+        JsonValue::Array array;
+        SkipWhitespace();
+        if (m_position < m_input.size() && m_input[m_position] == ']') {
+            ++m_position;
+            result.value = std::move(array);
+            return true;
+        }
+        for (;;) {
+            JsonValue item;
+            if (!ParseValue(item, depth)) return false;
+            array.push_back(std::move(item));
+            SkipWhitespace();
+            if (m_position >= m_input.size()) return Fail("Unterminated JSON array");
+            if (m_input[m_position] == ']') {
+                ++m_position;
+                result.value = std::move(array);
+                return true;
+            }
+            if (m_input[m_position++] != ',') return Fail("Expected comma in JSON array");
+        }
+    }
+
+    bool ParseObject(JsonValue& result, const unsigned depth)
+    {
+        ++m_position;
+        JsonValue::Object object;
+        SkipWhitespace();
+        if (m_position < m_input.size() && m_input[m_position] == '}') {
+            ++m_position;
+            result.value = std::move(object);
+            return true;
+        }
+        for (;;) {
+            SkipWhitespace();
+            if (m_position >= m_input.size() || m_input[m_position] != '"')
+                return Fail("Expected string key in JSON object");
+            std::string key;
+            if (!ParseString(key)) return false;
+            SkipWhitespace();
+            if (m_position >= m_input.size() || m_input[m_position++] != ':')
+                return Fail("Expected colon after JSON object key");
+            JsonValue item;
+            if (!ParseValue(item, depth)) return false;
+            if (!object.emplace(std::move(key), std::move(item)).second)
+                return Fail("Duplicate key in JSON object");
+            SkipWhitespace();
+            if (m_position >= m_input.size()) return Fail("Unterminated JSON object");
+            if (m_input[m_position] == '}') {
+                ++m_position;
+                result.value = std::move(object);
+                return true;
+            }
+            if (m_input[m_position++] != ',') return Fail("Expected comma in JSON object");
+        }
+    }
+
+    std::string_view m_input;
+    std::size_t m_position = 0;
+    std::string m_error;
+};
+
+void SetError(std::string* error, std::string message)
+{
+    if (error != nullptr) *error = std::move(message);
+}
+
+void WriteEscaped(std::ostream& stream, const std::string& value)
+{
+    constexpr char digits[] = "0123456789abcdef";
+    stream.put('"');
+    for (const unsigned char c : value) {
+        switch (c) {
+        case '"': stream << "\\\""; break;
+        case '\\': stream << "\\\\"; break;
+        case '\b': stream << "\\b"; break;
+        case '\f': stream << "\\f"; break;
+        case '\n': stream << "\\n"; break;
+        case '\r': stream << "\\r"; break;
+        case '\t': stream << "\\t"; break;
+        default:
+            if (c < 0x20U) {
+                stream << "\\u00" << digits[c >> 4U] << digits[c & 0x0fU];
+            } else {
+                stream.put(static_cast<char>(c));
+            }
+        }
+    }
+    stream.put('"');
+}
+
+bool WriteFloat(std::ostream& stream, const float value)
+{
+    if (!std::isfinite(value)) return false;
+    stream << std::setprecision(std::numeric_limits<float>::max_digits10) << value;
+    return static_cast<bool>(stream);
+}
+
+bool WriteVec3(std::ostream& stream, const Vec3& value)
+{
+    stream.put('[');
+    if (!WriteFloat(stream, value.x)) return false;
+    stream.put(',');
+    if (!WriteFloat(stream, value.y)) return false;
+    stream.put(',');
+    if (!WriteFloat(stream, value.z)) return false;
+    stream.put(']');
+    return static_cast<bool>(stream);
+}
+
+const JsonValue* Find(const JsonValue::Object& object, const std::string_view key)
+{
+    const auto it = object.find(key);
+    return it == object.end() ? nullptr : &it->second;
+}
+
+bool ReadString(const JsonValue::Object& object, const std::string_view key, std::string& result)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr) return false;
+    const auto* text = std::get_if<std::string>(&value->value);
+    if (text == nullptr) return false;
+    result = *text;
+    return true;
+}
+
+bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3& result)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr) return false;
+    const auto* array = std::get_if<JsonValue::Array>(&value->value);
+    if (array == nullptr || array->size() != 3) return false;
+    std::array<float, 3> components{};
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        const auto* number = std::get_if<double>(&(*array)[i].value);
+        if (number == nullptr || !std::isfinite(*number) ||
+            *number < -std::numeric_limits<float>::max() ||
+            *number > std::numeric_limits<float>::max()) return false;
+        components[i] = static_cast<float>(*number);
+        if (!std::isfinite(components[i])) return false;
+    }
+    result = {components[0], components[1], components[2]};
+    return true;
+}
+
+bool ReadObject(const JsonValue& value, SceneObject& result)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) return false;
+    std::string idText;
+    std::string typeText;
+    if (!ReadString(*object, "id", idText) || !ReadString(*object, "type", typeText) ||
+        !ReadString(*object, "name", result.name)) return false;
+    const auto [ptr, error] = std::from_chars(idText.data(), idText.data() + idText.size(), result.id);
+    if (error != std::errc{} || ptr != idText.data() + idText.size() || result.id == 0) return false;
+    if (typeText == "cube") result.type = ObjectType::Cube;
+    else if (typeText == "capsule") result.type = ObjectType::Capsule;
+    else if (typeText == "sphere") result.type = ObjectType::Sphere;
+    else return false;
+
+    const JsonValue* transformValue = Find(*object, "transform");
+    if (transformValue == nullptr) return false;
+    const auto* transform = std::get_if<JsonValue::Object>(&transformValue->value);
+    if (transform == nullptr || !ReadVec3(*transform, "position", result.transform.position) ||
+        !ReadVec3(*transform, "rotation", result.transform.rotation) ||
+        !ReadVec3(*transform, "scale", result.transform.scale)) return false;
+    return true;
+}
+
+} // namespace
+
+bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
+{
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << "{\n  \"format\": \"eg-engine-scene\",\n  \"version\": "
+           << kSceneFormatVersion << ",\n  \"objects\": [";
+    bool first = true;
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.id == 0 || object.id == std::numeric_limits<std::uint64_t>::max()) {
+            SetError(error, "Scene contains an invalid object ID.");
+            return false;
+        }
+        if (!first) stream.put(',');
+        first = false;
+        stream << "\n    {\"id\": \"" << object.id << "\", \"type\": \"";
+        switch (object.type) {
+        case ObjectType::Cube: stream << "cube"; break;
+        case ObjectType::Capsule: stream << "capsule"; break;
+        case ObjectType::Sphere: stream << "sphere"; break;
+        default:
+            SetError(error, "Scene contains an unsupported object type.");
+            return false;
+        }
+        stream << "\", \"name\": ";
+        WriteEscaped(stream, object.name);
+        stream << ", \"transform\": {\"position\": ";
+        if (!WriteVec3(stream, object.transform.position)) {
+            SetError(error, "Scene contains a non-finite position value.");
+            return false;
+        }
+        stream << ", \"rotation\": ";
+        if (!WriteVec3(stream, object.transform.rotation)) {
+            SetError(error, "Scene contains a non-finite rotation value.");
+            return false;
+        }
+        stream << ", \"scale\": ";
+        if (!WriteVec3(stream, object.transform.scale)) {
+            SetError(error, "Scene contains a non-finite scale value.");
+            return false;
+        }
+        stream << "}}";
+    }
+    stream << "\n  ]\n}\n";
+    if (!stream) {
+        SetError(error, "Failed while creating the scene document.");
+        return false;
+    }
+    output = std::move(stream).str();
+    if (output.size() > kMaximumDocumentBytes) {
+        SetError(error, "Scene document exceeds the 64 MiB size limit.");
+        output.clear();
+        return false;
+    }
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool DeserializeScene(const std::string_view input, Scene& scene, std::string* error)
+{
+    if (input.size() > kMaximumDocumentBytes) {
+        SetError(error, "Scene document exceeds the 64 MiB size limit.");
+        return false;
+    }
+    JsonValue root;
+    std::string parseError;
+    if (!JsonParser(input).Parse(root, parseError)) {
+        SetError(error, std::move(parseError));
+        return false;
+    }
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr) {
+        SetError(error, "Scene document root must be a JSON object.");
+        return false;
+    }
+    std::string format;
+    if (!ReadString(*object, "format", format) || format != "eg-engine-scene") {
+        SetError(error, "File is not an EG Engine scene document.");
+        return false;
+    }
+    const JsonValue* versionValue = Find(*object, "version");
+    const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
+    if (version == nullptr || *version != static_cast<double>(kSceneFormatVersion)) {
+        SetError(error, "Unsupported or missing EG Engine scene format version.");
+        return false;
+    }
+    const JsonValue* objectsValue = Find(*object, "objects");
+    const auto* objects = objectsValue == nullptr ? nullptr : std::get_if<JsonValue::Array>(&objectsValue->value);
+    if (objects == nullptr) {
+        SetError(error, "Scene document is missing its objects array.");
+        return false;
+    }
+    std::vector<SceneObject> loaded;
+    loaded.reserve(objects->size());
+    for (const JsonValue& value : *objects) {
+        SceneObject item;
+        if (!ReadObject(value, item)) {
+            SetError(error, "Scene object has an invalid ID, type, name, or transform.");
+            return false;
+        }
+        loaded.push_back(std::move(item));
+    }
+    if (!scene.ReplaceObjects(std::move(loaded))) {
+        SetError(error, "Scene document contains duplicate or invalid object IDs.");
+        return false;
+    }
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::string* error)
+{
+    std::string document;
+    if (!SerializeScene(scene, document, error)) return false;
+    std::filesystem::path temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            SetError(error, "Could not open temporary scene file for writing: " + temporary.string());
+            return false;
+        }
+        stream.write(document.data(), static_cast<std::streamsize>(document.size()));
+        stream.flush();
+        if (!stream) {
+            stream.close();
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            SetError(error, "Failed to write the scene file: " + temporary.string());
+            return false;
+        }
+    }
+#ifdef _WIN32
+    if (MoveFileExW(temporary.c_str(), path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+        const DWORD code = GetLastError();
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        SetError(error, "Could not replace the scene file (Windows error " +
+                            std::to_string(code) + ").");
+        return false;
+    }
+#else
+    std::error_code renameError;
+    std::filesystem::rename(temporary, path, renameError);
+    if (renameError) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        SetError(error, "Could not replace the scene file: " + renameError.message());
+        return false;
+    }
+#endif
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool LoadScene(const std::filesystem::path& path, Scene& scene, std::string* error)
+{
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError) {
+        SetError(error, "Could not read scene file size: " + sizeError.message());
+        return false;
+    }
+    if (fileSize > kMaximumDocumentBytes) {
+        SetError(error, "Scene file exceeds the 64 MiB size limit.");
+        return false;
+    }
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        SetError(error, "Could not open scene file: " + path.string());
+        return false;
+    }
+    std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    if (stream.bad()) {
+        SetError(error, "Failed while reading the scene file: " + path.string());
+        return false;
+    }
+    return DeserializeScene(document, scene, error);
+}
+
+} // namespace eg
