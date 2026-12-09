@@ -70,7 +70,7 @@ private:
     float m_rawMouseDeltaY = 0.0F;
     float m_objectsPanelWidth = 230.0F;
     float m_propertiesPanelWidth = 300.0F;
-    float m_consolePanelHeight = 120.0F;
+    float m_consolePanelHeight = 80.0F;
     GizmoMode m_gizmoMode = GizmoMode::Translate;
 };
 

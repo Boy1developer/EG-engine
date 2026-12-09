@@ -40,6 +40,28 @@ float DrawSplitter(const char* id, const ImVec2 size, const bool vertical)
     return vertical ? io.MouseDelta.x : io.MouseDelta.y;
 }
 
+class ToolbarFlow {
+public:
+    void Place(const float width)
+    {
+        if (!m_hasPrevious)
+            return;
+        const float rightEdge = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        if (m_previousRight + ImGui::GetStyle().ItemSpacing.x + width <= rightEdge)
+            ImGui::SameLine();
+    }
+
+    void Record()
+    {
+        m_previousRight = ImGui::GetItemRectMax().x;
+        m_hasPrevious = true;
+    }
+
+private:
+    float m_previousRight = 0.0F;
+    bool m_hasPrevious = false;
+};
+
 bool DrawVec3(const char* label, float values[3], bool& activated, bool& committed)
 {
     bool changed = false;
@@ -168,10 +190,12 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
 
     const float scenePathWidth = std::clamp(ImGui::GetContentRegionAvail().x * 0.24F,
                                              128.0F, 250.0F);
+    ToolbarFlow toolbar;
     ImGui::SetNextItemWidth(scenePathWidth);
     ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
-    ImGui::SameLine();
+    toolbar.Record();
     ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    toolbar.Place(52.0F);
     if (ImGui::Button("Save") || saveShortcut) {
         if (SaveScene(scene, m_scenePath, &m_status)) {
             recordRecentScene();
@@ -180,7 +204,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             SetStatus(m_status);
         }
     }
-    ImGui::SameLine();
+    toolbar.Record();
+    toolbar.Place(52.0F);
     if ((ImGui::Button("Load") || loadShortcut) && m_scenePath[0] != '\0') {
         if (LoadScene(m_scenePath, scene, &m_status)) {
             recordRecentScene();
@@ -194,6 +219,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             SetStatus(m_status);
         }
     }
+    toolbar.Record();
+    toolbar.Place(96.0F);
     if (ImGui::Button("New Scene")) {
         const SceneSnapshot before = scene.Objects();
         scene.ReplaceObjects({});
@@ -204,8 +231,11 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         m_selectedObjectIds.clear();
         SetStatus("New scene");
     }
-    ImGui::SameLine();
-    if (ImGui::BeginCombo("Recent", "Recent scenes")) {
+    toolbar.Record();
+    toolbar.Place(132.0F);
+    const bool recentScenesOpen = ImGui::BeginCombo("Recent", "Recent scenes");
+    toolbar.Record();
+    if (recentScenesOpen) {
         for (const std::string& path : m_recentScenes.Paths()) {
             const bool selected = path == m_scenePath;
             if (ImGui::Selectable(path.c_str(), selected)) {
@@ -223,33 +253,45 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         ImGui::EndCombo();
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
     if (!m_runtimeSession.IsPlaying()) {
+        toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
             SetStatus("Play mode (fixed 60 Hz)");
         }
+        toolbar.Record();
     } else {
         if (m_runtimeSession.IsPaused()) {
+            toolbar.Place(76.0F);
             if (ImGui::Button("Resume")) {
                 m_runtimeSession.Resume();
                 SetStatus("Runtime resumed");
             }
-        } else if (ImGui::Button("Pause")) {
-            m_runtimeSession.Pause();
-            SetStatus("Runtime paused");
+            toolbar.Record();
+        } else {
+            toolbar.Place(68.0F);
+            if (ImGui::Button("Pause")) {
+                m_runtimeSession.Pause();
+                SetStatus("Runtime paused");
+            }
+            toolbar.Record();
         }
-        ImGui::SameLine();
+        toolbar.Place(60.0F);
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
             SetStatus("Edit mode");
         }
-        ImGui::SameLine();
+        toolbar.Record();
+        toolbar.Place(112.0F);
         ImGui::TextDisabled("%llu fixed ticks",
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
+        toolbar.Record();
     }
-    if (!m_status.empty())
+    if (!m_status.empty()) {
+        const float statusWidth = ImGui::CalcTextSize(m_status.c_str()).x;
+        toolbar.Place(statusWidth);
         ImGui::TextDisabled("%s", m_status.c_str());
+    }
 
     if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
         if (io.KeyShift) m_history.Redo(scene);
@@ -405,29 +447,21 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
 {
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
-    const float toolRowWidth = ImGui::GetContentRegionAvail().x;
-    const float toolRowStart = ImGui::GetCursorScreenPos().x;
-    float toolRowUsed = 0.0F;
-    const auto toolButton = [this, &toolRowUsed, toolRowWidth, toolRowStart]
-                            (const char* label, const GizmoMode mode) {
+    ToolbarFlow tools;
+    const auto toolButton = [this, &tools](const char* label, const GizmoMode mode) {
         const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
-        if (toolRowUsed > 0.0F) {
-            if (toolRowUsed + ImGui::GetStyle().ItemSpacing.x + width > toolRowWidth) {
-                toolRowUsed = 0.0F;
-            } else {
-                ImGui::SameLine();
-            }
-        }
+        tools.Place(width);
         if (ImGui::Selectable(label, m_gizmoMode == mode, ImGuiSelectableFlags_None,
                               ImVec2(width, 0.0F)))
             m_gizmoMode = mode;
-        toolRowUsed = ImGui::GetItemRectMax().x - toolRowStart;
+        tools.Record();
     };
     toolButton("Q Hand", GizmoMode::Hand);
     toolButton("W Move", GizmoMode::Translate);
     toolButton("E Rotate", GizmoMode::Rotate);
     toolButton("R Scale", GizmoMode::Scale);
     toolButton("T Universal", GizmoMode::Universal);
+    tools.Place(128.0F);
     if (ImGui::Button("Add 1000 Cubes")) {
         const SceneSnapshot before = scene.Objects();
         for (int index = 0; index < 1000; ++index) {
@@ -441,16 +475,27 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_history.PushSceneSnapshot(before, scene.Objects());
         SetStatus("Created 1000 cubes for viewport performance profiling");
     }
+    tools.Record();
+    ToolbarFlow viewOptions;
+    viewOptions.Place(64.0F);
     if (ImGui::Button(m_localSpace ? "Local" : "Global")) m_localSpace = !m_localSpace;
-    ImGui::SameLine();
+    viewOptions.Record();
+    viewOptions.Place(64.0F);
     if (ImGui::Button(m_useCenterPivot ? "Center" : "Pivot")) m_useCenterPivot = !m_useCenterPivot;
-    ImGui::SameLine();
+    viewOptions.Record();
+    viewOptions.Place(106.0F);
     if (ImGui::Button(m_camera.Projection() == CameraProjection::Perspective ? "Perspective" : "Orthographic"))
         m_camera.ToggleProjection();
+    viewOptions.Record();
+    viewOptions.Place(52.0F);
     ImGui::Checkbox("Grid", &m_showViewportGrid);
-    ImGui::SameLine();
+    viewOptions.Record();
+    viewOptions.Place(60.0F);
     ImGui::Checkbox("Stats", &m_showViewportStats);
+    viewOptions.Record();
+    viewOptions.Place(122.0F);
     if (ImGui::Button("Camera Settings")) ImGui::OpenPopup("CameraSettingsPopup");
+    viewOptions.Record();
     if (ImGui::BeginPopup("CameraSettingsPopup")) {
         CameraSettings& settings = m_camera.Settings();
         ImGui::DragFloat("Speed", &settings.moveSpeed, 0.1F, 0.1F, 500.0F);
@@ -469,7 +514,9 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (ImGui::Button("Reset Camera")) m_camera.Reset();
         ImGui::EndPopup();
     }
+    viewOptions.Place(80.0F);
     if (ImGui::Button("Snapping")) ImGui::OpenPopup("SnapSettingsPopup");
+    viewOptions.Record();
     if (ImGui::BeginPopup("SnapSettingsPopup")) {
         ImGui::Checkbox("Enable snap", &m_snapEnabled);
         ImGui::DragFloat("Gizmo size", &m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F);
@@ -478,8 +525,6 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         ImGui::DragFloat("Scale", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
         ImGui::EndPopup();
     }
-    ImGui::TextDisabled("Right mouse + WASD: fly | MMB: pan | Alt+LMB: orbit");
-
     const ImVec2 size = ImGui::GetContentRegionAvail();
     if (size.x > 1.0F && size.y > 1.0F) {
         const ImVec2 viewportPosition = ImGui::GetCursorScreenPos();
