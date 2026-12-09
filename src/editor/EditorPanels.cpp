@@ -59,6 +59,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                         eg::render::IRenderer& renderer)
 {
     ImGuizmo::BeginFrame();
+    m_frameTimeProfiler.AddSample(ImGui::GetIO().DeltaTime);
     const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(mainViewport->WorkPos);
     ImGui::SetNextWindowSize(mainViewport->WorkSize);
@@ -361,6 +362,19 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     toolButton("E Rotate", GizmoMode::Rotate);
     toolButton("R Scale", GizmoMode::Scale);
     toolButton("T Universal", GizmoMode::Universal);
+    if (ImGui::Button("Add 1000 Cubes")) {
+        const SceneSnapshot before = scene.Objects();
+        for (int index = 0; index < 1000; ++index) {
+            SceneObject& object = scene.AddObject(ObjectType::Cube);
+            const int x = index % 10;
+            const int z = (index / 10) % 10;
+            const int y = index / 100;
+            object.transform.position = {static_cast<float>(x) * 1.5F,
+                static_cast<float>(y) * 1.5F, static_cast<float>(z) * 1.5F};
+        }
+        m_history.PushSceneSnapshot(before, scene.Objects());
+        SetStatus("Created 1000 cubes for viewport performance profiling");
+    }
     if (ImGui::Button(m_localSpace ? "Local" : "Global")) m_localSpace = !m_localSpace;
     ImGui::SameLine();
     if (ImGui::Button(m_useCenterPivot ? "Center" : "Pivot")) m_useCenterPivot = !m_useCenterPivot;
@@ -517,8 +531,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             const ImGuiIO& statsIo = ImGui::GetIO();
             const eg::render::RendererStats stats = renderer.Stats();
             char overlay[160]{};
-            std::snprintf(overlay, sizeof(overlay), "%.1f FPS  |  %.2f ms  |  Draw calls: %u  |  %s",
-                statsIo.Framerate, statsIo.DeltaTime * 1000.0F, stats.drawCalls,
+            const FrameTimeSummary timing = m_frameTimeProfiler.Summary();
+            std::snprintf(overlay, sizeof(overlay),
+                "%.1f FPS | frame %.2f ms (avg %.2f / p95 %.2f) | objects %zu | draws %u | %s",
+                statsIo.Framerate, statsIo.DeltaTime * 1000.0F, timing.averageMilliseconds,
+                timing.p95Milliseconds, frameScene.Objects().size(), stats.drawCalls,
                 renderer.ActiveBackend());
             const ImVec2 textPosition(viewportPosition.x + 10.0F, viewportPosition.y + 10.0F);
             const ImVec2 textSize = ImGui::CalcTextSize(overlay);

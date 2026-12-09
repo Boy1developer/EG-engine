@@ -1,5 +1,6 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/RuntimeSession.hpp>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string_view>
 #include <type_traits>
 
@@ -85,6 +87,24 @@ void TestRuntimeSession()
           "Stop discards the runtime copy");
     Check(editScene.FindObject(editId)->transform.position.x == 0.0F,
           "runtime changes never mutate the edit scene");
+}
+
+void TestFrameTimeProfiler()
+{
+    eg::editor::FrameTimeProfiler profiler(4);
+    profiler.AddSample(0.010);
+    profiler.AddSample(0.020);
+    profiler.AddSample(0.030);
+    profiler.AddSample(std::numeric_limits<double>::quiet_NaN());
+    auto summary = profiler.Summary();
+    Check(summary.sampleCount == 3 && std::abs(summary.averageMilliseconds - 20.0) < 1.0e-9,
+          "frame profiler computes a rolling average and ignores invalid samples");
+    Check(summary.p95Milliseconds == 30.0, "frame profiler reports the 95th percentile");
+    profiler.AddSample(0.040);
+    profiler.AddSample(0.050);
+    summary = profiler.Summary();
+    Check(summary.sampleCount == 4 && std::abs(summary.averageMilliseconds - 35.0) < 1.0e-9,
+          "frame profiler bounds samples to its configured history window");
 }
 
 void TestEditorInputGuards()
@@ -230,6 +250,7 @@ int main()
     TestRuntimeSession();
     TestRecentScenes();
     TestEditorInputGuards();
+    TestFrameTimeProfiler();
     TestSceneHierarchy();
 
     eg::Scene scene;

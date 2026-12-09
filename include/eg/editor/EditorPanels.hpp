@@ -4,6 +4,7 @@
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -57,6 +58,7 @@ private:
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
+    FrameTimeProfiler m_frameTimeProfiler;
     RecentScenes m_recentScenes;
     bool m_recentScenesLoaded = false;
     bool m_boxSelecting = false;
