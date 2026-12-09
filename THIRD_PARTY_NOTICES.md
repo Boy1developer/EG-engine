@@ -16,3 +16,31 @@ The Apache License, Version 2.0, applies to Diligent Engine and is not a replace
 for or modification of the EG Engine MIT License. Diligent Engine includes additional
 third-party components with their own licenses; consult the corresponding notices in
 the pinned upstream source before redistributing those components.
+
+## Dear ImGui
+
+- Project: Dear ImGui.
+- Upstream: <https://github.com/ocornut/imgui>
+- Version: v1.91.8 (pinned in CMake).
+- License: MIT License.
+- Full license text: included in the pinned upstream `LICENSE.txt`.
+
+## ImGuizmo
+
+- Project: ImGuizmo.
+- Upstream: <https://github.com/CedricGuillemet/ImGuizmo>
+- Version: 1.10 (pinned in CMake).
+- License: MIT License.
+- Full license text: included in the pinned upstream `LICENSE` file.
+
+## DirectXMath
+
+- Project: DirectXMath.
+- Upstream: <https://github.com/microsoft/DirectXMath>
+- Version: `oct2024` (pinned in CMake).
+- License: MIT License.
+- Full license text: included in the pinned upstream `LICENSE` file.
+
+These notices cover dependencies directly fetched by this repository. Diligent Engine
+and its pinned submodules may include further third-party components; preserve and
+consult their upstream notices when redistributing the complete dependency tree.

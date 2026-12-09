@@ -69,7 +69,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 
 ## 🚀 Build from Source
 
-GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene/profiler CTest checks. It uploads separate Debug and Release editor artifacts.
+GitHub Actions builds a Windows x64 editor executable whenever changes are pushed to `main`. Diligent Engine is the only renderer. On normal startup, the editor opens a backend picker for Direct3D 11 or Direct3D 12 before initializing Diligent. D3D11 is recommended and selected by default in automation; `--renderer=d3d11`/`--renderer=d3d12` and `EG_ENGINE_RENDERER_BACKEND` can select one directly. The Windows workflow builds both Diligent backend libraries and the renderer identity guard in Debug and Release, then runs scene/editor-history/runtime/recent-scene/profiler CTest checks. It uploads separate Debug and Release editor artifacts, each with the runtime shader.
 
 ### Download the GitHub build
 
@@ -110,7 +110,7 @@ $env:EG_ENGINE_BUILD_DIR = 'C:\eg-engine-build'
 .\scripts\build.ps1
 ```
 
-The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/scene.hlsl`, and the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. The Release GitHub artifact includes both the executable and shader file. Diligent Engine is the sole renderer for both the scene viewport and ImGui presentation. The copied `assets/shaders/scene.hlsl` is polled for edits and safely reloaded; shader compile failures keep the active pipeline. Normal launches show a Direct3D 11/12 picker before renderer initialization. For automation, set `EG_ENGINE_RENDERER_BACKEND=D3D12` or pass `--renderer=d3d12`; select Direct3D 11 with `D3D11` or `--renderer=d3d11`. Vulkan remains a documented, disabled backend stub. ImGuizmo provides Move, Rotate, and Scale controls; D3D12 interactive runtime validation and production hardening remain.
+The local build produces `EGEngine.exe`, the runtime shader at `assets/shaders/scene.hlsl`, and the `eg_engine_core`, `eg_imgui`, `eg_editor_panels`, and `eg_diligent_renderer` libraries. Each Debug and Release GitHub artifact includes its executable and shader file. Diligent Engine is the sole renderer for both the scene viewport and ImGui presentation. The copied `assets/shaders/scene.hlsl` is polled for edits and safely reloaded; shader compile failures keep the active pipeline. Normal launches show a Direct3D 11/12 picker before renderer initialization. For automation, set `EG_ENGINE_RENDERER_BACKEND=D3D12` or pass `--renderer=d3d12`; select Direct3D 11 with `D3D11` or `--renderer=d3d11`. Vulkan remains a documented, disabled backend stub. ImGuizmo provides Move, Rotate, and Scale controls; D3D12 interactive runtime validation and production hardening remain.
 
 ---
 
