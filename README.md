@@ -60,7 +60,7 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 - Fly, orbit, pan, zoom, and focus camera controls
 - Perspective and orthographic views, plus a view orientation gizmo
 - World grid and an overlay with FPS, frame time, draw calls, and backend
-- Resizable Objects, Scene, Properties, and Console/Log panels
+- Resizable Objects, Scene, Properties, and Console/Log panels; inspector controls reflow to the panel width and screen resolution (filename text truncates and buttons stay anchored instead of overflowing)
 
 **Scenes and runtime**
 

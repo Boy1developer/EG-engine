@@ -703,8 +703,8 @@ void EditorPanels::DrawObjectList(Scene& scene)
         ImGui::EndPopup();
     }
 
-    ImGui::TextDisabled("Right-click to add an object");
-    ImGui::TextDisabled("Ctrl/Shift-click to select multiple");
+    ImGui::TextWrapped("Right-click to add an object");
+    ImGui::TextWrapped("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
     const auto drawTree = [this, &scene](auto&& self, const std::uint64_t parentId,
                                          const int depth,
@@ -1443,12 +1443,38 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
         ImGui::SameLine(92.0F);
+        // Responsive row: budget the filename text from the actually
+        // available panel width so it truncates instead of overlapping
+        // the buttons, which stay anchored to the right edge at any
+        // panel width / screen resolution.
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+        const float framePaddingX2 = ImGui::GetStyle().FramePadding.x * 2.0F;
+        const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+        const float replaceWidth = ImGui::CalcTextSize("...").x + framePaddingX2;
+        const float removeWidth =
+            path.empty() ? 0.0F
+                         : ImGui::CalcTextSize("X").x + framePaddingX2 + itemSpacing;
+        const float buttonsWidth = replaceWidth + removeWidth;
         const std::size_t separator = path.find_last_of("/\\");
-        const char* display = path.empty() ? "None" : path.c_str() +
-            (separator == std::string::npos ? 0 : separator + 1);
-        ImGui::TextDisabled("%s", display);
+        std::string display = path.empty()
+                                  ? "None"
+                                  : path.substr(separator == std::string::npos
+                                                    ? 0
+                                                    : separator + 1);
+        const float textBudget =
+            (std::max)(availableWidth - buttonsWidth - itemSpacing, 10.0F);
+        bool truncated = false;
+        while (display.size() > 3 &&
+               ImGui::CalcTextSize((".." + display).c_str()).x > textBudget) {
+            display.erase(0, 1);
+            truncated = true;
+        }
+        if (truncated) display = ".." + display;
+        if (ImGui::CalcTextSize(display.c_str()).x > textBudget) display = "..";
+        ImGui::TextDisabled("%s", display.c_str());
         if (!path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
         ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonsWidth);
         if (ImGui::SmallButton("...")) {
             m_pendingMaterialObjectId = object->id;
             m_pendingMaterialSlot = slotIndex;
@@ -1468,17 +1494,29 @@ void EditorPanels::DrawProperties(Scene& scene)
     // Unity-style slider + numeric box on one row for 0..1 material values.
     const auto sliderNumeric = [&](const char* label, float& value) {
         ImGui::PushID(label);
+        // Responsive split of the actually available width between the
+        // slider, the numeric field, and its label, so nothing is clipped
+        // at any panel width or screen resolution.
         const float availableWidth = ImGui::GetContentRegionAvail().x;
-        const float sliderWidth = (std::max)(availableWidth * 0.52F, 10.0F);
+        const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+        const float labelWidth = ImGui::CalcTextSize(label).x;
+        float inputWidth = (std::min)(availableWidth * 0.30F, 84.0F);
+        float sliderWidth =
+            availableWidth - inputWidth - labelWidth - itemSpacing * 2.0F;
+        if (sliderWidth < 40.0F) {
+            sliderWidth = 40.0F;
+            inputWidth = (std::max)(availableWidth - sliderWidth - labelWidth -
+                                        itemSpacing * 2.0F,
+                                    24.0F);
+        }
         ImGui::SetNextItemWidth(sliderWidth);
         ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, "%.2f");
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
-        ImGui::SetNextItemWidth((std::max)(availableWidth - sliderWidth -
-                                               ImGui::GetStyle().ItemSpacing.x,
-                                           10.0F));
-        NumericFloat(label, value, 0.01F, 0.0F, 1.0F, "%.2f");
+        ImGui::SetNextItemWidth(inputWidth);
+        ImGui::InputFloat(label, &value, 0.0F, 0.0F, "%.2f");
+        value = (std::clamp)(value, 0.0F, 1.0F);
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopID();
