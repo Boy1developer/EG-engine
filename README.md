@@ -45,6 +45,7 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 - Click, Ctrl/Shift, and box selection with group transforms
 - Move, Rotate, Scale, and Universal gizmos with Local/Global space, Pivot/Center, and snapping
 - Undo/redo, duplicate, and delete
+- Dear ImGui uses a navy-and-electric-blue theme, rounded controls, and blue panel outlines.
 
 **Viewport and workspace**
 
