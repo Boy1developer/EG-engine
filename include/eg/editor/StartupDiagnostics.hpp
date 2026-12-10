@@ -2,6 +2,12 @@
 
 #include <windows.h>
 
+// windows.h maps LoadImage to LoadImageA/W, which collides with eg::LoadImage
+// in translation units that include this header.
+#ifdef LoadImage
+#undef LoadImage
+#endif
+
 #include <cwchar>
 #include <iterator>
 #include <string>
