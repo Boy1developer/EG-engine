@@ -41,7 +41,7 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 **Scene editing**
 
 - Cube, Capsule, Sphere, Plane, and Cylinder primitives
-- Position, rotation, scale, base color, and roughness editing in the Properties panel — numeric fields accept direct keyboard entry (click, type a value, Enter to commit; arrow keys step)
+- Position, rotation, scale, base color, and roughness editing in the Properties panel — Unity-style colored X/Y/Z axis fields whose numeric values accept direct keyboard entry (click, type a value, Enter to commit; arrow keys step)
 - Click, Ctrl/Shift, and box selection with group transforms
 - Move, Rotate, Scale, and Universal gizmos with Local/Global space, Pivot/Center, and snapping
 - Undo/redo, duplicate, and delete
