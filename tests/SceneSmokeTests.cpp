@@ -259,7 +259,7 @@ void TestSceneDuplicate()
     source.transform.position = {2.0F, 3.0F, 4.0F};
     source.transform.rotation = {10.0F, 20.0F, 30.0F};
     source.transform.scale = {2.0F, 0.5F, 3.0F};
-    source.material.color = {0.2F, 0.4F, 0.8F};
+    source.material.baseColor = {0.2F, 0.4F, 0.8F};
     source.material.roughness = 0.25F;
     const eg::SceneObject original = source;
     Check(scene.DuplicateObject(9999) == 0, "duplicate rejects a missing source object");
@@ -270,8 +270,8 @@ void TestSceneDuplicate()
           copy->transform.rotation.x == original.transform.rotation.x &&
           copy->transform.scale.z == original.transform.scale.z,
           "duplicate preserves type, hierarchy, rotation and scale");
-    Check(copy->material.color.x == original.material.color.x &&
-          copy->material.color.z == original.material.color.z &&
+    Check(copy->material.baseColor.x == original.material.baseColor.x &&
+          copy->material.baseColor.z == original.material.baseColor.z &&
           copy->material.roughness == original.material.roughness,
           "duplicate preserves all material values");
     Check(copy->name == "Cube 1 Copy" && copy->transform.position.x == 3.0F,
@@ -313,8 +313,17 @@ void TestSceneSerialization()
     eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
     sphere.name = "Sphere\tobject";
     const std::uint64_t sphereId = sphere.id;
-    sphere.material.color = {0.1F, 0.4F, 0.8F};
+    sphere.material.baseColor = {0.1F, 0.4F, 0.8F};
+    sphere.material.metallic = 0.75F;
     sphere.material.roughness = 0.25F;
+    sphere.material.emissive = {0.05F, 0.1F, 0.2F};
+    sphere.material.normalScale = 0.8F;
+    sphere.material.occlusionStrength = 0.6F;
+    sphere.material.albedoMap = "assets\\textures\\albedo.png";
+    sphere.material.normalMap = "assets\\textures\\normal.png";
+    sphere.material.ormMap = "assets\\textures\\surface.png";
+    sphere.material.emissiveMap = "assets\\textures\\emissive.png";
+    sphere.material.sourceFile = "materials\\sample.egmat";
     Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
     const std::uint64_t planeId = source.AddObject(eg::ObjectType::Plane).id;
     const std::uint64_t cylinderId = source.AddObject(eg::ObjectType::Cylinder).id;
@@ -323,6 +332,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
+    Check(encoded.find("\"version\": 4") != std::string::npos,
+          "updated material data is written as scene format version 4");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -331,9 +342,18 @@ void TestSceneSerialization()
           loaded.Objects()[1].name == "Sphere\tobject",
           "scene round-trip preserves escaped names");
     Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
-    Check(loaded.Objects()[1].material.color.z == 0.8F &&
-          loaded.Objects()[1].material.roughness == 0.25F,
-          "scene round-trip preserves material color and roughness");
+    Check(loaded.Objects()[1].material.baseColor.z == 0.8F &&
+          loaded.Objects()[1].material.metallic == 0.75F &&
+          loaded.Objects()[1].material.roughness == 0.25F &&
+          loaded.Objects()[1].material.emissive == eg::Vec3{0.05F, 0.1F, 0.2F} &&
+          loaded.Objects()[1].material.normalScale == 0.8F &&
+          loaded.Objects()[1].material.occlusionStrength == 0.6F &&
+          loaded.Objects()[1].material.albedoMap == "assets\\textures\\albedo.png" &&
+          loaded.Objects()[1].material.normalMap == "assets\\textures\\normal.png" &&
+          loaded.Objects()[1].material.ormMap == "assets\\textures\\surface.png" &&
+          loaded.Objects()[1].material.emissiveMap == "assets\\textures\\emissive.png" &&
+          loaded.Objects()[1].material.sourceFile == "materials\\sample.egmat",
+          "scene round-trip preserves complete PBR material values and texture paths");
     Check(loaded.Objects()[2].type == eg::ObjectType::Plane &&
           loaded.Objects()[3].type == eg::ObjectType::Cylinder,
           "scene round-trip preserves the Plane and Cylinder primitive types");
@@ -345,9 +365,24 @@ void TestSceneSerialization()
     eg::Scene legacy;
     const std::string legacyDocument = R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"8","type":"cube","name":"Legacy","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})";
     Check(eg::DeserializeScene(legacyDocument, legacy, &error),
-          "version 1 scenes remain loadable after the version 3 material schema");
+          "version 1 scenes remain loadable after the version 4 material schema");
     Check(legacy.Objects()[0].material.roughness == 0.5F && legacy.Objects()[0].parentId == 0,
           "legacy scenes receive default material and root hierarchy values");
+
+    const std::string versionTwoDocument = R"({"format":"eg-engine-scene","version":2,"objects":[{"id":"9","type":"cube","name":"Legacy v2","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})";
+    Check(eg::DeserializeScene(versionTwoDocument, legacy, &error) &&
+          legacy.Objects()[0].material.baseColor == eg::Material{}.baseColor,
+          "version 2 scenes load with default PBR material values");
+
+    const std::string versionThreeDocument = R"({"format":"eg-engine-scene","version":3,"objects":[{"id":"10","type":"cube","name":"Legacy v3","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},"material":{"color":[0.4,0.5,0.6],"roughness":0.3}}]})";
+    Check(eg::DeserializeScene(versionThreeDocument, legacy, &error) &&
+          legacy.Objects()[0].material.baseColor == eg::Vec3{0.4F, 0.5F, 0.6F} &&
+          legacy.Objects()[0].material.metallic == 0.0F &&
+          legacy.Objects()[0].material.roughness == 0.3F,
+          "version 3 color and roughness migrate into PBR base color defaults");
+
+    Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":4,"objects":[{"id":"11","type":"cube","name":"Invalid","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},"material":{"baseColor":[1,1,1],"metallic":1.5,"roughness":0.5,"emissive":[0,0,0],"normalScale":1,"occlusionStrength":1,"albedoMap":"","normalMap":"","ormMap":"","emissiveMap":"","sourceFile":""}}]})",
+          legacy, &error), "scene format version 4 rejects metallic values outside the unit interval");
 
     const std::size_t originalCount = loaded.Objects().size();
     Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"2","id":"2"}]})", loaded, &error),

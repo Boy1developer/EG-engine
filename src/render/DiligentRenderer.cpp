@@ -734,8 +734,8 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
         const XMMATRIX normalWorld = eg::editor::WorldMatrix(normalTransform);
         XMStoreFloat4x4(&objectConstants.normal,
                         XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
-        objectConstants.materialColorRoughness = {object.material.color.x, object.material.color.y,
-            object.material.color.z, object.material.roughness};
+        objectConstants.materialColorRoughness = {object.material.baseColor.x, object.material.baseColor.y,
+            object.material.baseColor.z, object.material.roughness};
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         m_impl->context->CommitShaderResources(m_impl->sceneResources,

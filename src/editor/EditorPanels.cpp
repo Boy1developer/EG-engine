@@ -910,10 +910,10 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::EndTable();
     }
     ImGui::SeparatorText("Material");
-    float materialColor[] = {object->material.color.x, object->material.color.y,
-                             object->material.color.z};
+    float materialColor[] = {object->material.baseColor.x, object->material.baseColor.y,
+                             object->material.baseColor.z};
     if (ImGui::ColorEdit3("Color", materialColor))
-        object->material.color = {materialColor[0], materialColor[1], materialColor[2]};
+        object->material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SliderFloat("Roughness", &object->material.roughness, 0.0F, 1.0F, "%.2f");

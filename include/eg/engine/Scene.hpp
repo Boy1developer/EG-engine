@@ -25,6 +25,7 @@ struct Vec3 {
     float x = 0.0F;
     float y = 0.0F;
     float z = 0.0F;
+    bool operator==(const Vec3&) const = default;
 };
 
 struct Transform {
@@ -34,8 +35,18 @@ struct Transform {
 };
 
 struct Material {
-    Vec3 color{0.28F, 0.62F, 0.92F};
+    Vec3 baseColor{0.28F, 0.62F, 0.92F};
+    float metallic = 0.0F;
     float roughness = 0.5F;
+    Vec3 emissive{};
+    float normalScale = 1.0F;
+    float occlusionStrength = 1.0F;
+    std::string albedoMap;
+    std::string normalMap;
+    std::string ormMap;
+    std::string emissiveMap;
+    std::string sourceFile;
+    bool operator==(const Material&) const = default;
 };
 
 struct SceneObject {

@@ -27,7 +27,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 3;
+constexpr std::uint64_t kSceneFormatVersion = 4;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -350,6 +350,35 @@ bool WriteVec3(std::ostream& stream, const Vec3& value)
     return static_cast<bool>(stream);
 }
 
+const JsonValue* Find(const JsonValue::Object& object, std::string_view key);
+
+bool ReadFloat(const JsonValue::Object& object, const std::string_view key, float& result,
+               const float minimum, const float maximum)
+{
+    const JsonValue* value = Find(object, key);
+    const auto* number = value == nullptr ? nullptr : std::get_if<double>(&value->value);
+    if (number == nullptr || !std::isfinite(*number) || *number < minimum || *number > maximum ||
+        *number < -std::numeric_limits<float>::max() ||
+        *number > std::numeric_limits<float>::max())
+        return false;
+    result = static_cast<float>(*number);
+    return std::isfinite(result);
+}
+
+bool ValidColor(const Vec3& color)
+{
+    return std::isfinite(color.x) && std::isfinite(color.y) && std::isfinite(color.z) &&
+        color.x >= 0.0F && color.x <= 1.0F && color.y >= 0.0F && color.y <= 1.0F &&
+        color.z >= 0.0F && color.z <= 1.0F;
+}
+
+bool ValidEmissive(const Vec3& emissive)
+{
+    return std::isfinite(emissive.x) && std::isfinite(emissive.y) &&
+        std::isfinite(emissive.z) && emissive.x >= 0.0F && emissive.y >= 0.0F &&
+        emissive.z >= 0.0F;
+}
+
 const JsonValue* Find(const JsonValue::Object& object, const std::string_view key)
 {
     const auto it = object.find(key);
@@ -417,18 +446,27 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
         const JsonValue* materialValue = Find(*object, "material");
         if (materialValue == nullptr) return false;
         const auto* material = std::get_if<JsonValue::Object>(&materialValue->value);
-        if (material == nullptr || !ReadVec3(*material, "color", result.material.color))
+        if (material == nullptr)
             return false;
-        const JsonValue* roughnessValue = Find(*material, "roughness");
-        const auto* roughness = roughnessValue == nullptr
-            ? nullptr : std::get_if<double>(&roughnessValue->value);
-        if (roughness == nullptr || !std::isfinite(*roughness) ||
-            *roughness < 0.0 || *roughness > 1.0)
+        if (formatVersion < 4) {
+            if (!ReadVec3(*material, "color", result.material.baseColor) ||
+                !ReadFloat(*material, "roughness", result.material.roughness, 0.0F, 1.0F))
+                return false;
+        } else if (!ReadVec3(*material, "baseColor", result.material.baseColor) ||
+                   !ReadFloat(*material, "metallic", result.material.metallic, 0.0F, 1.0F) ||
+                   !ReadFloat(*material, "roughness", result.material.roughness, 0.0F, 1.0F) ||
+                   !ReadVec3(*material, "emissive", result.material.emissive) ||
+                   !ReadFloat(*material, "normalScale", result.material.normalScale, 0.0F,
+                              std::numeric_limits<float>::max()) ||
+                   !ReadFloat(*material, "occlusionStrength", result.material.occlusionStrength,
+                              0.0F, 1.0F) ||
+                   !ReadString(*material, "albedoMap", result.material.albedoMap) ||
+                   !ReadString(*material, "normalMap", result.material.normalMap) ||
+                   !ReadString(*material, "ormMap", result.material.ormMap) ||
+                   !ReadString(*material, "emissiveMap", result.material.emissiveMap) ||
+                   !ReadString(*material, "sourceFile", result.material.sourceFile))
             return false;
-        result.material.roughness = static_cast<float>(*roughness);
-        const Vec3 color = result.material.color;
-        if (color.x < 0.0F || color.x > 1.0F || color.y < 0.0F || color.y > 1.0F ||
-            color.z < 0.0F || color.z > 1.0F)
+        if (!ValidColor(result.material.baseColor) || !ValidEmissive(result.material.emissive))
             return false;
     }
     return true;
@@ -479,21 +517,42 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
             SetError(error, "Scene contains a non-finite scale value.");
             return false;
         }
-        const Vec3 color = object.material.color;
-        if (!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z) ||
-            color.x < 0.0F || color.x > 1.0F || color.y < 0.0F || color.y > 1.0F ||
-            color.z < 0.0F || color.z > 1.0F ||
-            !std::isfinite(object.material.roughness) || object.material.roughness < 0.0F ||
-            object.material.roughness > 1.0F) {
+        const Material& material = object.material;
+        if (!ValidColor(material.baseColor) || !ValidEmissive(material.emissive) ||
+            !std::isfinite(material.metallic) || material.metallic < 0.0F || material.metallic > 1.0F ||
+            !std::isfinite(material.roughness) || material.roughness < 0.0F || material.roughness > 1.0F ||
+            !std::isfinite(material.normalScale) || material.normalScale < 0.0F ||
+            !std::isfinite(material.occlusionStrength) || material.occlusionStrength < 0.0F ||
+            material.occlusionStrength > 1.0F) {
             SetError(error, "Scene contains invalid material values.");
             return false;
         }
-        stream << "}, \"material\": {\"color\": ";
-        if (!WriteVec3(stream, color)) {
+        stream << "}, \"material\": {\"baseColor\": ";
+        if (!WriteVec3(stream, material.baseColor)) {
             SetError(error, "Scene contains an invalid material color.");
             return false;
         }
-        stream << ", \"roughness\": " << object.material.roughness << "}}";
+        stream << ", \"metallic\": ";
+        if (!WriteFloat(stream, material.metallic)) return false;
+        stream << ", \"roughness\": ";
+        if (!WriteFloat(stream, material.roughness)) return false;
+        stream << ", \"emissive\": ";
+        if (!WriteVec3(stream, material.emissive)) return false;
+        stream << ", \"normalScale\": ";
+        if (!WriteFloat(stream, material.normalScale)) return false;
+        stream << ", \"occlusionStrength\": ";
+        if (!WriteFloat(stream, material.occlusionStrength)) return false;
+        stream << ", \"albedoMap\": ";
+        WriteEscaped(stream, material.albedoMap);
+        stream << ", \"normalMap\": ";
+        WriteEscaped(stream, material.normalMap);
+        stream << ", \"ormMap\": ";
+        WriteEscaped(stream, material.ormMap);
+        stream << ", \"emissiveMap\": ";
+        WriteEscaped(stream, material.emissiveMap);
+        stream << ", \"sourceFile\": ";
+        WriteEscaped(stream, material.sourceFile);
+        stream << "}}";
     }
     stream << "\n  ]\n}\n";
     if (!stream) {
@@ -534,7 +593,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     }
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
-    if (version == nullptr || (*version != 1.0 && *version != 2.0 &&
+    if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
         *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
