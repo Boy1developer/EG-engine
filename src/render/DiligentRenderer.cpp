@@ -310,6 +310,17 @@ public:
     RefCntAutoPtr<ITextureView> viewportShaderView;
     RefCntAutoPtr<ITexture> viewportDepth;
     RefCntAutoPtr<ITextureView> viewportDepthView;
+    struct RenderTargetEntry {
+        RefCntAutoPtr<ITexture> color;
+        RefCntAutoPtr<ITextureView> target;
+        RefCntAutoPtr<ITextureView> shaderView;
+        RefCntAutoPtr<ITexture> depth;
+        RefCntAutoPtr<ITextureView> depthView;
+        Uint32 width = 0;
+        Uint32 height = 0;
+    };
+    std::unordered_map<RenderTargetHandle, RenderTargetEntry> renderTargets;
+    RenderTargetHandle nextRenderTargetHandle = 1;
     std::unique_ptr<Diligent::ImGuiImplWin32> imgui;
     MeshData cube;
     MeshData capsule;
@@ -851,7 +862,8 @@ public:
         OutputDebugStringW(L"EG Engine: scene shader reloaded successfully.\n");
     }
 
-    bool CreateViewportTargets(Uint32 newWidth, Uint32 newHeight)
+    bool CreateRenderTargetResources(Uint32 newWidth, Uint32 newHeight,
+                                     RenderTargetEntry& entry)
     {
         if (newWidth == 0 || newHeight == 0 || !device) return false;
         RefCntAutoPtr<ITexture> newColor;
@@ -884,14 +896,81 @@ public:
         newDepthView = newDepth->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
         if (!newTarget || !newShaderView || !newDepthView) return false;
 
-        viewportColor = std::move(newColor);
-        viewportTarget = std::move(newTarget);
-        viewportShaderView = std::move(newShaderView);
-        viewportDepth = std::move(newDepth);
-        viewportDepthView = std::move(newDepthView);
-        width = newWidth;
-        height = newHeight;
+        entry.color = std::move(newColor);
+        entry.target = std::move(newTarget);
+        entry.shaderView = std::move(newShaderView);
+        entry.depth = std::move(newDepth);
+        entry.depthView = std::move(newDepthView);
+        entry.width = newWidth;
+        entry.height = newHeight;
         return true;
+    }
+
+    bool CreateViewportTargets(Uint32 newWidth, Uint32 newHeight)
+    {
+        RenderTargetEntry entry;
+        if (!CreateRenderTargetResources(newWidth, newHeight, entry))
+            return false;
+        viewportColor = std::move(entry.color);
+        viewportTarget = std::move(entry.target);
+        viewportShaderView = std::move(entry.shaderView);
+        viewportDepth = std::move(entry.depth);
+        viewportDepthView = std::move(entry.depthView);
+        width = entry.width;
+        height = entry.height;
+        return true;
+    }
+
+    void ResizeMainViewport(Uint32 newWidth, Uint32 newHeight)
+    {
+        if (!initialized || newWidth == 0 || newHeight == 0 ||
+            (newWidth == width && newHeight == height))
+            return;
+        context->Flush();
+        if (!CreateViewportTargets(newWidth, newHeight))
+            OutputDebugStringW(
+                L"EG Engine: viewport resize failed; retaining the previous targets.\n");
+    }
+
+    RenderTargetHandle CreateRenderTarget(Uint32 newWidth, Uint32 newHeight)
+    {
+        if (!initialized || newWidth == 0 || newHeight == 0)
+            return InvalidRenderTargetHandle;
+        RenderTargetEntry entry;
+        if (!CreateRenderTargetResources(newWidth, newHeight, entry))
+            return InvalidRenderTargetHandle;
+        const RenderTargetHandle handle = nextRenderTargetHandle++;
+        renderTargets.emplace(handle, std::move(entry));
+        return handle;
+    }
+
+    void ResizeRenderTarget(RenderTargetHandle handle, Uint32 newWidth, Uint32 newHeight)
+    {
+        if (handle == MainViewportTarget) {
+            ResizeMainViewport(newWidth, newHeight);
+            return;
+        }
+        const auto found = renderTargets.find(handle);
+        if (found == renderTargets.end() || !initialized || newWidth == 0 ||
+            newHeight == 0 ||
+            (newWidth == found->second.width && newHeight == found->second.height))
+            return;
+        context->Flush();
+        RenderTargetEntry entry;
+        if (CreateRenderTargetResources(newWidth, newHeight, entry))
+            found->second = std::move(entry);
+    }
+
+    void DestroyRenderTarget(RenderTargetHandle handle)
+    {
+        if (handle != MainViewportTarget) renderTargets.erase(handle);
+    }
+
+    ViewportTextureHandle RenderTargetTexture(RenderTargetHandle handle) const
+    {
+        if (handle == MainViewportTarget) return viewportShaderView.RawPtr();
+        const auto found = renderTargets.find(handle);
+        return found == renderTargets.end() ? nullptr : found->second.shaderView.RawPtr();
     }
 
     bool DeviceRemoved() const
@@ -1043,12 +1122,30 @@ void DiligentRenderer::Resize(std::uint32_t width, std::uint32_t height)
 
 void DiligentRenderer::ResizeViewport(std::uint32_t width, std::uint32_t height)
 {
-    if (!m_impl->initialized || width == 0 || height == 0 ||
-        (width == m_impl->width && height == m_impl->height))
-        return;
-    m_impl->context->Flush();
-    if (!m_impl->CreateViewportTargets(width, height))
-        OutputDebugStringW(L"EG Engine: viewport resize failed; retaining the previous targets.\n");
+    m_impl->ResizeMainViewport(width, height);
+}
+
+RenderTargetHandle DiligentRenderer::CreateRenderTarget(std::uint32_t width,
+                                                        std::uint32_t height)
+{
+    return m_impl->CreateRenderTarget(width, height);
+}
+
+void DiligentRenderer::ResizeRenderTarget(RenderTargetHandle target, std::uint32_t width,
+                                          std::uint32_t height)
+{
+    m_impl->ResizeRenderTarget(target, width, height);
+}
+
+void DiligentRenderer::DestroyRenderTarget(RenderTargetHandle target)
+{
+    m_impl->DestroyRenderTarget(target);
+}
+
+ViewportTextureHandle DiligentRenderer::RenderTargetTexture(
+    RenderTargetHandle target) const
+{
+    return m_impl->RenderTargetTexture(target);
 }
 
 void DiligentRenderer::BeginFrame()
@@ -1079,20 +1176,45 @@ void DiligentRenderer::BeginFrame()
     }
 }
 
-void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::EditorCamera& camera)
+void DiligentRenderer::RenderScene(const eg::Scene& scene,
+                                   const eg::editor::EditorCamera& camera)
 {
-    if (!m_impl->initialized || !m_impl->viewportTarget || !m_impl->viewportDepthView)
+    RenderScene(scene, camera, MainViewportTarget);
+}
+
+void DiligentRenderer::RenderScene(const eg::Scene& scene,
+                                   const eg::editor::EditorCamera& camera,
+                                   RenderTargetHandle targetHandle)
+{
+    ITextureView* target = nullptr;
+    ITextureView* depthView = nullptr;
+    Uint32 targetWidth = 0;
+    Uint32 targetHeight = 0;
+    if (targetHandle == MainViewportTarget) {
+        target = m_impl->viewportTarget;
+        depthView = m_impl->viewportDepthView;
+        targetWidth = m_impl->width;
+        targetHeight = m_impl->height;
+    } else if (const auto found = m_impl->renderTargets.find(targetHandle);
+               found != m_impl->renderTargets.end()) {
+        target = found->second.target;
+        depthView = found->second.depthView;
+        targetWidth = found->second.width;
+        targetHeight = found->second.height;
+    }
+    if (!m_impl->initialized || target == nullptr || depthView == nullptr ||
+        targetWidth == 0 || targetHeight == 0)
         return;
 
-    ITextureView* renderTargets[] = {m_impl->viewportTarget};
-    m_impl->context->SetRenderTargets(1, renderTargets, m_impl->viewportDepthView,
+    ITextureView* renderTargets[] = {target};
+    m_impl->context->SetRenderTargets(1, renderTargets, depthView,
                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    const Viewport viewport{m_impl->width, m_impl->height};
-    m_impl->context->SetViewports(1, &viewport, m_impl->width, m_impl->height);
+    const Viewport viewport{targetWidth, targetHeight};
+    m_impl->context->SetViewports(1, &viewport, targetWidth, targetHeight);
     constexpr float clearColor[] = {0.075F, 0.09F, 0.12F, 1.0F};
-    m_impl->context->ClearRenderTarget(m_impl->viewportTarget, clearColor,
+    m_impl->context->ClearRenderTarget(target, clearColor,
                                        RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-    m_impl->context->ClearDepthStencil(m_impl->viewportDepthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
+    m_impl->context->ClearDepthStencil(depthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
                                        RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
     const eg::Vec3 cameraPosition = camera.Position();
@@ -1102,7 +1224,8 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
         XMVectorSet(cameraForward.x, cameraForward.y, cameraForward.z, 0.0F),
         XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
     const eg::editor::CameraSettings& settings = camera.Settings();
-    const float aspect = static_cast<float>(m_impl->width) / static_cast<float>(m_impl->height);
+    const float aspect =
+        static_cast<float>(targetWidth) / static_cast<float>(targetHeight);
     const XMMATRIX perspective = XMMatrixPerspectiveFovLH(
         XMConvertToRadians(settings.fieldOfViewDegrees), aspect, settings.nearClip, settings.farClip);
     const XMMATRIX orthographic = XMMatrixOrthographicLH(
@@ -1308,6 +1431,8 @@ void DiligentRenderer::Shutdown()
     m_impl->imgui.reset();
     m_impl->ClearMaterialBindings();
     m_impl->ClearMeshes();
+    m_impl->renderTargets.clear();
+    m_impl->nextRenderTargetHandle = 1;
     m_impl->textures.clear();
     m_impl->textureKeys.clear();
     m_impl->viewportDepthView.Release();

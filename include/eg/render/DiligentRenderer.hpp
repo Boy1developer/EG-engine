@@ -34,6 +34,15 @@ public:
     void BeginFrame() override;
     void RenderScene(const eg::Scene& scene,
                      const eg::editor::EditorCamera& camera) override;
+    void RenderScene(const eg::Scene& scene,
+                     const eg::editor::EditorCamera& camera,
+                     RenderTargetHandle target) override;
+    RenderTargetHandle CreateRenderTarget(std::uint32_t width,
+                                          std::uint32_t height) override;
+    void ResizeRenderTarget(RenderTargetHandle target, std::uint32_t width,
+                            std::uint32_t height) override;
+    void DestroyRenderTarget(RenderTargetHandle target) override;
+    ViewportTextureHandle RenderTargetTexture(RenderTargetHandle target) const override;
     TextureHandle UploadTexture(std::string_view cacheKey,
                                 const eg::ImageData& image, bool srgb) override;
     NativeTextureViewHandle TextureView(TextureHandle texture) const override;
