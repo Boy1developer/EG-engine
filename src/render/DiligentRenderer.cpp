@@ -22,6 +22,7 @@
 #include <RenderDevice.h>
 #include <ShaderResourceBinding.h>
 #include <SwapChain.h>
+#include <Sampler.h>
 #include <Texture.h>
 #include <TextureView.h>
 #include <Win32NativeWindow.h>
@@ -31,6 +32,7 @@
 #include <DirectXMath.h>
 
 #include <chrono>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -57,7 +59,21 @@ struct SceneConstants {
     XMFLOAT4X4 worldViewProjection;
     XMFLOAT4X4 world;
     XMFLOAT4X4 normal;
-    XMFLOAT4 materialColorRoughness;
+};
+
+struct MaterialConstants {
+    XMFLOAT4 baseColorMetallic;
+    XMFLOAT4 emissiveRoughness;
+    XMFLOAT4 surfaceOptions;
+};
+
+struct FrameConstants {
+    XMFLOAT4 cameraPosition;
+    XMFLOAT4 sunDirection;
+    XMFLOAT4 sunColorIntensity;
+    XMFLOAT4 ambientSky;
+    XMFLOAT4 ambientGround;
+    XMFLOAT4 exposure;
 };
 
 struct MeshData {
@@ -247,6 +263,13 @@ public:
     RefCntAutoPtr<IPipelineState> pipeline;
     RefCntAutoPtr<IShaderResourceBinding> sceneResources;
     RefCntAutoPtr<IBuffer> constants;
+    RefCntAutoPtr<IBuffer> materialConstants;
+    RefCntAutoPtr<IBuffer> frameConstants;
+    RefCntAutoPtr<ISampler> materialSampler;
+    RefCntAutoPtr<ITexture> defaultAlbedoTexture;
+    RefCntAutoPtr<ITexture> defaultNormalTexture;
+    RefCntAutoPtr<ITexture> defaultOrmTexture;
+    RefCntAutoPtr<ITexture> defaultEmissiveTexture;
     RefCntAutoPtr<ITexture> viewportColor;
     RefCntAutoPtr<ITextureView> viewportTarget;
     RefCntAutoPtr<ITextureView> viewportShaderView;
@@ -324,6 +347,15 @@ public:
         pipelineInfo.pVS = newVertexShader;
         pipelineInfo.pPS = newPixelShader;
         pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+        constexpr ShaderResourceVariableDesc textureVariables[] = {
+            {SHADER_TYPE_PIXEL, "AlbedoTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "NormalTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "OrmTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "EmissiveTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+        };
+        pipelineInfo.PSODesc.ResourceLayout.NumVariables =
+            static_cast<Uint32>(std::size(textureVariables));
+        pipelineInfo.PSODesc.ResourceLayout.Variables = textureVariables;
         eg::editor::WriteStartupLog(L"Renderer: creating the scene pipeline state.");
         device->CreateGraphicsPipelineState(pipelineInfo, &newPipeline);
         if (!newPipeline) {
@@ -332,38 +364,110 @@ public:
         }
 
         IShaderResourceVariable* constantsVariable =
-            newPipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "SceneConstants");
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "PerObject");
         if (constantsVariable == nullptr) {
-            initializationError = L"The scene pipeline is missing its SceneConstants binding.";
+            initializationError = L"The scene pipeline is missing its PerObject binding.";
             return false;
         }
         constantsVariable->Set(constants);
         IShaderResourceVariable* materialConstantsVariable =
-            newPipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "SceneConstants");
-        if (materialConstantsVariable == nullptr) {
-            initializationError = L"The scene pipeline is missing its pixel-shader SceneConstants binding.";
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "PerMaterial");
+        IShaderResourceVariable* frameConstantsVariable =
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "PerFrame");
+        IShaderResourceVariable* samplerVariable =
+            newPipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "MaterialSampler");
+        if (materialConstantsVariable == nullptr || frameConstantsVariable == nullptr ||
+            samplerVariable == nullptr) {
+            initializationError = L"The scene pipeline is missing a PBR constant or sampler binding.";
             return false;
         }
-        materialConstantsVariable->Set(constants);
+        materialConstantsVariable->Set(materialConstants);
+        frameConstantsVariable->Set(frameConstants);
+        samplerVariable->Set(materialSampler);
         newPipeline->CreateShaderResourceBinding(&newSceneResources, true);
         if (!newSceneResources) {
-            initializationError = L"Diligent could not bind the scene constant buffer.";
+            initializationError = L"Diligent could not bind the PBR scene resources.";
             return false;
+        }
+        constexpr const char* textureNames[] = {
+            "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture"};
+        ITextureView* defaultViews[] = {
+            defaultAlbedoTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultOrmTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
+        for (std::size_t index = 0; index < std::size(textureNames); ++index) {
+            IShaderResourceVariable* textureVariable = newSceneResources->GetVariableByName(
+                SHADER_TYPE_PIXEL, textureNames[index]);
+            if (textureVariable == nullptr || defaultViews[index] == nullptr) {
+                initializationError = L"The scene pipeline is missing a default PBR texture binding.";
+                return false;
+            }
+            textureVariable->Set(defaultViews[index]);
         }
         return true;
     }
 
+    bool CreateDefaultTexture(const char* name, const std::array<Uint8, 4>& pixel,
+                              const TEXTURE_FORMAT format, RefCntAutoPtr<ITexture>& texture)
+    {
+        TextureDesc desc;
+        desc.Name = name;
+        desc.Type = RESOURCE_DIM_TEX_2D;
+        desc.Width = 1;
+        desc.Height = 1;
+        desc.MipLevels = 1;
+        desc.Format = format;
+        desc.Usage = USAGE_IMMUTABLE;
+        desc.BindFlags = BIND_SHADER_RESOURCE;
+        TextureSubResData subresource{};
+        subresource.pData = pixel.data();
+        subresource.Stride = 4;
+        TextureData initialData{};
+        initialData.pSubResources = &subresource;
+        initialData.NumSubresources = 1;
+        device->CreateTexture(desc, &initialData, &texture);
+        return texture && texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) != nullptr;
+    }
+
     bool CreatePipeline()
     {
-        BufferDesc constantDesc;
-        constantDesc.Name = "EG per-object scene constants";
-        constantDesc.Size = sizeof(SceneConstants);
-        constantDesc.BindFlags = BIND_UNIFORM_BUFFER;
-        constantDesc.Usage = USAGE_DEFAULT;
-        eg::editor::WriteStartupLog(L"Renderer: creating the scene constant buffer.");
-        device->CreateBuffer(constantDesc, nullptr, &constants);
-        if (!constants) {
-            initializationError = L"Diligent could not create the scene constant buffer.";
+        const auto createConstantBuffer = [this](const char* name, const Uint64 size,
+                                                 RefCntAutoPtr<IBuffer>& buffer) {
+            BufferDesc desc;
+            desc.Name = name;
+            desc.Size = size;
+            desc.BindFlags = BIND_UNIFORM_BUFFER;
+            desc.Usage = USAGE_DEFAULT;
+            device->CreateBuffer(desc, nullptr, &buffer);
+            return static_cast<bool>(buffer);
+        };
+        eg::editor::WriteStartupLog(L"Renderer: creating PBR constant buffers and default textures.");
+        if (!createConstantBuffer("EG per-object constants", sizeof(SceneConstants), constants) ||
+            !createConstantBuffer("EG per-material constants", sizeof(MaterialConstants), materialConstants) ||
+            !createConstantBuffer("EG per-frame constants", sizeof(FrameConstants), frameConstants)) {
+            initializationError = L"Diligent could not create the PBR constant buffers.";
+            return false;
+        }
+
+        SamplerDesc samplerDesc;
+        samplerDesc.MinFilter = FILTER_TYPE_LINEAR;
+        samplerDesc.MagFilter = FILTER_TYPE_LINEAR;
+        samplerDesc.MipFilter = FILTER_TYPE_LINEAR;
+        samplerDesc.AddressU = TEXTURE_ADDRESS_WRAP;
+        samplerDesc.AddressV = TEXTURE_ADDRESS_WRAP;
+        samplerDesc.AddressW = TEXTURE_ADDRESS_WRAP;
+        device->CreateSampler(samplerDesc, &materialSampler);
+        if (!materialSampler ||
+            !CreateDefaultTexture("EG default albedo", {255, 255, 255, 255},
+                                  TEX_FORMAT_RGBA8_UNORM_SRGB, defaultAlbedoTexture) ||
+            !CreateDefaultTexture("EG default tangent normal", {128, 128, 255, 255},
+                                  TEX_FORMAT_RGBA8_UNORM, defaultNormalTexture) ||
+            !CreateDefaultTexture("EG default ORM", {255, 255, 255, 255},
+                                  TEX_FORMAT_RGBA8_UNORM, defaultOrmTexture) ||
+            !CreateDefaultTexture("EG default emissive", {255, 255, 255, 255},
+                                  TEX_FORMAT_RGBA8_UNORM_SRGB, defaultEmissiveTexture)) {
+            initializationError = L"Diligent could not create default PBR material resources.";
             return false;
         }
 
@@ -728,6 +832,15 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
     const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
 
     m_impl->context->SetPipelineState(m_impl->pipeline);
+    FrameConstants frameConstants{};
+    frameConstants.cameraPosition = {cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F};
+    frameConstants.sunDirection = {-0.45F, 0.8F, -0.6F, 0.0F};
+    frameConstants.sunColorIntensity = {1.0F, 0.96F, 0.90F, 1.0F};
+    frameConstants.ambientSky = {0.20F, 0.24F, 0.34F, 1.0F};
+    frameConstants.ambientGround = {0.06F, 0.055F, 0.05F, 1.0F};
+    frameConstants.exposure = {1.0F, 0.0F, 0.0F, 0.0F};
+    m_impl->context->UpdateBuffer(m_impl->frameConstants, 0, sizeof(frameConstants), &frameConstants,
+                                  RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     const Uint64 offsets[] = {0};
     for (const eg::SceneObject& object : scene.Objects()) {
         const eg::Transform& transform = object.transform;
@@ -750,8 +863,15 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
         const XMMATRIX normalWorld = eg::editor::WorldMatrix(normalTransform);
         XMStoreFloat4x4(&objectConstants.normal,
                         XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
-        objectConstants.materialColorRoughness = {object.material.baseColor.x, object.material.baseColor.y,
-            object.material.baseColor.z, object.material.roughness};
+        MaterialConstants materialConstants{};
+        materialConstants.baseColorMetallic = {object.material.baseColor.x,
+            object.material.baseColor.y, object.material.baseColor.z, object.material.metallic};
+        materialConstants.emissiveRoughness = {object.material.emissive.x,
+            object.material.emissive.y, object.material.emissive.z, object.material.roughness};
+        materialConstants.surfaceOptions = {object.material.normalScale,
+            object.material.occlusionStrength, 0.0F, 0.0F};
+        m_impl->context->UpdateBuffer(m_impl->materialConstants, 0, sizeof(materialConstants),
+                                      &materialConstants, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         m_impl->context->CommitShaderResources(m_impl->sceneResources,
