@@ -331,7 +331,10 @@ private:
         const bool flipWinding = determinant < 0.0;
 
         std::unordered_map<std::uint32_t, std::uint32_t> cornerToVertex;
-        std::vector<std::uint32_t> triangulated;
+        // ufbx_triangulate_face needs room for (face.num_indices - 2) * 3
+        // indices; max_face_triangles * 3 is the documented safe size.
+        std::vector<std::uint32_t> triangulated(
+            (std::max)(mesh->max_face_triangles, std::size_t{3}) * 3);
         bool warnedInvalidVertex = false;
 
         const auto emitCorner = [&](const std::uint32_t corner, bool& valid) -> std::uint32_t {
@@ -416,7 +419,6 @@ private:
                 const ufbx_face face =
                     mesh->faces.data[part.face_indices.data[faceOffset]];
                 if (face.num_indices < 3) continue;
-                triangulated.assign(face.num_indices, 0);
                 const std::uint32_t triangles =
                     ufbx_triangulate_face(triangulated.data(), triangulated.size(), mesh, face);
                 for (std::uint32_t tri = 0; tri < triangles; ++tri) {
