@@ -477,6 +477,8 @@ void EditorPanels::DrawConsole(const float height)
 void EditorPanels::DrawObjectList(Scene& scene)
 {
     ImGui::BeginChild("ObjectsPanel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
+    if (ImGui::BeginTabBar("ObjectsLibraryTabs")) {
+    if (ImGui::BeginTabItem("Objects")) {
 
     ImGui::TextUnformatted("Objects");
     if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {
@@ -583,6 +585,60 @@ void EditorPanels::DrawObjectList(Scene& scene)
     };
     std::unordered_set<std::uint64_t> visited;
     drawTree(drawTree, 0, 0, visited);
+    ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Library")) {
+        ImGui::TextUnformatted("Masters");
+        ImGui::Separator();
+        for (std::size_t index = 0; index < scene.Templates().size();) {
+            const ObjectTemplate item = scene.Templates()[index];
+            const std::size_t instanceCount = static_cast<std::size_t>(std::count_if(
+                scene.Objects().begin(), scene.Objects().end(), [&item](const SceneObject& object) {
+                    return object.templateId == item.id;
+                }));
+            ImGui::PushID(static_cast<int>(item.id & 0x7fffffff));
+            const std::string label = item.name + "  (" + std::to_string(instanceCount) + ")";
+            const bool activated = ImGui::Selectable(label.c_str());
+            if (activated && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                const SceneSnapshot before = scene.Objects();
+                const std::uint64_t id = scene.Instantiate(item.id);
+                if (id != 0) {
+                    if (!m_runtimeSession.IsPlaying())
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_selectedObjectId = id;
+                    m_selectedObjectIds = {id};
+                }
+            }
+            bool removeTemplate = false;
+            const std::string popupId = "LibraryTemplateContext" + std::to_string(item.id);
+            if (ImGui::BeginPopupContextItem(popupId.c_str(), ImGuiPopupFlags_MouseButtonRight)) {
+                if (ImGui::MenuItem("Add to Scene")) {
+                    const SceneSnapshot before = scene.Objects();
+                    const std::uint64_t id = scene.Instantiate(item.id);
+                    if (id != 0) {
+                        if (!m_runtimeSession.IsPlaying())
+                            m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_selectedObjectId = id;
+                        m_selectedObjectIds = {id};
+                    }
+                }
+                if (ImGui::MenuItem("Remove from Library", nullptr, false,
+                                    instanceCount == 0))
+                    removeTemplate = true;
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            if (removeTemplate) {
+                scene.Templates().erase(scene.Templates().begin() +
+                                        static_cast<std::ptrdiff_t>(index));
+                continue;
+            }
+            ++index;
+        }
+        ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+    }
     ImGui::EndChild();
 }
 
