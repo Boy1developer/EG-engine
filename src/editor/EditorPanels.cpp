@@ -912,11 +912,14 @@ void EditorPanels::DrawProperties(Scene& scene)
     ImGui::SeparatorText("Material");
     float materialColor[] = {object->material.baseColor.x, object->material.baseColor.y,
                              object->material.baseColor.z};
-    if (ImGui::ColorEdit3("Color", materialColor))
+    if (ImGui::ColorEdit3("Base Color", materialColor))
         object->material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SliderFloat("Roughness", &object->material.roughness, 0.0F, 1.0F, "%.2f");
+    editActivated |= ImGui::IsItemActivated();
+    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SliderFloat("Metallic", &object->material.metallic, 0.0F, 1.0F, "%.2f");
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::EndChild();
