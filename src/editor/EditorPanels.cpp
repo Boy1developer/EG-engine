@@ -2,11 +2,14 @@
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/assets/ImageData.hpp>
+#include <eg/engine/assets/MaterialSerializer.hpp>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +25,20 @@ constexpr FileDialogFilter kMaterialFilters[] = {
     {L"EG Engine Materials", L"*.egmat"},
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"},
     {L"All Files", L"*.*"}};
+constexpr FileDialogFilter kTextureFilters[] = {
+    {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
+
+bool IsTextureSlot(const FileDialogPurpose purpose)
+{
+    return purpose >= FileDialogPurpose::ReplaceAlbedoMap &&
+           purpose <= FileDialogPurpose::ReplaceEmissiveMap;
+}
+
+std::string PathToUtf8(const std::filesystem::path& path)
+{
+    const std::u8string text = path.generic_u8string();
+    return {reinterpret_cast<const char*>(text.data()), text.size()};
+}
 
 std::filesystem::path RecentScenesStoragePath()
 {
@@ -101,9 +118,10 @@ void EditorPanels::QueueFileDialog(const FileDialogPurpose purpose)
     m_pendingFileDialogs.push_back(purpose);
 }
 
-void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow)
+void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene& scene)
 {
     ProcessOnePendingAction(ownerWindow);
+    ApplyMaterialDialogResults(scene);
 }
 
 void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
@@ -113,11 +131,96 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
     const FileDialogPurpose purpose = m_pendingFileDialogs.front();
     m_pendingFileDialogs.pop_front();
     const bool importingModel = purpose == FileDialogPurpose::ImportFbx;
-    const auto filters = importingModel
-        ? std::span<const FileDialogFilter>(kModelFilters)
-        : std::span<const FileDialogFilter>(kMaterialFilters);
-    const std::wstring_view title = importingModel ? L"Import FBX Model" : L"Replace Material";
+    const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
+        : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
+                                 : std::span<const FileDialogFilter>(kMaterialFilters);
+    const std::wstring_view title = importingModel ? L"Import FBX Model"
+                                                   : L"Choose Material or Texture";
     m_fileDialogResults.push_back({purpose, OpenFileDialog(ownerWindow, title, filters)});
+}
+
+void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
+{
+    while (!m_fileDialogResults.empty() &&
+           m_fileDialogResults.front().purpose != FileDialogPurpose::ImportFbx) {
+        const auto result = TakeFileDialogResult();
+        if (!result || !result->path) continue;
+        SceneObject* object = scene.FindObject(m_pendingMaterialObjectId);
+        if (object == nullptr) {
+            SetStatus("Material change cancelled because the target object no longer exists");
+            continue;
+        }
+        const SceneObject before = *object;
+        std::string error;
+        const std::string selectedPath = PathToUtf8(*result->path);
+        bool changed = false;
+        if (result->purpose == FileDialogPurpose::ReplaceMaterial) {
+            std::string extension = result->path->extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
+            if (extension == ".egmat") {
+                MaterialDocument document;
+                if (!LoadMaterial(*result->path, document, &error)) {
+                    SetStatus("Could not replace material: " + error);
+                    continue;
+                }
+                document.material.sourceFile = selectedPath;
+                object->material = std::move(document.material);
+            } else {
+                ImageData image;
+                if (!LoadImage(*result->path, image, &error)) {
+                    SetStatus("Could not use image as an albedo texture: " + error);
+                    continue;
+                }
+                Material material;
+                material.albedoMap = selectedPath;
+                object->material = std::move(material);
+            }
+            changed = true;
+        } else if (IsTextureSlot(result->purpose)) {
+            ImageData image;
+            if (!LoadImage(*result->path, image, &error)) {
+                SetStatus("Could not replace texture: " + error);
+                continue;
+            }
+            switch (result->purpose) {
+            case FileDialogPurpose::ReplaceAlbedoMap:
+                object->material.albedoMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceNormalMap:
+                object->material.normalMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceOrmMap:
+                object->material.ormMap = selectedPath;
+                object->material.roughnessMap.clear();
+                object->material.metallicMap.clear();
+                object->material.aoMap.clear();
+                break;
+            case FileDialogPurpose::ReplaceRoughnessMap:
+                object->material.ormMap.clear();
+                object->material.roughnessMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceMetallicMap:
+                object->material.ormMap.clear();
+                object->material.metallicMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceAoMap:
+                object->material.ormMap.clear();
+                object->material.aoMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceEmissiveMap:
+                object->material.emissiveMap = selectedPath;
+                break;
+            default: break;
+            }
+            changed = true;
+        }
+        if (changed) {
+            if (!m_runtimeSession.IsPlaying()) m_history.PushObjectEdit(before, *object);
+            SetStatus("Material updated for " + object->name);
+        }
+    }
+    m_pendingMaterialObjectId = 0;
 }
 
 std::optional<FileDialogResult> EditorPanels::TakeFileDialogResult()
@@ -910,6 +1013,45 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::EndTable();
     }
     ImGui::SeparatorText("Material");
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    if (ImGui::Button("Replace Material...")) {
+        m_pendingMaterialObjectId = object->id;
+        QueueFileDialog(FileDialogPurpose::ReplaceMaterial);
+    }
+    const auto textureSlot = [this, object](const char* label, const char* id,
+                                           const std::string& path,
+                                           const FileDialogPurpose purpose) {
+        ImGui::PushID(id);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(92.0F);
+        const std::size_t separator = path.find_last_of("/\\");
+        const char* display = path.empty() ? "None" : path.c_str() +
+            (separator == std::string::npos ? 0 : separator + 1);
+        ImGui::TextDisabled("%s", display);
+        if (!path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("...")) {
+            m_pendingMaterialObjectId = object->id;
+            QueueFileDialog(purpose);
+        }
+        ImGui::PopID();
+    };
+    textureSlot("Albedo", "albedo", object->material.albedoMap,
+                FileDialogPurpose::ReplaceAlbedoMap);
+    textureSlot("Normal", "normal", object->material.normalMap,
+                FileDialogPurpose::ReplaceNormalMap);
+    textureSlot("ORM", "orm", object->material.ormMap,
+                FileDialogPurpose::ReplaceOrmMap);
+    textureSlot("Roughness", "roughness", object->material.roughnessMap,
+                FileDialogPurpose::ReplaceRoughnessMap);
+    textureSlot("Metallic", "metallic", object->material.metallicMap,
+                FileDialogPurpose::ReplaceMetallicMap);
+    textureSlot("AO", "ao", object->material.aoMap,
+                FileDialogPurpose::ReplaceAoMap);
+    textureSlot("Emissive", "emissive", object->material.emissiveMap,
+                FileDialogPurpose::ReplaceEmissiveMap);
+    ImGui::EndDisabled();
     float materialColor[] = {object->material.baseColor.x, object->material.baseColor.y,
                              object->material.baseColor.z};
     if (ImGui::ColorEdit3("Base Color", materialColor))

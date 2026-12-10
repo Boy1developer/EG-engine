@@ -44,6 +44,9 @@ struct Material {
     std::string albedoMap;
     std::string normalMap;
     std::string ormMap;
+    std::string roughnessMap;
+    std::string metallicMap;
+    std::string aoMap;
     std::string emissiveMap;
     std::string sourceFile;
     bool operator==(const Material&) const = default;

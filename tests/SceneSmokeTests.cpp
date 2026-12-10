@@ -400,6 +400,9 @@ void TestMaterialDocumentsAndOrmPacking()
           decoded.material.albedoMap == source.material.albedoMap &&
           decoded.material.normalMap == source.material.normalMap &&
           decoded.material.ormMap == source.material.ormMap &&
+          decoded.material.roughnessMap == source.roughnessMap &&
+          decoded.material.metallicMap == source.metallicMap &&
+          decoded.material.aoMap == source.aoMap &&
           decoded.roughnessMap == source.roughnessMap &&
           decoded.metallicMap == source.metallicMap && decoded.aoMap == source.aoMap &&
           decoded.material.emissiveMap == source.material.emissiveMap,
@@ -458,6 +461,9 @@ void TestSceneSerialization()
     sphere.material.albedoMap = "assets\\textures\\albedo.png";
     sphere.material.normalMap = "assets\\textures\\normal.png";
     sphere.material.ormMap = "assets\\textures\\surface.png";
+    sphere.material.roughnessMap = "assets\\textures\\roughness.png";
+    sphere.material.metallicMap = "assets\\textures\\metallic.png";
+    sphere.material.aoMap = "assets\\textures\\ao.png";
     sphere.material.emissiveMap = "assets\\textures\\emissive.png";
     sphere.material.sourceFile = "materials\\sample.egmat";
     Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
@@ -487,6 +493,9 @@ void TestSceneSerialization()
           loaded.Objects()[1].material.albedoMap == "assets\\textures\\albedo.png" &&
           loaded.Objects()[1].material.normalMap == "assets\\textures\\normal.png" &&
           loaded.Objects()[1].material.ormMap == "assets\\textures\\surface.png" &&
+          loaded.Objects()[1].material.roughnessMap == "assets\\textures\\roughness.png" &&
+          loaded.Objects()[1].material.metallicMap == "assets\\textures\\metallic.png" &&
+          loaded.Objects()[1].material.aoMap == "assets\\textures\\ao.png" &&
           loaded.Objects()[1].material.emissiveMap == "assets\\textures\\emissive.png" &&
           loaded.Objects()[1].material.sourceFile == "materials\\sample.egmat",
           "scene round-trip preserves complete PBR material values and texture paths");
@@ -636,6 +645,14 @@ int main()
     Check(history.Redo(scene), "object edit history redoes property edits");
     Check(scene.FindObject(createdId)->name == "Edited Sphere",
           "property redo restores edited name");
+    const eg::SceneObject beforeMaterialEdit = *scene.FindObject(createdId);
+    scene.FindObject(createdId)->material.albedoMap = "textures/new-albedo.png";
+    history.PushObjectEdit(beforeMaterialEdit, *scene.FindObject(createdId));
+    Check(history.Undo(scene) && scene.FindObject(createdId)->material.albedoMap.empty(),
+          "material texture slot replacement is undoable");
+    Check(history.Redo(scene) &&
+          scene.FindObject(createdId)->material.albedoMap == "textures/new-albedo.png",
+          "material texture slot replacement is redoable");
 
     std::cout << "Scene smoke tests passed.\n";
     return EXIT_SUCCESS;

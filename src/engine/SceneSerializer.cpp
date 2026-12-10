@@ -397,6 +397,16 @@ bool ReadString(const JsonValue::Object& object, const std::string_view key, std
     return true;
 }
 
+bool ReadOptionalString(const JsonValue::Object& object, const std::string_view key,
+                        std::string& result)
+{
+    if (Find(object, key) == nullptr) {
+        result.clear();
+        return true;
+    }
+    return ReadString(object, key, result);
+}
+
 bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3& result)
 {
     const JsonValue* value = Find(object, key);
@@ -465,6 +475,9 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
                    !ReadString(*material, "albedoMap", result.material.albedoMap) ||
                    !ReadString(*material, "normalMap", result.material.normalMap) ||
                    !ReadString(*material, "ormMap", result.material.ormMap) ||
+                   !ReadOptionalString(*material, "roughnessMap", result.material.roughnessMap) ||
+                   !ReadOptionalString(*material, "metallicMap", result.material.metallicMap) ||
+                   !ReadOptionalString(*material, "aoMap", result.material.aoMap) ||
                    !ReadString(*material, "emissiveMap", result.material.emissiveMap) ||
                    !ReadString(*material, "sourceFile", result.material.sourceFile))
             return false;
@@ -550,6 +563,12 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
         WriteEscaped(stream, material.normalMap);
         stream << ", \"ormMap\": ";
         WriteEscaped(stream, material.ormMap);
+        stream << ", \"roughnessMap\": ";
+        WriteEscaped(stream, material.roughnessMap);
+        stream << ", \"metallicMap\": ";
+        WriteEscaped(stream, material.metallicMap);
+        stream << ", \"aoMap\": ";
+        WriteEscaped(stream, material.aoMap);
         stream << ", \"emissiveMap\": ";
         WriteEscaped(stream, material.emissiveMap);
         stream << ", \"sourceFile\": ";
@@ -661,11 +680,13 @@ bool SerializeMaterial(const MaterialDocument& document, std::string& output,
     stream << ",\n    \"orm\": ";
     WriteEscaped(stream, material.ormMap);
     stream << ",\n    \"roughness\": ";
-    WriteEscaped(stream, document.roughnessMap);
+    WriteEscaped(stream, document.roughnessMap.empty()
+        ? material.roughnessMap : document.roughnessMap);
     stream << ",\n    \"metallic\": ";
-    WriteEscaped(stream, document.metallicMap);
+    WriteEscaped(stream, document.metallicMap.empty()
+        ? material.metallicMap : document.metallicMap);
     stream << ",\n    \"ao\": ";
-    WriteEscaped(stream, document.aoMap);
+    WriteEscaped(stream, document.aoMap.empty() ? material.aoMap : document.aoMap);
     stream << ",\n    \"emissive\": ";
     WriteEscaped(stream, material.emissiveMap);
     stream << "\n  }\n}\n";
@@ -736,6 +757,9 @@ bool DeserializeMaterial(const std::string_view input, MaterialDocument& documen
         SetError(error, "Material document is missing one or more texture paths.");
         return false;
     }
+    result.material.roughnessMap = result.roughnessMap;
+    result.material.metallicMap = result.metallicMap;
+    result.material.aoMap = result.aoMap;
     document = std::move(result);
     if (error != nullptr) error->clear();
     return true;

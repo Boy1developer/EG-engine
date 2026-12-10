@@ -37,6 +37,7 @@
 #include <chrono>
 #include <array>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -508,8 +509,9 @@ public:
 
     std::string MaterialKey(const eg::Material& material) const
     {
-        const std::string_view paths[] = {material.albedoMap, material.normalMap,
-                                          material.ormMap, material.emissiveMap};
+        const std::string_view paths[] = {material.sourceFile, material.albedoMap,
+            material.normalMap, material.ormMap, material.roughnessMap,
+            material.metallicMap, material.aoMap, material.emissiveMap};
         std::string key;
         for (const std::string_view path : paths) {
             key += std::to_string(path.size());
@@ -517,7 +519,21 @@ public:
             key.append(path);
             key.push_back('|');
         }
+        key += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
+        key.push_back('|');
+        key += std::to_string(std::bit_cast<std::uint32_t>(material.metallic));
+        key.push_back('|');
+        key += std::to_string(std::bit_cast<std::uint32_t>(material.occlusionStrength));
         return key;
+    }
+
+    std::filesystem::path ResolveMaterialPath(const eg::Material& material,
+                                              const std::string& texturePath) const
+    {
+        std::filesystem::path path = std::filesystem::u8path(texturePath);
+        if (path.is_relative() && !material.sourceFile.empty())
+            path = std::filesystem::u8path(material.sourceFile).parent_path() / path;
+        return path.lexically_normal();
     }
 
     void ClearMaterialBindings()
@@ -546,33 +562,68 @@ public:
             defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultOrmTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
-        const std::string* paths[] = {&material.albedoMap, &material.normalMap,
-                                      &material.ormMap, &material.emissiveMap};
-        constexpr bool srgb[] = {true, false, false, true};
-        for (std::size_t index = 0; index < std::size(variableNames); ++index) {
-            ITextureView* view = defaultViews[index];
-            if (!paths[index]->empty()) {
-                const std::filesystem::path path = std::filesystem::u8path(*paths[index]);
-                eg::ImageData image;
+        const auto loadTexture = [this, &material, &binding](const std::string& texturePath,
+                                                             const bool srgb,
+                                                             const std::size_t handleIndex) {
+            if (texturePath.empty()) return static_cast<ITextureView*>(nullptr);
+            const std::filesystem::path path = ResolveMaterialPath(material, texturePath);
+            eg::ImageData image;
+            std::string error;
+            if (!eg::LoadImage(path, image, &error)) {
+                OutputDebugStringA(("EG Engine: material texture load failed: " +
+                                    path.string() + ": " + error + "\n").c_str());
+                return static_cast<ITextureView*>(nullptr);
+            }
+            binding.textures[handleIndex] = UploadTexture(path.generic_string(), image, srgb);
+            return binding.textures[handleIndex] == InvalidTextureHandle
+                ? nullptr : static_cast<ITextureView*>(TextureView(binding.textures[handleIndex]));
+        };
+        ITextureView* views[] = {defaultViews[0], defaultViews[1], defaultViews[2], defaultViews[3]};
+        if (ITextureView* view = loadTexture(material.albedoMap, true, 0)) views[0] = view;
+        if (ITextureView* view = loadTexture(material.normalMap, false, 1)) views[1] = view;
+        if (!material.ormMap.empty()) {
+            if (ITextureView* view = loadTexture(material.ormMap, false, 2)) views[2] = view;
+        } else if (!material.roughnessMap.empty() || !material.metallicMap.empty() ||
+                   !material.aoMap.empty()) {
+            eg::ImageData channelImages[3];
+            const std::string* channelPaths[] = {
+                &material.aoMap, &material.roughnessMap, &material.metallicMap};
+            const eg::ImageData* loaded[3]{};
+            std::string packedKey = "orm-pack|";
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                packedKey += *channelPaths[channel];
+                packedKey.push_back('|');
+                if (channelPaths[channel]->empty()) continue;
+                const auto path = ResolveMaterialPath(material, *channelPaths[channel]);
                 std::string error;
-                if (eg::LoadImage(path, image, &error)) {
-                    const std::string cacheKey = path.lexically_normal().generic_string();
-                    binding.textures[index] = UploadTexture(cacheKey, image, srgb[index]);
-                    if (binding.textures[index] != InvalidTextureHandle)
-                        view = static_cast<ITextureView*>(TextureView(binding.textures[index]));
+                if (eg::LoadImage(path, channelImages[channel], &error)) {
+                    loaded[channel] = &channelImages[channel];
+                    packedKey += path.generic_string();
                 } else {
-                    OutputDebugStringA(("EG Engine: material texture load failed: " +
+                    OutputDebugStringA(("EG Engine: ORM source map load failed: " +
                                         path.string() + ": " + error + "\n").c_str());
                 }
             }
+            packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
+            packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.metallic));
+            eg::ImageData packed;
+            if (eg::PackOrmImage(loaded[0], loaded[1], loaded[2], 1.0F,
+                                 material.roughness, material.metallic, packed)) {
+                binding.textures[2] = UploadTexture(packedKey, packed, false);
+                if (binding.textures[2] != InvalidTextureHandle)
+                    views[2] = static_cast<ITextureView*>(TextureView(binding.textures[2]));
+            }
+        }
+        if (ITextureView* view = loadTexture(material.emissiveMap, true, 3)) views[3] = view;
+        for (std::size_t index = 0; index < std::size(variableNames); ++index) {
             IShaderResourceVariable* variable = binding.resources->GetVariableByName(
                 SHADER_TYPE_PIXEL, variableNames[index]);
-            if (variable == nullptr || view == nullptr) {
+            if (variable == nullptr || views[index] == nullptr) {
                 for (const TextureHandle handle : binding.textures)
                     if (handle != InvalidTextureHandle) ReleaseTexture(handle);
                 return sceneResources;
             }
-            variable->Set(view);
+            variable->Set(views[index]);
         }
         const auto [iterator, inserted] = materialBindings.emplace(key, std::move(binding));
         (void)inserted;
