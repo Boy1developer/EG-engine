@@ -117,6 +117,7 @@ public:
         while (!stack.empty()) {
             ufbx_node* node = stack.back();
             stack.pop_back();
+            ++m_nodesVisited;
             for (std::size_t index = 0; index < node->children.count; ++index)
                 stack.push_back(node->children.data[index]);
             if (node->mesh != nullptr && !AppendMeshInstance(*node, error))
@@ -124,7 +125,11 @@ public:
         }
 
         if (m_model.indices.empty()) {
-            SetError(error, "FBX file contains no mesh geometry.");
+            SetError(error, "FBX file contains no mesh geometry (nodes=" +
+                            std::to_string(m_nodesVisited) +
+                            ", meshInstances=" + std::to_string(m_meshInstances) +
+                            ", faces=" + std::to_string(m_facesSeen) +
+                            ", materialParts=" + std::to_string(m_partsSeen) + ").");
             return false;
         }
         result = std::move(m_model);
@@ -301,8 +306,11 @@ private:
     bool AppendMeshInstance(ufbx_node& node, std::string* error)
     {
         ufbx_mesh* mesh = node.mesh;
+        ++m_meshInstances;
         if (mesh == nullptr || !mesh->vertex_position.exists || mesh->num_faces == 0)
             return true;
+        m_facesSeen += mesh->num_faces;
+        m_partsSeen += mesh->material_parts.count;
 
         const ufbx_material_list& nodeMaterials = node.materials;
         const bool useNodeMaterials =
@@ -446,6 +454,10 @@ private:
     std::uint32_t m_defaultSlot = 0;
     bool m_hasDefaultSlot = false;
     std::uint64_t m_triangleCount = 0;
+    std::uint64_t m_nodesVisited = 0;
+    std::uint64_t m_meshInstances = 0;
+    std::uint64_t m_facesSeen = 0;
+    std::uint64_t m_partsSeen = 0;
 };
 
 } // namespace
