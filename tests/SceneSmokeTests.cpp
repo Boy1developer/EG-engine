@@ -257,7 +257,11 @@ void TestObjectTypeNames()
 void TestSceneDuplicate()
 {
     eg::Scene scene;
-    eg::SceneObject& source = scene.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t templateId = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const std::uint64_t instanceId = scene.Instantiate(templateId);
+    eg::SceneObject* sourcePointer = scene.FindObject(instanceId);
+    Check(sourcePointer != nullptr, "duplicate fixture instantiates a library template");
+    eg::SceneObject& source = *sourcePointer;
     const std::uint64_t sourceId = source.id;
     source.parentId = 77;
     source.transform.position = {2.0F, 3.0F, 4.0F};
@@ -278,6 +282,8 @@ void TestSceneDuplicate()
           copy->material.baseColor.z == original.material.baseColor.z &&
           copy->material.roughness == original.material.roughness,
           "duplicate preserves all material values");
+    Check(copy->templateId == templateId && copy->templateId == original.templateId,
+          "duplicate preserves the source object's library template link");
     Check(copy->name == "Cube 1 Copy" && copy->transform.position.x == 3.0F,
           "duplicate receives a unique logical name and a one-unit offset");
 }
