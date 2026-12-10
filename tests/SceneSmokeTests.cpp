@@ -249,6 +249,34 @@ void TestObjectTypeNames()
           "central object type indexing preserves per-type default name counters");
 }
 
+void TestSceneDuplicate()
+{
+    eg::Scene scene;
+    eg::SceneObject& source = scene.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t sourceId = source.id;
+    source.parentId = 77;
+    source.transform.position = {2.0F, 3.0F, 4.0F};
+    source.transform.rotation = {10.0F, 20.0F, 30.0F};
+    source.transform.scale = {2.0F, 0.5F, 3.0F};
+    source.material.color = {0.2F, 0.4F, 0.8F};
+    source.material.roughness = 0.25F;
+    const eg::SceneObject original = source;
+    Check(scene.DuplicateObject(9999) == 0, "duplicate rejects a missing source object");
+    const std::uint64_t duplicateId = scene.DuplicateObject(sourceId);
+    const eg::SceneObject* copy = scene.FindObject(duplicateId);
+    Check(copy != nullptr && duplicateId != sourceId, "duplicate creates a distinct scene object");
+    Check(copy->type == original.type && copy->parentId == original.parentId &&
+          copy->transform.rotation.x == original.transform.rotation.x &&
+          copy->transform.scale.z == original.transform.scale.z,
+          "duplicate preserves type, hierarchy, rotation and scale");
+    Check(copy->material.color.x == original.material.color.x &&
+          copy->material.color.z == original.material.color.z &&
+          copy->material.roughness == original.material.roughness,
+          "duplicate preserves all material values");
+    Check(copy->name == "Cube 1 Copy" && copy->transform.position.x == 3.0F,
+          "duplicate receives a unique logical name and a one-unit offset");
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -328,6 +356,7 @@ int main()
     TestFrameTimeProfiler();
     TestSceneHierarchy();
     TestObjectTypeNames();
+    TestSceneDuplicate();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

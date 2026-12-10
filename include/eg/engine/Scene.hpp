@@ -50,6 +50,7 @@ struct SceneObject {
 class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
+    std::uint64_t DuplicateObject(std::uint64_t id);
     bool RemoveObject(std::uint64_t id);
     bool SetParent(std::uint64_t id, std::uint64_t parentId);
     bool ReplaceObjects(std::vector<SceneObject> objects);

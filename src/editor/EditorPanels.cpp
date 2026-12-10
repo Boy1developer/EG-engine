@@ -579,17 +579,15 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
-                if (SceneObject* original = scene.FindObject(m_selectedObjectId)) {
+                if (scene.FindObject(m_selectedObjectId) != nullptr) {
                     const SceneSnapshot before = scene.Objects();
-                    const ObjectType type = original->type;
-                    const Transform transform = original->transform;
-                    SceneObject& copy = scene.AddObject(type);
-                    copy.transform = transform;
-                    copy.transform.position.x += 1.0F;
-                    if (!m_runtimeSession.IsPlaying())
+                    const std::uint64_t copyId = scene.DuplicateObject(m_selectedObjectId);
+                    if (copyId != 0 && !m_runtimeSession.IsPlaying())
                         m_history.PushSceneSnapshot(before, scene.Objects());
-                    m_selectedObjectId = copy.id;
-                    m_selectedObjectIds = {copy.id};
+                    if (copyId != 0) {
+                        m_selectedObjectId = copyId;
+                        m_selectedObjectIds = {copyId};
+                    }
                 }
             }
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {

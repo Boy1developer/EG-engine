@@ -51,6 +51,33 @@ SceneObject& Scene::AddObject(const ObjectType type)
     return m_objects.back();
 }
 
+std::uint64_t Scene::DuplicateObject(const std::uint64_t id)
+{
+    const SceneObject* source = FindObject(id);
+    if (source == nullptr)
+        return 0;
+    SceneObject duplicate = *source;
+    const std::string sourceName = source->name;
+    const ObjectType type = source->type;
+    const Vec3 position = source->transform.position;
+
+    SceneObject& added = AddObject(type);
+    const std::uint64_t duplicateId = added.id;
+    std::string duplicateName = sourceName + " Copy";
+    std::uint32_t suffix = 2;
+    while (std::any_of(m_objects.begin(), m_objects.end(), [&duplicateName](const SceneObject& item) {
+        return item.name == duplicateName;
+    })) {
+        duplicateName = sourceName + " Copy " + std::to_string(suffix++);
+    }
+
+    duplicate.id = duplicateId;
+    duplicate.name = std::move(duplicateName);
+    duplicate.transform.position = {position.x + 1.0F, position.y, position.z};
+    *FindObject(duplicateId) = std::move(duplicate);
+    return duplicateId;
+}
+
 bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
 {
     std::unordered_set<std::uint64_t> ids;
