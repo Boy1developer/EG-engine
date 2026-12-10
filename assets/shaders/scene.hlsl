@@ -70,6 +70,23 @@ float GeometrySmith(float nDotV, float nDotL, float roughness) {
     return GeometrySchlickGGX(nDotV, roughness) * GeometrySchlickGGX(nDotL, roughness);
 }
 
+float3 ToneMapACES(float3 color) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return saturate((color * (a * color + b)) /
+                    max(color * (c * color + d) + e, 1.0e-5));
+}
+
+float3 LinearToSrgb(float3 color) {
+    float3 low = color * 12.92;
+    float3 high = 1.055 * pow(max(color, 0.0), 1.0 / 2.4) - 0.055;
+    float3 useLow = 1.0 - step(0.0031308, color);
+    return lerp(high, low, useLow);
+}
+
 float3 ApplyNormalMap(float3 geometricNormal, float3 worldPosition, float2 uv) {
     float3 mapNormal = NormalTexture.Sample(MaterialSampler, uv).xyz * 2.0 - 1.0;
     mapNormal.xy *= SurfaceOptions.x;
@@ -114,5 +131,5 @@ float4 PSMain(VSOutput input) : SV_TARGET {
     float3 emissive = EmissiveRoughness.rgb *
         EmissiveTexture.Sample(MaterialSampler, input.UV).rgb;
     float3 color = (directLight + diffuseAmbient + specularAmbient + emissive) * Exposure.x;
-    return float4(color, 1.0);
+    return float4(LinearToSrgb(ToneMapACES(color)), 1.0);
 }
