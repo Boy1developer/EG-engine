@@ -280,6 +280,11 @@ public:
     std::unordered_map<std::string, TextureHandle> textureKeys;
     std::unordered_map<TextureHandle, CachedTexture> textures;
     TextureHandle nextTextureHandle = 1;
+    struct MaterialBinding {
+        RefCntAutoPtr<IShaderResourceBinding> resources;
+        std::array<TextureHandle, 4> textures{};
+    };
+    std::unordered_map<std::string, MaterialBinding> materialBindings;
     RefCntAutoPtr<ITexture> viewportColor;
     RefCntAutoPtr<ITextureView> viewportTarget;
     RefCntAutoPtr<ITextureView> viewportShaderView;
@@ -498,6 +503,79 @@ public:
         return found->second.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
     }
 
+    std::string MaterialKey(const eg::Material& material) const
+    {
+        const std::string_view paths[] = {material.albedoMap, material.normalMap,
+                                          material.ormMap, material.emissiveMap};
+        std::string key;
+        for (const std::string_view path : paths) {
+            key += std::to_string(path.size());
+            key.push_back(':');
+            key.append(path);
+            key.push_back('|');
+        }
+        return key;
+    }
+
+    void ClearMaterialBindings()
+    {
+        for (const auto& [key, binding] : materialBindings) {
+            (void)key;
+            for (const TextureHandle handle : binding.textures)
+                if (handle != InvalidTextureHandle) ReleaseTexture(handle);
+        }
+        materialBindings.clear();
+    }
+
+    IShaderResourceBinding* MaterialResources(const eg::Material& material)
+    {
+        const std::string key = MaterialKey(material);
+        if (const auto found = materialBindings.find(key); found != materialBindings.end())
+            return found->second.resources;
+
+        MaterialBinding binding;
+        pipeline->CreateShaderResourceBinding(&binding.resources, true);
+        if (!binding.resources) return sceneResources;
+        constexpr const char* variableNames[] = {
+            "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture"};
+        ITextureView* defaultViews[] = {
+            defaultAlbedoTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultOrmTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
+        const std::string* paths[] = {&material.albedoMap, &material.normalMap,
+                                      &material.ormMap, &material.emissiveMap};
+        constexpr bool srgb[] = {true, false, false, true};
+        for (std::size_t index = 0; index < std::size(variableNames); ++index) {
+            ITextureView* view = defaultViews[index];
+            if (!paths[index]->empty()) {
+                const std::filesystem::path path = std::filesystem::u8path(*paths[index]);
+                eg::ImageData image;
+                std::string error;
+                if (eg::LoadImage(path, image, &error)) {
+                    const std::string cacheKey = path.lexically_normal().generic_string();
+                    binding.textures[index] = UploadTexture(cacheKey, image, srgb[index]);
+                    if (binding.textures[index] != InvalidTextureHandle)
+                        view = static_cast<ITextureView*>(TextureView(binding.textures[index]));
+                } else {
+                    OutputDebugStringA(("EG Engine: material texture load failed: " +
+                                        path.string() + ": " + error + "\n").c_str());
+                }
+            }
+            IShaderResourceVariable* variable = binding.resources->GetVariableByName(
+                SHADER_TYPE_PIXEL, variableNames[index]);
+            if (variable == nullptr || view == nullptr) {
+                for (const TextureHandle handle : binding.textures)
+                    if (handle != InvalidTextureHandle) ReleaseTexture(handle);
+                return sceneResources;
+            }
+            variable->Set(view);
+        }
+        const auto [iterator, inserted] = materialBindings.emplace(key, std::move(binding));
+        (void)inserted;
+        return iterator->second.resources;
+    }
+
     bool CreatePipeline()
     {
         const auto createConstantBuffer = [this](const char* name, const Uint64 size,
@@ -634,6 +712,7 @@ public:
         // BuildPipeline creates a fresh SRB and rebinds all default PBR textures and constants.
         // Keep the active shader/pipeline/resources untouched unless the full replacement succeeds.
         context->Flush();
+        ClearMaterialBindings();
         vertexShader = std::move(newVertexShader);
         pixelShader = std::move(newPixelShader);
         pipeline = std::move(newPipeline);
@@ -944,7 +1023,7 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
                                       &materialConstants, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-        m_impl->context->CommitShaderResources(m_impl->sceneResources,
+        m_impl->context->CommitShaderResources(m_impl->MaterialResources(object.material),
             RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
         const MeshData& mesh = object.type == eg::ObjectType::Cube ? m_impl->cube
@@ -1030,6 +1109,7 @@ void DiligentRenderer::Shutdown()
         m_impl->context->Flush();
     m_impl->initialized = false;
     m_impl->imgui.reset();
+    m_impl->ClearMaterialBindings();
     m_impl->textures.clear();
     m_impl->textureKeys.clear();
     m_impl->viewportDepthView.Release();
