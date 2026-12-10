@@ -45,6 +45,18 @@ void SetError(std::string* error, std::string message)
     if (error != nullptr) *error = std::move(message);
 }
 
+// Keyboard-editable numeric field: click and type a value (Enter or losing
+// focus commits, Up/Down step it). Clamps to [minimum, maximum] on commit.
+bool NumericFloat(const char* label, float& value, const float step,
+                  const float minimum, const float maximum, const char* format = "%.3f")
+{
+    const bool changed = ImGui::InputFloat(label, &value, step, step * 10.0F, format);
+    const float clamped = (std::clamp)(value, minimum, maximum);
+    const bool clampedChanged = clamped != value;
+    value = clamped;
+    return changed || clampedChanged;
+}
+
 } // namespace
 
 void ModelImportDialog::BeginImport(std::filesystem::path sourcePath)
@@ -375,7 +387,7 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
     ImGui::SeparatorText("Default Size");
     {
         float values[3] = {m_size.x, m_size.y, m_size.z};
-        if (ImGui::DragFloat3("Size", values, 0.02F)) {
+        if (ImGui::InputFloat3("Size", values)) {
             if (m_uniformSize) {
                 const float deltas[3] = {std::abs(values[0] - m_lastSize.x),
                                          std::abs(values[1] - m_lastSize.y),
@@ -415,7 +427,7 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
     ImGui::SeparatorText("Rotation");
     {
         float values[3] = {m_rotation.x, m_rotation.y, m_rotation.z};
-        if (ImGui::DragFloat3("Rotation", values, 0.5F))
+        if (ImGui::InputFloat3("Rotation", values))
             m_rotation = {values[0], values[1], values[2]};
     }
     if (ImGui::Button("Reset rotation")) m_rotation = {};
@@ -448,8 +460,8 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
             float color[3] = {slot.baseColor.x, slot.baseColor.y, slot.baseColor.z};
             if (ImGui::ColorEdit3("Base Color", color))
                 slot.baseColor = {color[0], color[1], color[2]};
-            ImGui::SliderFloat("Metallic", &slot.metallic, 0.0F, 1.0F);
-            ImGui::SliderFloat("Roughness", &slot.roughness, 0.0F, 1.0F);
+            NumericFloat("Metallic", slot.metallic, 0.01F, 0.0F, 1.0F);
+            NumericFloat("Roughness", slot.roughness, 0.01F, 0.0F, 1.0F);
             if (!slot.albedoMap.empty())
                 ImGui::TextWrapped("Albedo: %s", LeafName(slot.albedoMap).c_str());
             if (!slot.normalMap.empty())

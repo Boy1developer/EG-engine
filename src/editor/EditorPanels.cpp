@@ -186,6 +186,18 @@ private:
     bool m_hasPrevious = false;
 };
 
+// Keyboard-editable numeric field: click and type a value (Enter or losing
+// focus commits, Up/Down step it). Clamps to [minimum, maximum] on commit.
+bool NumericFloat(const char* label, float& value, const float step,
+                  const float minimum, const float maximum, const char* format = "%.3f")
+{
+    const bool changed = ImGui::InputFloat(label, &value, step, step * 10.0F, format);
+    const float clamped = (std::clamp)(value, minimum, maximum);
+    const bool clampedChanged = clamped != value;
+    value = clamped;
+    return changed || clampedChanged;
+}
+
 bool DrawVec3(const char* label, float values[3], bool& activated, bool& committed)
 {
     bool changed = false;
@@ -201,7 +213,7 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
             ImGui::SameLine(0.0F, 4.0F);
         ImGui::PushID(axis);
         ImGui::SetNextItemWidth(itemWidth);
-        changed |= ImGui::DragFloat(axes[axis], &values[axis], 0.1F, 0.0F, 0.0F, "%.2f");
+        changed |= ImGui::InputFloat(axes[axis], &values[axis], 0.1F, 1.0F, "%.2f");
         activated |= ImGui::IsItemActivated();
         committed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopID();
@@ -985,19 +997,19 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     viewOptions.Record();
     if (ImGui::BeginPopup("CameraSettingsPopup")) {
         CameraSettings& settings = m_camera.Settings();
-        ImGui::DragFloat("Speed", &settings.moveSpeed, 0.1F, 0.1F, 500.0F);
-        ImGui::DragFloat("Acceleration", &settings.acceleration, 0.1F, 0.1F, 100.0F);
+        NumericFloat("Speed", settings.moveSpeed, 0.1F, 0.1F, 500.0F);
+        NumericFloat("Acceleration", settings.acceleration, 0.1F, 0.1F, 100.0F);
         ImGui::Checkbox("Smoothing", &settings.smoothing);
-        ImGui::DragFloat("Field of view", &settings.fieldOfViewDegrees, 0.5F, 10.0F, 120.0F);
-        ImGui::DragFloat("Near clip", &settings.nearClip, 0.01F, 0.01F, 10.0F);
-        ImGui::DragFloat("Far clip", &settings.farClip, 1.0F, 10.0F, 10000.0F);
+        NumericFloat("Field of view", settings.fieldOfViewDegrees, 0.5F, 10.0F, 120.0F);
+        NumericFloat("Near clip", settings.nearClip, 0.01F, 0.01F, 10.0F);
+        NumericFloat("Far clip", settings.farClip, 1.0F, 10.0F, 10000.0F);
         settings.nearClip = (std::max)(settings.nearClip, 0.01F);
         settings.farClip = (std::max)(settings.farClip, settings.nearClip + 0.01F);
-        ImGui::DragFloat("Orthographic size", &settings.orthographicSize, 0.1F, 0.05F, 10000.0F);
+        NumericFloat("Orthographic size", settings.orthographicSize, 0.1F, 0.05F, 10000.0F);
         ImGui::Checkbox("Invert X", &settings.invertX);
         ImGui::Checkbox("Invert Y", &settings.invertY);
-        ImGui::DragFloat("Orbit sensitivity", &settings.orbitSensitivity, 0.001F, 0.001F, 0.1F);
-        ImGui::DragFloat("Pan sensitivity", &settings.panSensitivity, 0.01F, 0.01F, 10.0F);
+        NumericFloat("Orbit sensitivity", settings.orbitSensitivity, 0.001F, 0.001F, 0.1F, "%.4f");
+        NumericFloat("Pan sensitivity", settings.panSensitivity, 0.01F, 0.01F, 10.0F);
         if (ImGui::Button("Reset Camera")) m_camera.Reset();
         ImGui::EndPopup();
     }
@@ -1006,10 +1018,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     viewOptions.Record();
     if (ImGui::BeginPopup("SnapSettingsPopup")) {
         ImGui::Checkbox("Enable snap", &m_snapEnabled);
-        ImGui::DragFloat("Gizmo size", &m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F);
-        ImGui::DragFloat("Move", &m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
-        ImGui::DragFloat("Rotate", &m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F);
-        ImGui::DragFloat("Scale", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
+        NumericFloat("Gizmo size", m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F, "%.4f");
+        NumericFloat("Move", m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
+        NumericFloat("Rotate", m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F, "%.1f");
+        NumericFloat("Scale", m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
         ImGui::EndPopup();
     }
     const ImVec2 size = ImGui::GetContentRegionAvail();
@@ -1441,10 +1453,10 @@ void EditorPanels::DrawProperties(Scene& scene)
         object->material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat("Roughness", &object->material.roughness, 0.0F, 1.0F, "%.2f");
+    NumericFloat("Roughness", object->material.roughness, 0.01F, 0.0F, 1.0F, "%.2f");
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat("Metallic", &object->material.metallic, 0.0F, 1.0F, "%.2f");
+    NumericFloat("Metallic", object->material.metallic, 0.01F, 0.0F, 1.0F, "%.2f");
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::EndChild();
