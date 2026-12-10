@@ -353,8 +353,12 @@ void TestModelObjects()
 
     const std::uint64_t duplicateId = scene.DuplicateObject(instanceId);
     const eg::SceneObject* duplicate = scene.FindObject(duplicateId);
-    Check(duplicate != nullptr && duplicate->modelPath == instance->modelPath &&
-          duplicate->modelHash == 4242 && duplicate->materialSlots == instance->materialSlots &&
+    // AddObject inside DuplicateObject may reallocate, so re-find the source.
+    const eg::SceneObject* sourceAfterDuplicate = scene.FindObject(instanceId);
+    Check(duplicate != nullptr && sourceAfterDuplicate != nullptr &&
+          duplicate->modelPath == sourceAfterDuplicate->modelPath &&
+          duplicate->modelHash == 4242 &&
+          duplicate->materialSlots == sourceAfterDuplicate->materialSlots &&
           duplicate->templateId == crateTemplate,
           "duplicating a model instance preserves its model fields and slots");
 
