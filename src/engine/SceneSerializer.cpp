@@ -1,5 +1,7 @@
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/assets/MaterialSerializer.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -619,6 +621,207 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
         return false;
     }
     if (error != nullptr) error->clear();
+    return true;
+}
+
+bool SerializeMaterial(const MaterialDocument& document, std::string& output,
+                       std::string* error)
+{
+    const Material& material = document.material;
+    if (document.name.empty() || !ValidColor(material.baseColor) ||
+        !ValidEmissive(material.emissive) || !std::isfinite(material.metallic) ||
+        material.metallic < 0.0F || material.metallic > 1.0F ||
+        !std::isfinite(material.roughness) || material.roughness < 0.0F ||
+        material.roughness > 1.0F || !std::isfinite(material.normalScale) ||
+        material.normalScale < 0.0F || !std::isfinite(material.occlusionStrength) ||
+        material.occlusionStrength < 0.0F || material.occlusionStrength > 1.0F) {
+        SetError(error, "Material document contains an invalid name or PBR value.");
+        return false;
+    }
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << "{\n  \"format\": \"eg-engine-material\",\n  \"version\": 1,\n  \"name\": ";
+    WriteEscaped(stream, document.name);
+    stream << ",\n  \"baseColor\": ";
+    if (!WriteVec3(stream, material.baseColor)) return false;
+    stream << ",\n  \"metallic\": ";
+    if (!WriteFloat(stream, material.metallic)) return false;
+    stream << ",\n  \"roughness\": ";
+    if (!WriteFloat(stream, material.roughness)) return false;
+    stream << ",\n  \"emissive\": ";
+    if (!WriteVec3(stream, material.emissive)) return false;
+    stream << ",\n  \"normalScale\": ";
+    if (!WriteFloat(stream, material.normalScale)) return false;
+    stream << ",\n  \"occlusionStrength\": ";
+    if (!WriteFloat(stream, material.occlusionStrength)) return false;
+    stream << ",\n  \"textures\": {\n    \"albedo\": ";
+    WriteEscaped(stream, material.albedoMap);
+    stream << ",\n    \"normal\": ";
+    WriteEscaped(stream, material.normalMap);
+    stream << ",\n    \"orm\": ";
+    WriteEscaped(stream, material.ormMap);
+    stream << ",\n    \"roughness\": ";
+    WriteEscaped(stream, document.roughnessMap);
+    stream << ",\n    \"metallic\": ";
+    WriteEscaped(stream, document.metallicMap);
+    stream << ",\n    \"ao\": ";
+    WriteEscaped(stream, document.aoMap);
+    stream << ",\n    \"emissive\": ";
+    WriteEscaped(stream, material.emissiveMap);
+    stream << "\n  }\n}\n";
+    if (!stream || stream.str().size() > kMaximumDocumentBytes) {
+        SetError(error, "Material document exceeds the 64 MiB size limit.");
+        return false;
+    }
+    output = std::move(stream).str();
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool DeserializeMaterial(const std::string_view input, MaterialDocument& document,
+                         std::string* error)
+{
+    if (input.size() > kMaximumDocumentBytes) {
+        SetError(error, "Material document exceeds the 64 MiB size limit.");
+        return false;
+    }
+    JsonValue root;
+    std::string parseError;
+    if (!JsonParser(input).Parse(root, parseError)) {
+        SetError(error, "Invalid material JSON: " + parseError);
+        return false;
+    }
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr) {
+        SetError(error, "Material document root must be an object.");
+        return false;
+    }
+    std::string format;
+    std::string name;
+    if (!ReadString(*object, "format", format) || format != "eg-engine-material" ||
+        !ReadString(*object, "name", name) || name.empty()) {
+        SetError(error, "Material document has an unsupported format or missing name.");
+        return false;
+    }
+    const JsonValue* versionValue = Find(*object, "version");
+    const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
+    if (version == nullptr || *version != 1.0) {
+        SetError(error, "Unsupported material document version.");
+        return false;
+    }
+    MaterialDocument result;
+    result.name = std::move(name);
+    if (!ReadVec3(*object, "baseColor", result.material.baseColor) ||
+        !ReadFloat(*object, "metallic", result.material.metallic, 0.0F, 1.0F) ||
+        !ReadFloat(*object, "roughness", result.material.roughness, 0.0F, 1.0F) ||
+        !ReadVec3(*object, "emissive", result.material.emissive) ||
+        !ReadFloat(*object, "normalScale", result.material.normalScale, 0.0F,
+                   std::numeric_limits<float>::max()) ||
+        !ReadFloat(*object, "occlusionStrength", result.material.occlusionStrength, 0.0F, 1.0F) ||
+        !ValidColor(result.material.baseColor) || !ValidEmissive(result.material.emissive)) {
+        SetError(error, "Material document contains invalid PBR values.");
+        return false;
+    }
+    const JsonValue* texturesValue = Find(*object, "textures");
+    const auto* textures = texturesValue == nullptr
+        ? nullptr : std::get_if<JsonValue::Object>(&texturesValue->value);
+    if (textures == nullptr ||
+        !ReadString(*textures, "albedo", result.material.albedoMap) ||
+        !ReadString(*textures, "normal", result.material.normalMap) ||
+        !ReadString(*textures, "orm", result.material.ormMap) ||
+        !ReadString(*textures, "roughness", result.roughnessMap) ||
+        !ReadString(*textures, "metallic", result.metallicMap) ||
+        !ReadString(*textures, "ao", result.aoMap) ||
+        !ReadString(*textures, "emissive", result.material.emissiveMap)) {
+        SetError(error, "Material document is missing one or more texture paths.");
+        return false;
+    }
+    document = std::move(result);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool SaveMaterial(const MaterialDocument& material, const std::filesystem::path& path,
+                  std::string* error)
+{
+    std::string contents;
+    if (!SerializeMaterial(material, contents, error)) return false;
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        SetError(error, "Could not open material file for writing: " + path.string());
+        return false;
+    }
+    stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    stream.flush();
+    if (!stream) {
+        SetError(error, "Failed while writing material file: " + path.string());
+        return false;
+    }
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool LoadMaterial(const std::filesystem::path& path, MaterialDocument& material,
+                  std::string* error)
+{
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError || fileSize == 0 || fileSize > kMaximumDocumentBytes) {
+        SetError(error, sizeError ? "Could not read material file size: " + sizeError.message()
+                                  : "Material file is empty or exceeds the 64 MiB limit.");
+        return false;
+    }
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        SetError(error, "Could not open material file: " + path.string());
+        return false;
+    }
+    std::string contents((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    if (stream.bad()) {
+        SetError(error, "Failed while reading material file: " + path.string());
+        return false;
+    }
+    return DeserializeMaterial(contents, material, error);
+}
+
+bool PackOrmImage(const ImageData* ao, const ImageData* roughness, const ImageData* metallic,
+                  const float defaultAo, const float defaultRoughness,
+                  const float defaultMetallic, ImageData& output)
+{
+    const auto validDefault = [](const float value) {
+        return std::isfinite(value) && value >= 0.0F && value <= 1.0F;
+    };
+    if (!validDefault(defaultAo) || !validDefault(defaultRoughness) ||
+        !validDefault(defaultMetallic)) return false;
+    const ImageData* sources[] = {ao, roughness, metallic};
+    const ImageData* dimensions = nullptr;
+    for (const ImageData* source : sources) {
+        if (source == nullptr) continue;
+        if (source->width == 0 || source->height == 0 ||
+            static_cast<std::uint64_t>(source->width) * source->height > 64U * 1024U * 1024U ||
+            source->rgba.size() != static_cast<std::size_t>(source->width) * source->height * 4U)
+            return false;
+        if (dimensions != nullptr && (source->width != dimensions->width ||
+                                      source->height != dimensions->height)) return false;
+        dimensions = source;
+    }
+    if (dimensions == nullptr) return false;
+    ImageData packed;
+    packed.width = dimensions->width;
+    packed.height = dimensions->height;
+    const std::size_t pixelCount = static_cast<std::size_t>(packed.width) * packed.height;
+    packed.rgba.resize(pixelCount * 4U);
+    const std::uint8_t defaults[] = {
+        static_cast<std::uint8_t>(std::lround(defaultAo * 255.0F)),
+        static_cast<std::uint8_t>(std::lround(defaultRoughness * 255.0F)),
+        static_cast<std::uint8_t>(std::lround(defaultMetallic * 255.0F))};
+    for (std::size_t pixel = 0; pixel < pixelCount; ++pixel) {
+        for (std::size_t channel = 0; channel < 3; ++channel)
+            packed.rgba[pixel * 4U + channel] = sources[channel] == nullptr
+                ? defaults[channel] : sources[channel]->rgba[pixel * 4U];
+        packed.rgba[pixel * 4U + 3U] = 255;
+    }
+    output = std::move(packed);
     return true;
 }
 

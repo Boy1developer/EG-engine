@@ -9,6 +9,7 @@
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
+#include <eg/engine/assets/MaterialSerializer.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <algorithm>
@@ -365,6 +366,75 @@ void TestImageLoading()
     std::filesystem::remove(invalidPath, ignored);
 }
 
+void TestMaterialDocumentsAndOrmPacking()
+{
+    eg::MaterialDocument source;
+    source.name = "Rusty \"Steel\"";
+    source.material.baseColor = {0.8F, 0.7F, 0.6F};
+    source.material.metallic = 0.9F;
+    source.material.roughness = 0.35F;
+    source.material.emissive = {0.01F, 0.02F, 0.03F};
+    source.material.normalScale = 0.75F;
+    source.material.occlusionStrength = 0.8F;
+    source.material.albedoMap = "textures/albedo map.png";
+    source.material.normalMap = "textures/normal.png";
+    source.material.ormMap = "textures/orm.png";
+    source.roughnessMap = "textures/rough.png";
+    source.metallicMap = "textures/metal.png";
+    source.aoMap = "textures/ao.png";
+    source.material.emissiveMap = "textures/glow.png";
+
+    std::string encoded;
+    std::string error;
+    Check(eg::SerializeMaterial(source, encoded, &error),
+          "material document serializes as versioned .egmat JSON: " + error);
+    eg::MaterialDocument decoded;
+    Check(eg::DeserializeMaterial(encoded, decoded, &error),
+          "material document deserializes through the shared JSON parser: " + error);
+    Check(decoded.name == source.name && decoded.material.baseColor == source.material.baseColor &&
+          decoded.material.metallic == source.material.metallic &&
+          decoded.material.roughness == source.material.roughness &&
+          decoded.material.emissive == source.material.emissive &&
+          decoded.material.normalScale == source.material.normalScale &&
+          decoded.material.occlusionStrength == source.material.occlusionStrength &&
+          decoded.material.albedoMap == source.material.albedoMap &&
+          decoded.material.normalMap == source.material.normalMap &&
+          decoded.material.ormMap == source.material.ormMap &&
+          decoded.roughnessMap == source.roughnessMap &&
+          decoded.metallicMap == source.metallicMap && decoded.aoMap == source.aoMap &&
+          decoded.material.emissiveMap == source.material.emissiveMap,
+          ".egmat round-trip preserves PBR values and all texture paths");
+
+    const auto materialPath = std::filesystem::temp_directory_path() / "eg-engine-material-smoke.egmat";
+    Check(eg::SaveMaterial(source, materialPath, &error),
+          ".egmat file writer saves a material document: " + error);
+    eg::MaterialDocument loaded;
+    Check(eg::LoadMaterial(materialPath, loaded, &error) && loaded.name == source.name &&
+          loaded.material.normalMap == source.material.normalMap && loaded.aoMap == source.aoMap,
+          ".egmat file loader restores the saved document: " + error);
+
+    eg::ImageData ao{2, 1, {17, 17, 17, 255, 34, 34, 34, 255}};
+    eg::ImageData rough{2, 1, {51, 51, 51, 255, 68, 68, 68, 255}};
+    eg::ImageData metal{2, 1, {85, 85, 85, 255, 102, 102, 102, 255}};
+    eg::ImageData packed;
+    Check(eg::PackOrmImage(&ao, &rough, &metal, 1.0F, 0.35F, 0.9F, packed),
+          "ORM packing combines separate grayscale maps");
+    Check(packed.width == 2 && packed.height == 1 && packed.rgba[0] == 17 &&
+          packed.rgba[1] == 51 && packed.rgba[2] == 85 && packed.rgba[3] == 255 &&
+          packed.rgba[4] == 34 && packed.rgba[5] == 68 && packed.rgba[6] == 102,
+          "ORM packing uses R=AO, G=roughness and B=metallic");
+    Check(eg::PackOrmImage(nullptr, &rough, nullptr, 1.0F, 0.35F, 0.9F, packed) &&
+          packed.rgba[0] == 255 && packed.rgba[1] == 51 && packed.rgba[2] == 230,
+          "ORM packing uses scalar defaults for absent maps");
+    eg::ImageData mismatched{1, 1, {0, 0, 0, 255}};
+    const auto retained = packed.rgba;
+    Check(!eg::PackOrmImage(&ao, &mismatched, nullptr, 1.0F, 0.5F, 0.0F, packed) &&
+          packed.rgba == retained,
+          "ORM packing rejects mismatched dimensions without replacing prior output");
+    std::error_code ignored;
+    std::filesystem::remove(materialPath, ignored);
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -482,6 +552,7 @@ int main()
     TestSceneDuplicate();
     TestWorldMatrix();
     TestImageLoading();
+    TestMaterialDocumentsAndOrmPacking();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");
