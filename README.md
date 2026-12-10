@@ -41,7 +41,7 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 **Scene editing**
 
 - Cube, Capsule, Sphere, Plane, and Cylinder primitives
-- Position, rotation, scale, base color, and roughness editing in the Properties panel
+- Position, rotation, scale, base color, and roughness editing in the Properties panel — numeric fields accept direct keyboard entry (click, type a value, Enter to commit; arrow keys step)
 - Click, Ctrl/Shift, and box selection with group transforms
 - Move, Rotate, Scale, and Universal gizmos with Local/Global space, Pivot/Center, and snapping
 - Undo/redo, duplicate, and delete
@@ -49,7 +49,7 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 
 **Models, materials, and library**
 
-- Import static `.fbx` models (right-click the object list → Add Object → 3D Model) with a live PBR preview; adjust name, size, and rotation, replace individual material slots, then Apply to place the model at the origin
+- Import static `.fbx` models (right-click the object list → Add Object → 3D Model) with a live PBR preview; adjust name, size, and rotation, replace individual material slots (per-slot `...` actions above each material header), then Apply to place the model at the origin
 - Edit an imported model later from Properties via **Edit Object**
 - Metallic-roughness PBR rendering with ACES tone mapping, normal/ORM/emissive maps, and per-texture mipmaps; `.egmat` material files and single-image replacement via **Replace Material**
 - One master per library object (built-in shapes and models); every placement creates a linked instance — see the **Library** tab, drag masters into the viewport, and duplicate instances with Ctrl+D
@@ -114,6 +114,7 @@ Horizontal mouse-look is inverted by default. You can change it in Camera Settin
 | `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
 | `Ctrl` + `D` | Duplicate |
 | `Delete` | Delete |
+| Click a numeric field and type, `Enter` to commit | Edit numeric values by keyboard (transforms, sizes, camera/snap settings) |
 | `Ctrl` + `S` / `Ctrl` + `O` | Save / load scene |
 | Right-click object list → Add Object → 3D Model… | Import an FBX model with preview |
 
@@ -208,7 +209,7 @@ EG-engine/
 
 **Next**
 
-- [ ] Interactive D3D12 validation and renderer hardening (including a full manual pass over the model import flow)
+- [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
 - [ ] Jolt Physics integration
 - [ ] Event Sheet editing
 - [ ] Optional C++ scripting
