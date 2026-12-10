@@ -1,5 +1,6 @@
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/NativeFileDialog.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
 #include <imgui.h>
@@ -14,6 +15,13 @@
 
 namespace eg::editor {
 namespace {
+
+constexpr FileDialogFilter kModelFilters[] = {
+    {L"FBX Models", L"*.fbx"}, {L"All Files", L"*.*"}};
+constexpr FileDialogFilter kMaterialFilters[] = {
+    {L"EG Engine Materials", L"*.egmat"},
+    {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"},
+    {L"All Files", L"*.*"}};
 
 std::filesystem::path RecentScenesStoragePath()
 {
@@ -87,6 +95,39 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
 }
 
 } // namespace
+
+void EditorPanels::QueueFileDialog(const FileDialogPurpose purpose)
+{
+    m_pendingFileDialogs.push_back(purpose);
+}
+
+void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow)
+{
+    ProcessOnePendingAction(ownerWindow);
+}
+
+void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
+{
+    if (m_pendingFileDialogs.empty())
+        return;
+    const FileDialogPurpose purpose = m_pendingFileDialogs.front();
+    m_pendingFileDialogs.pop_front();
+    const bool importingModel = purpose == FileDialogPurpose::ImportFbx;
+    const auto filters = importingModel
+        ? std::span<const FileDialogFilter>(kModelFilters)
+        : std::span<const FileDialogFilter>(kMaterialFilters);
+    const std::wstring_view title = importingModel ? L"Import FBX Model" : L"Replace Material";
+    m_fileDialogResults.push_back({purpose, OpenFileDialog(ownerWindow, title, filters)});
+}
+
+std::optional<FileDialogResult> EditorPanels::TakeFileDialogResult()
+{
+    if (m_fileDialogResults.empty())
+        return std::nullopt;
+    FileDialogResult result = std::move(m_fileDialogResults.front());
+    m_fileDialogResults.pop_front();
+    return result;
+}
 
 void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
 {

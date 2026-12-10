@@ -11,6 +11,8 @@
 
 #include <cstdint>
 #include <deque>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,9 +25,19 @@ struct GizmoSettings {
     float scaleSnap = 0.1F;
 };
 
+enum class FileDialogPurpose { ImportFbx, ReplaceMaterial };
+
+struct FileDialogResult {
+    FileDialogPurpose purpose = FileDialogPurpose::ImportFbx;
+    std::optional<std::filesystem::path> path;
+};
+
 class EditorPanels {
 public:
     void Draw(Scene& scene, SceneViewportRenderer& viewport, eg::render::IRenderer& renderer);
+    void QueueFileDialog(FileDialogPurpose purpose);
+    void ProcessPendingActions(std::uintptr_t ownerWindow);
+    std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
     bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
@@ -38,6 +50,7 @@ private:
     void DrawProperties(Scene& scene);
     void SetStatus(std::string message);
     void DrawConsole(float height);
+    void ProcessOnePendingAction(std::uintptr_t ownerWindow);
 
     std::uint64_t m_selectedObjectId = 0;
     enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };
@@ -55,6 +68,8 @@ private:
     char m_scenePath[260] = "scene.egscene";
     std::string m_status;
     std::deque<std::string> m_consoleMessages;
+    std::deque<FileDialogPurpose> m_pendingFileDialogs;
+    std::deque<FileDialogResult> m_fileDialogResults;
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
