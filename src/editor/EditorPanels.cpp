@@ -490,11 +490,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
     }
     ImGui::Separator();
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
-        if (ImGui::BeginMenu("Add Object")) {
+        if (ImGui::BeginMenu("Default Shapes")) {
             const auto addObject = [this, &scene](const ObjectType type) {
                 const SceneSnapshot before = scene.Objects();
-                // Copy the id by value; AddObject can reallocate the object list.
-                const std::uint64_t id = scene.AddObject(type).id;
+                const std::uint64_t templateId = scene.FindOrCreateTemplate(type);
+                const std::uint64_t id = scene.Instantiate(templateId);
                 if (!m_runtimeSession.IsPlaying())
                     m_history.PushSceneSnapshot(before, scene.Objects());
                 m_selectedObjectId = id;
