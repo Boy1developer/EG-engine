@@ -29,7 +29,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 5;
+constexpr std::uint64_t kSceneFormatVersion = 6;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -426,6 +426,34 @@ bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3&
     return true;
 }
 
+bool ReadMaterialObject(const JsonValue::Object& material, Material& result,
+                        const std::uint64_t formatVersion)
+{
+    if (formatVersion < 4) {
+        if (!ReadVec3(material, "color", result.baseColor) ||
+            !ReadFloat(material, "roughness", result.roughness, 0.0F, 1.0F))
+            return false;
+    } else if (!ReadVec3(material, "baseColor", result.baseColor) ||
+               !ReadFloat(material, "metallic", result.metallic, 0.0F, 1.0F) ||
+               !ReadFloat(material, "roughness", result.roughness, 0.0F, 1.0F) ||
+               !ReadVec3(material, "emissive", result.emissive) ||
+               !ReadFloat(material, "normalScale", result.normalScale, 0.0F,
+                          std::numeric_limits<float>::max()) ||
+               !ReadFloat(material, "occlusionStrength", result.occlusionStrength,
+                          0.0F, 1.0F) ||
+               !ReadString(material, "albedoMap", result.albedoMap) ||
+               !ReadString(material, "normalMap", result.normalMap) ||
+               !ReadString(material, "ormMap", result.ormMap) ||
+               !ReadOptionalString(material, "roughnessMap", result.roughnessMap) ||
+               !ReadOptionalString(material, "metallicMap", result.metallicMap) ||
+               !ReadOptionalString(material, "aoMap", result.aoMap) ||
+               !ReadString(material, "emissiveMap", result.emissiveMap) ||
+               !ReadString(material, "sourceFile", result.sourceFile)) {
+        return false;
+    }
+    return ValidColor(result.baseColor) && ValidEmissive(result.emissive);
+}
+
 bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t formatVersion)
 {
     const auto* object = std::get_if<JsonValue::Object>(&value.value);
@@ -466,31 +494,31 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
         const JsonValue* materialValue = Find(*object, "material");
         if (materialValue == nullptr) return false;
         const auto* material = std::get_if<JsonValue::Object>(&materialValue->value);
-        if (material == nullptr)
+        if (material == nullptr || !ReadMaterialObject(*material, result.material, formatVersion))
             return false;
-        if (formatVersion < 4) {
-            if (!ReadVec3(*material, "color", result.material.baseColor) ||
-                !ReadFloat(*material, "roughness", result.material.roughness, 0.0F, 1.0F))
+    }
+    if (formatVersion >= 6) {
+        if (!ReadString(*object, "modelPath", result.modelPath)) return false;
+        std::string hashText;
+        if (!ReadString(*object, "modelHash", hashText)) return false;
+        const auto [hashPtr, hashError] = std::from_chars(
+            hashText.data(), hashText.data() + hashText.size(), result.modelHash);
+        if (hashError != std::errc{} || hashPtr != hashText.data() + hashText.size())
+            return false;
+        const JsonValue* slotsValue = Find(*object, "materialSlots");
+        const auto* slots = slotsValue == nullptr ? nullptr
+            : std::get_if<JsonValue::Array>(&slotsValue->value);
+        if (slots == nullptr) return false;
+        result.materialSlots.clear();
+        result.materialSlots.reserve(slots->size());
+        for (const JsonValue& slotValue : *slots) {
+            const auto* slotObject = std::get_if<JsonValue::Object>(&slotValue.value);
+            Material slot;
+            if (slotObject == nullptr ||
+                !ReadMaterialObject(*slotObject, slot, formatVersion))
                 return false;
-        } else if (!ReadVec3(*material, "baseColor", result.material.baseColor) ||
-                   !ReadFloat(*material, "metallic", result.material.metallic, 0.0F, 1.0F) ||
-                   !ReadFloat(*material, "roughness", result.material.roughness, 0.0F, 1.0F) ||
-                   !ReadVec3(*material, "emissive", result.material.emissive) ||
-                   !ReadFloat(*material, "normalScale", result.material.normalScale, 0.0F,
-                              std::numeric_limits<float>::max()) ||
-                   !ReadFloat(*material, "occlusionStrength", result.material.occlusionStrength,
-                              0.0F, 1.0F) ||
-                   !ReadString(*material, "albedoMap", result.material.albedoMap) ||
-                   !ReadString(*material, "normalMap", result.material.normalMap) ||
-                   !ReadString(*material, "ormMap", result.material.ormMap) ||
-                   !ReadOptionalString(*material, "roughnessMap", result.material.roughnessMap) ||
-                   !ReadOptionalString(*material, "metallicMap", result.material.metallicMap) ||
-                   !ReadOptionalString(*material, "aoMap", result.material.aoMap) ||
-                   !ReadString(*material, "emissiveMap", result.material.emissiveMap) ||
-                   !ReadString(*material, "sourceFile", result.material.sourceFile))
-            return false;
-        if (!ValidColor(result.material.baseColor) || !ValidEmissive(result.material.emissive))
-            return false;
+            result.materialSlots.push_back(std::move(slot));
+        }
     }
     return true;
 }
@@ -508,6 +536,48 @@ bool ValidPbrMaterial(const Material& material)
         std::isfinite(material.normalScale) && material.normalScale >= 0.0F &&
         std::isfinite(material.occlusionStrength) && material.occlusionStrength >= 0.0F &&
         material.occlusionStrength <= 1.0F;
+}
+
+bool WriteMaterialObject(std::ostringstream& stream, const Material& material,
+                         const char* materialError, std::string* error)
+{
+    if (!ValidPbrMaterial(material)) {
+        SetError(error, materialError);
+        return false;
+    }
+    stream << "{\"baseColor\": ";
+    if (!WriteVec3(stream, material.baseColor)) {
+        SetError(error, "Scene contains an invalid material color.");
+        return false;
+    }
+    stream << ", \"metallic\": ";
+    if (!WriteFloat(stream, material.metallic)) return false;
+    stream << ", \"roughness\": ";
+    if (!WriteFloat(stream, material.roughness)) return false;
+    stream << ", \"emissive\": ";
+    if (!WriteVec3(stream, material.emissive)) return false;
+    stream << ", \"normalScale\": ";
+    if (!WriteFloat(stream, material.normalScale)) return false;
+    stream << ", \"occlusionStrength\": ";
+    if (!WriteFloat(stream, material.occlusionStrength)) return false;
+    stream << ", \"albedoMap\": ";
+    WriteEscaped(stream, material.albedoMap);
+    stream << ", \"normalMap\": ";
+    WriteEscaped(stream, material.normalMap);
+    stream << ", \"ormMap\": ";
+    WriteEscaped(stream, material.ormMap);
+    stream << ", \"roughnessMap\": ";
+    WriteEscaped(stream, material.roughnessMap);
+    stream << ", \"metallicMap\": ";
+    WriteEscaped(stream, material.metallicMap);
+    stream << ", \"aoMap\": ";
+    WriteEscaped(stream, material.aoMap);
+    stream << ", \"emissiveMap\": ";
+    WriteEscaped(stream, material.emissiveMap);
+    stream << ", \"sourceFile\": ";
+    WriteEscaped(stream, material.sourceFile);
+    stream.put('}');
+    return static_cast<bool>(stream);
 }
 
 // Writes one object (or a library prototype with placeholder id/link values)
@@ -540,43 +610,18 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
         SetError(error, "Scene contains a non-finite scale value.");
         return false;
     }
-    const Material& material = object.material;
-    if (!ValidPbrMaterial(material)) {
-        SetError(error, materialError);
-        return false;
+    stream << "}, \"material\": ";
+    if (!WriteMaterialObject(stream, object.material, materialError, error)) return false;
+    stream << ", \"modelPath\": ";
+    WriteEscaped(stream, object.modelPath);
+    stream << ", \"modelHash\": \"" << object.modelHash << "\", \"materialSlots\": [";
+    bool firstSlot = true;
+    for (const Material& slot : object.materialSlots) {
+        if (!firstSlot) stream.put(',');
+        firstSlot = false;
+        if (!WriteMaterialObject(stream, slot, materialError, error)) return false;
     }
-    stream << "}, \"material\": {\"baseColor\": ";
-    if (!WriteVec3(stream, material.baseColor)) {
-        SetError(error, "Scene contains an invalid material color.");
-        return false;
-    }
-    stream << ", \"metallic\": ";
-    if (!WriteFloat(stream, material.metallic)) return false;
-    stream << ", \"roughness\": ";
-    if (!WriteFloat(stream, material.roughness)) return false;
-    stream << ", \"emissive\": ";
-    if (!WriteVec3(stream, material.emissive)) return false;
-    stream << ", \"normalScale\": ";
-    if (!WriteFloat(stream, material.normalScale)) return false;
-    stream << ", \"occlusionStrength\": ";
-    if (!WriteFloat(stream, material.occlusionStrength)) return false;
-    stream << ", \"albedoMap\": ";
-    WriteEscaped(stream, material.albedoMap);
-    stream << ", \"normalMap\": ";
-    WriteEscaped(stream, material.normalMap);
-    stream << ", \"ormMap\": ";
-    WriteEscaped(stream, material.ormMap);
-    stream << ", \"roughnessMap\": ";
-    WriteEscaped(stream, material.roughnessMap);
-    stream << ", \"metallicMap\": ";
-    WriteEscaped(stream, material.metallicMap);
-    stream << ", \"aoMap\": ";
-    WriteEscaped(stream, material.aoMap);
-    stream << ", \"emissiveMap\": ";
-    WriteEscaped(stream, material.emissiveMap);
-    stream << ", \"sourceFile\": ";
-    WriteEscaped(stream, material.sourceFile);
-    stream << "}}";
+    stream << "]}";
     return static_cast<bool>(stream);
 }
 
@@ -675,7 +720,8 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != 4.0 && *version != static_cast<double>(kSceneFormatVersion))) {
+        *version != 4.0 && *version != 5.0 &&
+        *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
@@ -722,7 +768,8 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
             const auto [idPtr, idError] = std::from_chars(
                 idText.data(), idText.data() + idText.size(), item.id);
             if (idError != std::errc{} || idPtr != idText.data() + idText.size() ||
-                !ReadObject(*prototypeValue, item.prototype, 5)) {
+                !ReadObject(*prototypeValue, item.prototype,
+                            static_cast<std::uint64_t>(*version))) {
                 SetError(error, "Scene library template is invalid.");
                 return false;
             }

@@ -14,6 +14,7 @@ enum class ObjectType : std::uint8_t {
     Sphere,
     Plane,
     Cylinder,
+    Model,
     Count,
 };
 
@@ -59,7 +60,11 @@ struct SceneObject {
     std::string name;
     std::uint64_t parentId = 0; // Hierarchy grouping; transform values remain world-space.
     Transform transform{};
-    Material material{};
+    Material material{}; // used by primitives; models use materialSlots
+    // --- Model objects (type == ObjectType::Model) ---
+    std::string modelPath;    // project-relative .fbx path
+    std::uint64_t modelHash = 0; // content hash: dedupe + stale-file detection
+    std::vector<Material> materialSlots; // one per imported submesh slot
 };
 
 struct ObjectTemplate {
@@ -72,6 +77,8 @@ class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
     std::uint64_t FindOrCreateTemplate(ObjectType type);
+    // Model masters are unique by content hash; primitives by type.
+    std::uint64_t FindOrCreateTemplate(const SceneObject& prototype);
     std::uint64_t Instantiate(std::uint64_t templateId);
     ObjectTemplate* FindTemplate(std::uint64_t templateId);
     const ObjectTemplate* FindTemplate(std::uint64_t templateId) const;

@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -448,6 +449,24 @@ private:
 };
 
 } // namespace
+
+std::uint64_t ComputeModelContentHash(const std::filesystem::path& path)
+{
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) return 0;
+    std::uint64_t hash = 14695981039346656037ULL;
+    constexpr std::uint64_t prime = 1099511628211ULL;
+    std::array<char, 64 * 1024> buffer{};
+    while (stream) {
+        stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = stream.gcount();
+        for (std::streamsize index = 0; index < count; ++index) {
+            hash ^= static_cast<std::uint8_t>(buffer[static_cast<std::size_t>(index)]);
+            hash *= prime;
+        }
+    }
+    return stream.eof() ? hash : 0;
+}
 
 bool ImportFbx(const std::filesystem::path& path, ModelData& model, std::string* error)
 {

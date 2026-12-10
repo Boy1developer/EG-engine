@@ -52,4 +52,8 @@ struct ModelData {
 bool ImportFbx(const std::filesystem::path& path, ModelData& model,
                std::string* error = nullptr);
 
+// FNV-1a 64-bit content hash of a model file (0 when the file cannot be read).
+// Used as the stable identity of a library master and for cache keys.
+std::uint64_t ComputeModelContentHash(const std::filesystem::path& path);
+
 } // namespace eg

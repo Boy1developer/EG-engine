@@ -244,6 +244,9 @@ void TestObjectTypeNames()
     Check(eg::ObjectTypeName(ObjectType::Cylinder) == "cylinder" &&
           eg::ObjectTypeFromString("cylinder") == ObjectType::Cylinder,
           "object type helpers round-trip the Cylinder name");
+    Check(eg::ObjectTypeName(ObjectType::Model) == "model" &&
+          eg::ObjectTypeFromString("model") == ObjectType::Model,
+          "object type helpers round-trip the Model name");
     Check(!eg::ObjectTypeFromString("not-a-shape") &&
           eg::ObjectTypeName(ObjectType::Count).empty(),
           "object type helpers reject unknown serialized values");
@@ -251,7 +254,8 @@ void TestObjectTypeNames()
     eg::Scene scene;
     Check(scene.AddObject(ObjectType::Cube).name == "Cube 1" &&
           scene.AddObject(ObjectType::Cube).name == "Cube 2" &&
-          scene.AddObject(ObjectType::Capsule).name == "Capsule 1",
+          scene.AddObject(ObjectType::Capsule).name == "Capsule 1" &&
+          scene.AddObject(ObjectType::Model).name == "Model 1",
           "central object type indexing preserves per-type default name counters");
 }
 
@@ -313,6 +317,72 @@ void TestObjectTemplates()
           "new instances begin at the origin and retain their master template");
     Check(scene.Instantiate(9999) == 0,
           "instantiation rejects an unknown template ID");
+}
+
+void TestModelObjects()
+{
+    eg::Scene scene;
+    eg::SceneObject prototype;
+    prototype.type = eg::ObjectType::Model;
+    prototype.name = "Crate";
+    prototype.modelPath = "assets/models/crate.fbx";
+    prototype.modelHash = 4242;
+    prototype.materialSlots = {
+        eg::Material{eg::Vec3{0.9F, 0.2F, 0.1F}, 0.1F, 0.8F},
+        eg::Material{eg::Vec3{0.1F, 0.3F, 0.9F}, 0.9F, 0.25F},
+    };
+    const std::uint64_t crateTemplate = scene.FindOrCreateTemplate(prototype);
+    eg::SceneObject sameModel = prototype;
+    sameModel.name = "Crate (again)";
+    Check(crateTemplate != 0 && scene.FindOrCreateTemplate(sameModel) == crateTemplate,
+          "model masters are unique by content hash regardless of display name");
+    eg::SceneObject otherModel = prototype;
+    otherModel.modelHash = 777;
+    Check(scene.FindOrCreateTemplate(otherModel) != crateTemplate,
+          "different model content hashes create different masters");
+
+    const std::uint64_t instanceId = scene.Instantiate(crateTemplate);
+    const eg::SceneObject* instance = scene.FindObject(instanceId);
+    Check(instance != nullptr && instance->type == eg::ObjectType::Model &&
+          instance->templateId == crateTemplate &&
+          instance->modelPath == "assets/models/crate.fbx" && instance->modelHash == 4242 &&
+          instance->materialSlots.size() == 2 &&
+          instance->materialSlots[1].metallic == 0.9F &&
+          instance->materialSlots[0].baseColor.x == 0.9F,
+          "instantiating a model master copies path, hash and material slots");
+
+    const std::uint64_t duplicateId = scene.DuplicateObject(instanceId);
+    const eg::SceneObject* duplicate = scene.FindObject(duplicateId);
+    Check(duplicate != nullptr && duplicate->modelPath == instance->modelPath &&
+          duplicate->modelHash == 4242 && duplicate->materialSlots == instance->materialSlots &&
+          duplicate->templateId == crateTemplate,
+          "duplicating a model instance preserves its model fields and slots");
+
+    std::string encoded;
+    std::string error;
+    Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
+    Check(encoded.find("\"version\": 6") != std::string::npos,
+          "model data is written as scene format version 6");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
+    const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
+    Check(loadedInstance != nullptr && loadedInstance->type == eg::ObjectType::Model &&
+          loadedInstance->modelPath == "assets/models/crate.fbx" &&
+          loadedInstance->modelHash == 4242 &&
+          loadedInstance->materialSlots.size() == 2 &&
+          loadedInstance->materialSlots[1].baseColor.z == 0.9F &&
+          loadedInstance->templateId == crateTemplate &&
+          loaded.Templates().size() == 2 &&
+          loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
+          "model objects, slots, masters and links round-trip through version 6");
+
+    const std::filesystem::path fixture =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+    const std::uint64_t hash = eg::ComputeModelContentHash(fixture);
+    Check(hash != 0 && eg::ComputeModelContentHash(fixture) == hash,
+          "model content hash is deterministic");
+    Check(eg::ComputeModelContentHash(fixture.parent_path() / "missing.fbx") == 0,
+          "unreadable model files hash to zero");
 }
 
 void TestWorldMatrix()
@@ -599,8 +669,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 5") != std::string::npos,
-          "library masters and links are written as scene format version 5");
+    Check(encoded.find("\"version\": 6") != std::string::npos,
+          "library masters and links are written as scene format version 6");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -743,6 +813,7 @@ int main()
     TestObjectTypeNames();
     TestSceneDuplicate();
     TestObjectTemplates();
+    TestModelObjects();
     TestWorldMatrix();
     TestViewportGroundIntersection();
     TestImageLoading();

@@ -10,7 +10,7 @@ namespace eg {
 
 std::string_view ObjectTypeName(const ObjectType type)
 {
-    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder"};
+    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder", "model"};
     const auto index = static_cast<std::size_t>(type);
     return index < std::size(names) ? names[index] : std::string_view{};
 }
@@ -54,18 +54,38 @@ SceneObject& Scene::AddObject(const ObjectType type)
 std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
 {
     if (ObjectTypeName(type).empty()) return 0;
+    SceneObject prototype;
+    prototype.type = type;
+    return FindOrCreateTemplate(prototype);
+}
+
+std::uint64_t Scene::FindOrCreateTemplate(const SceneObject& prototype)
+{
+    if (ObjectTypeName(prototype.type).empty()) return 0;
+    const bool isModel = prototype.type == ObjectType::Model;
     const auto found = std::find_if(m_templates.begin(), m_templates.end(),
-        [type](const ObjectTemplate& item) {
-            return item.prototype.type == type && item.prototype.material == Material{};
+        [&prototype, isModel](const ObjectTemplate& item) {
+            if (item.prototype.type != prototype.type) return false;
+            if (isModel && prototype.modelHash != 0)
+                return item.prototype.modelHash == prototype.modelHash;
+            return item.prototype.material == Material{} &&
+                item.prototype.materialSlots == prototype.materialSlots;
         });
     if (found != m_templates.end()) return found->id;
 
     ObjectTemplate objectTemplate;
     objectTemplate.id = m_nextTemplateId++;
-    objectTemplate.name.assign(ObjectTypeName(type));
-    if (!objectTemplate.name.empty())
-        objectTemplate.name.front() = static_cast<char>(objectTemplate.name.front() - ('a' - 'A'));
-    objectTemplate.prototype.type = type;
+    objectTemplate.name = prototype.name;
+    if (objectTemplate.name.empty()) {
+        objectTemplate.name.assign(ObjectTypeName(prototype.type));
+        if (!objectTemplate.name.empty())
+            objectTemplate.name.front() =
+                static_cast<char>(objectTemplate.name.front() - ('a' - 'A'));
+    }
+    objectTemplate.prototype = prototype;
+    objectTemplate.prototype.id = 0;
+    objectTemplate.prototype.templateId = 0;
+    objectTemplate.prototype.parentId = 0;
     objectTemplate.prototype.name = objectTemplate.name;
     m_templates.push_back(std::move(objectTemplate));
     return m_templates.back().id;
