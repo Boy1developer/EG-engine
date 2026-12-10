@@ -84,6 +84,10 @@ public:
         const std::string utf8Path = PathToUtf8(path);
         ufbx_load_opts options{};
         options.ignore_animation = true;
+        // Deterministic single-threaded ASCII parsing: avoids the threaded
+        // array/object fast paths on the editor import path (binary FBX
+        // loading is unaffected).
+        options.force_single_thread_ascii_parsing = true;
         options.generate_missing_normals = true;
         options.ignore_missing_external_files = true;
         options.use_blender_pbr_material = true;
