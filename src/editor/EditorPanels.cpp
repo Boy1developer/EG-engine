@@ -573,9 +573,12 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 }
             }
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                const float radius = 0.5F * (std::max)({std::abs(object.transform.scale.x),
-                    std::abs(object.transform.scale.y), std::abs(object.transform.scale.z)});
-                m_camera.Focus(object.transform.position, radius);
+                Vec3 boundsCenter{};
+                float boundsRadius = 0.5F;
+                if (WorldBounds(object, MakeBoundsProvider(), boundsCenter, boundsRadius))
+                    m_camera.Focus(boundsCenter, boundsRadius);
+                else
+                    m_camera.Focus(object.transform.position, 0.5F);
             }
             if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
                 ImGui::SetDragDropPayload("EG_SCENE_OBJECT", &object.id, sizeof(object.id));
@@ -825,9 +828,13 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (cameraInputAllowed) {
             if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_F) && m_selectedObjectId != 0) {
                 if (const SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
-                    const float radius = 0.5F * (std::max)({std::abs(selected->transform.scale.x),
-                        std::abs(selected->transform.scale.y), std::abs(selected->transform.scale.z)});
-                    m_camera.Focus(selected->transform.position, radius);
+                    Vec3 boundsCenter{};
+                    float boundsRadius = 0.5F;
+                    if (WorldBounds(*selected, MakeBoundsProvider(), boundsCenter,
+                                    boundsRadius))
+                        m_camera.Focus(boundsCenter, boundsRadius);
+                    else
+                        m_camera.Focus(selected->transform.position, 0.5F);
                 }
             }
             if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P))
@@ -1061,7 +1068,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     }
                     for (const std::uint64_t id : viewport.SelectInRectangle(
                              scene, boxMin.x, boxMin.y, boxMax.x, boxMax.y,
-                             viewportPosition.x, viewportPosition.y, size.x, size.y)) {
+                             viewportPosition.x, viewportPosition.y, size.x, size.y,
+                             MakeBoundsProvider())) {
                         if (std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), id) ==
                             m_selectedObjectIds.end())
                             m_selectedObjectIds.push_back(id);
@@ -1070,7 +1078,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         m_selectedObjectId = m_selectedObjectIds.back();
                 } else {
                     const std::uint64_t hit = viewport.Pick(scene, current.x, current.y,
-                        viewportPosition.x, viewportPosition.y, size.x, size.y);
+                        viewportPosition.x, viewportPosition.y, size.x, size.y,
+                        MakeBoundsProvider());
                     if (m_boxSelectionAdditive) {
                         const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
                         if (hit != 0 && it == m_selectedObjectIds.end()) {

@@ -66,6 +66,12 @@ private:
     void ApplyMaterialDialogResults(Scene& scene);
     void EnsureModelsUploaded(const Scene& scene, eg::render::IRenderer& renderer);
     std::filesystem::path ResolveModelPath(const SceneObject& object) const;
+    ModelBoundsProvider MakeBoundsProvider() const
+    {
+        return [this](const SceneObject& object, Vec3& boundsMin, Vec3& boundsMax) {
+            return m_modelCache.BoundsFor(object, boundsMin, boundsMax);
+        };
+    }
 
     std::uint64_t m_selectedObjectId = 0;
     enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };

@@ -419,6 +419,65 @@ void TestViewportGroundIntersection()
           "ground-plane drag placement returns finite world coordinates at y=0");
 }
 
+void TestModelBoundsAndPicking()
+{
+    eg::SceneObject capsule;
+    capsule.type = eg::ObjectType::Capsule;
+    eg::Vec3 boundsMin{};
+    eg::Vec3 boundsMax{};
+    Check(eg::editor::LocalBounds(capsule, nullptr, boundsMin, boundsMax) &&
+          boundsMin.y == -1.0F && boundsMax.y == 1.0F,
+          "capsule local bounds span its full two-unit height");
+
+    eg::Scene pickScene;
+    const std::uint64_t modelId = pickScene.AddObject(eg::ObjectType::Model).id;
+    eg::SceneObject* model = pickScene.FindObject(modelId);
+    model->modelPath = "assets/models/crate.fbx";
+    model->modelHash = 4242;
+
+    const eg::editor::ModelBoundsProvider largeBounds =
+        [](const eg::SceneObject&, eg::Vec3& minimum, eg::Vec3& maximum) {
+            minimum = {-2.0F, -1.0F, -2.0F};
+            maximum = {2.0F, 3.0F, 2.0F};
+            return true;
+        };
+    Check(eg::editor::LocalBounds(*model, largeBounds, boundsMin, boundsMax) &&
+          boundsMin.x == -2.0F && boundsMax.y == 3.0F,
+          "model local bounds come from the bounds provider");
+    Check(eg::editor::LocalBounds(*model, nullptr, boundsMin, boundsMax) &&
+          boundsMin.x == -0.5F && boundsMax.x == 0.5F,
+          "unloaded models fall back to unit local bounds");
+
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.transform.position = {10.0F, 0.0F, 0.0F};
+    cube.transform.scale = {2.0F, 2.0F, 2.0F};
+    eg::Vec3 center{};
+    float radius = 0.0F;
+    Check(eg::editor::WorldBounds(cube, nullptr, center, radius) &&
+          NearlyEqual(center.x, 10.0F) && NearlyEqual(center.y, 0.0F) &&
+          std::abs(radius - 1.7320508F) < 1.0e-4F,
+          "world bounds account for object position and scale");
+
+    eg::editor::EditorCamera camera;
+    eg::editor::SceneViewportRenderer viewport;
+    viewport.UpdateCameraState(camera, 800.0F, 600.0F);
+    Check(viewport.Pick(pickScene, 400.0F, 300.0F, 0.0F, 0.0F, 800.0F, 600.0F,
+                        largeBounds) == modelId,
+          "viewport center pick hits a model through provider bounds");
+    const eg::editor::ModelBoundsProvider offsetBounds =
+        [](const eg::SceneObject&, eg::Vec3& minimum, eg::Vec3& maximum) {
+            minimum = {3.0F, -0.5F, -0.5F};
+            maximum = {4.0F, 0.5F, 0.5F};
+            return true;
+        };
+    Check(viewport.Pick(pickScene, 400.0F, 300.0F, 0.0F, 0.0F, 800.0F, 600.0F,
+                        offsetBounds) == 0,
+          "model picking uses provider bounds instead of the unit fallback");
+    Check(viewport.Pick(pickScene, 400.0F, 300.0F, 0.0F, 0.0F, 800.0F, 600.0F) == modelId,
+          "unloaded models pick through the unit fallback bounds");
+}
+
 void TestImageLoading()
 {
     eg::ImageData image;
@@ -816,6 +875,7 @@ int main()
     TestModelObjects();
     TestWorldMatrix();
     TestViewportGroundIntersection();
+    TestModelBoundsAndPicking();
     TestImageLoading();
     TestMaterialDocumentsAndOrmPacking();
     TestFbxImport();

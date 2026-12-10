@@ -117,6 +117,71 @@ bool RayCapsule(XMFLOAT3 origin, XMFLOAT3 direction, float& hit)
 
 } // namespace
 
+bool LocalBounds(const SceneObject& object, const ModelBoundsProvider& boundsProvider,
+                 Vec3& boundsMin, Vec3& boundsMax)
+{
+    switch (object.type) {
+    case ObjectType::Cube:
+    case ObjectType::Sphere:
+    case ObjectType::Cylinder:
+        boundsMin = {-0.5F, -0.5F, -0.5F};
+        boundsMax = {0.5F, 0.5F, 0.5F};
+        return true;
+    case ObjectType::Capsule:
+        boundsMin = {-0.5F, -1.0F, -0.5F};
+        boundsMax = {0.5F, 1.0F, 0.5F};
+        return true;
+    case ObjectType::Plane:
+        boundsMin = {-0.5F, -0.01F, -0.5F};
+        boundsMax = {0.5F, 0.01F, 0.5F};
+        return true;
+    case ObjectType::Model:
+        if (boundsProvider && boundsProvider(object, boundsMin, boundsMax) &&
+            boundsMin.x <= boundsMax.x && boundsMin.y <= boundsMax.y &&
+            boundsMin.z <= boundsMax.z)
+            return true;
+        boundsMin = {-0.5F, -0.5F, -0.5F};
+        boundsMax = {0.5F, 0.5F, 0.5F};
+        return true;
+    case ObjectType::Count:
+        return false;
+    }
+    return false;
+}
+
+bool WorldBounds(const SceneObject& object, const ModelBoundsProvider& boundsProvider,
+                 Vec3& center, float& radius)
+{
+    Vec3 boundsMin{};
+    Vec3 boundsMax{};
+    if (!LocalBounds(object, boundsProvider, boundsMin, boundsMax))
+        return false;
+    const XMMATRIX world = WorldMatrix(object.transform);
+    Vec3 worldMin{FLT_MAX, FLT_MAX, FLT_MAX};
+    Vec3 worldMax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for (int corner = 0; corner < 8; ++corner) {
+        const XMVECTOR local = XMVectorSet(
+            (corner & 1) != 0 ? boundsMax.x : boundsMin.x,
+            (corner & 2) != 0 ? boundsMax.y : boundsMin.y,
+            (corner & 4) != 0 ? boundsMax.z : boundsMin.z, 1.0F);
+        XMFLOAT3 transformed{};
+        XMStoreFloat3(&transformed, XMVector3TransformCoord(local, world));
+        worldMin.x = (std::min)(worldMin.x, transformed.x);
+        worldMin.y = (std::min)(worldMin.y, transformed.y);
+        worldMin.z = (std::min)(worldMin.z, transformed.z);
+        worldMax.x = (std::max)(worldMax.x, transformed.x);
+        worldMax.y = (std::max)(worldMax.y, transformed.y);
+        worldMax.z = (std::max)(worldMax.z, transformed.z);
+    }
+    center = {(worldMin.x + worldMax.x) * 0.5F, (worldMin.y + worldMax.y) * 0.5F,
+              (worldMin.z + worldMax.z) * 0.5F};
+    const float dx = worldMax.x - worldMin.x;
+    const float dy = worldMax.y - worldMin.y;
+    const float dz = worldMax.z - worldMin.z;
+    radius = 0.5F * std::sqrt(dx * dx + dy * dy + dz * dz);
+    return std::isfinite(radius);
+}
+
 void SceneViewportRenderer::UpdateCameraState(const EditorCamera& camera, float width,
                                                float height)
 {
@@ -202,7 +267,8 @@ bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const floa
 
 std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, float screenY,
                                           float viewportX, float viewportY, float width,
-                                          float height) const
+                                          float height,
+                                          const ModelBoundsProvider& boundsProvider) const
 {
     if (width <= 0.0F || height <= 0.0F)
         return 0;
@@ -236,18 +302,33 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         XMStoreFloat3(&localDirection,
                       XMVector3Normalize(XMVector3TransformNormal(worldDirection, inverseWorld)));
         float localHit = 0.0F;
-        const bool hit = object.type == ObjectType::Cube
-            ? RayBox(localOrigin, localDirection, {-0.5F, -0.5F, -0.5F},
-                     {0.5F, 0.5F, 0.5F}, localHit)
-            : object.type == ObjectType::Plane
-                ? RayBox(localOrigin, localDirection, {-0.5F, -0.01F, -0.5F},
-                         {0.5F, 0.01F, 0.5F}, localHit)
-            : object.type == ObjectType::Cylinder
-                ? RayCylinder(localOrigin, localDirection, localHit)
-            : object.type == ObjectType::Sphere
-                ? RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
-                            localHit)
-                : RayCapsule(localOrigin, localDirection, localHit);
+        Vec3 boundsMin{};
+        Vec3 boundsMax{};
+        const bool haveBounds = LocalBounds(object, boundsProvider, boundsMin, boundsMax);
+        bool hit = false;
+        switch (object.type) {
+        case ObjectType::Cube:
+        case ObjectType::Plane:
+        case ObjectType::Model:
+            hit = haveBounds &&
+                  RayBox(localOrigin, localDirection,
+                         {boundsMin.x, boundsMin.y, boundsMin.z},
+                         {boundsMax.x, boundsMax.y, boundsMax.z}, localHit);
+            break;
+        case ObjectType::Cylinder:
+            hit = RayCylinder(localOrigin, localDirection, localHit);
+            break;
+        case ObjectType::Sphere:
+            hit = RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
+                            localHit);
+            break;
+        case ObjectType::Capsule:
+            hit = RayCapsule(localOrigin, localDirection, localHit);
+            break;
+        case ObjectType::Count:
+            hit = false;
+            break;
+        }
         if (!hit)
             continue;
         const XMVECTOR localPoint = XMVectorSet(
@@ -267,7 +348,8 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
 
 std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
     const Scene& scene, float left, float top, float right, float bottom,
-    float viewportX, float viewportY, float width, float height) const
+    float viewportX, float viewportY, float width, float height,
+    const ModelBoundsProvider& boundsProvider) const
 {
     std::vector<std::uint64_t> selected;
     if (width <= 0.0F || height <= 0.0F) return selected;
@@ -278,17 +360,19 @@ std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
         const Transform& transform = object.transform;
         const XMMATRIX world = WorldMatrix(transform);
         const XMMATRIX transformToClip = world * viewProjection;
-        const float halfHeight = object.type == ObjectType::Capsule ? 1.0F
-            : object.type == ObjectType::Plane ? 0.01F : 0.5F;
+        Vec3 boundsMin{};
+        Vec3 boundsMax{};
+        if (!LocalBounds(object, boundsProvider, boundsMin, boundsMax))
+            continue;
         float minX = FLT_MAX;
         float minY = FLT_MAX;
         float maxX = -FLT_MAX;
         float maxY = -FLT_MAX;
         bool visible = true;
         for (int corner = 0; corner < 8; ++corner) {
-            const float x = (corner & 1) != 0 ? 0.5F : -0.5F;
-            const float y = (corner & 2) != 0 ? halfHeight : -halfHeight;
-            const float z = (corner & 4) != 0 ? 0.5F : -0.5F;
+            const float x = (corner & 1) != 0 ? boundsMax.x : boundsMin.x;
+            const float y = (corner & 2) != 0 ? boundsMax.y : boundsMin.y;
+            const float z = (corner & 4) != 0 ? boundsMax.z : boundsMin.z;
             const XMVECTOR clip = XMVector4Transform(XMVectorSet(x, y, z, 1.0F), transformToClip);
             const float w = XMVectorGetW(clip);
             if (w <= 1.0e-5F) {
