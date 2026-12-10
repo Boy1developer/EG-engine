@@ -58,6 +58,7 @@ The first editor layout has three panels: an object list on the left, a scene vi
 - Save and load versioned `.egscene` JSON documents from the editor toolbar (Ctrl+S / Ctrl+O); failed loads leave the current scene intact. Scene format v3 stores hierarchy and material values and continues to load v1/v2 documents. Successfully saved or loaded scenes appear in a persistent, validated list of up to ten recent files.
 - Play runs a separate runtime scene copy on a bounded fixed 60 Hz clock; Pause/Resume control updates, and Stop discards the copy to restore the untouched edit scene. Runtime callbacks receive the fixed delta time, with elapsed simulation time and tick count available.
 - The editor content fills the application window without an extra titled ImGui window.
+- Dear ImGui uses the editor's navy-and-electric-blue visual theme, with rounded controls, blue panel outlines, and readable contrast across the resizable workspace.
 
 ### 🚧 Planned engine features
 
