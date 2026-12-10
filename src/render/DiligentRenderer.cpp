@@ -563,6 +563,8 @@ public:
             return;
         }
 
+        // BuildPipeline creates a fresh SRB and rebinds all default PBR textures and constants.
+        // Keep the active shader/pipeline/resources untouched unless the full replacement succeeds.
         context->Flush();
         vertexShader = std::move(newVertexShader);
         pixelShader = std::move(newPixelShader);
