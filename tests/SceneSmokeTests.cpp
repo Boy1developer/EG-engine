@@ -8,9 +8,11 @@
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/assets/ImageData.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -299,6 +301,52 @@ void TestWorldMatrix()
           "the shared world matrix consistently composes all three Euler rotations");
 }
 
+void TestImageLoading()
+{
+    eg::ImageData image;
+    std::string error;
+    const auto pngPath = std::filesystem::path(EG_ENGINE_TEST_ASSET_DIR) / "eg-engine-icon.png";
+    Check(eg::LoadImage(pngPath, image, &error), "PNG image loads into CPU RGBA data: " + error);
+    Check(image.width > 0 && image.height > 0 &&
+          image.rgba.size() == static_cast<std::size_t>(image.width) * image.height * 4U,
+          "PNG image output has bounded dimensions and four channels");
+
+    std::array<std::uint8_t, 21> tga{};
+    tga[2] = 2;
+    tga[12] = 1;
+    tga[14] = 1;
+    tga[16] = 24;
+    tga[17] = 0x20;
+    tga[18] = 10;
+    tga[19] = 20;
+    tga[20] = 230;
+    const auto tgaPath = std::filesystem::temp_directory_path() / "eg-engine-image-smoke.tga";
+    {
+        std::ofstream stream(tgaPath, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(tga.data()),
+                     static_cast<std::streamsize>(tga.size()));
+    }
+    Check(eg::LoadImage(tgaPath, image, &error), "TGA image loads into CPU RGBA data: " + error);
+    Check(image.width == 1 && image.height == 1 && image.rgba.size() == 4 &&
+          image.rgba[0] == 230 && image.rgba[1] == 20 && image.rgba[2] == 10 &&
+          image.rgba[3] == 255,
+          "TGA BGR pixels are normalized to four-channel RGBA");
+
+    const auto invalidPath = std::filesystem::temp_directory_path() / "eg-engine-image-smoke-invalid.jpg";
+    {
+        std::ofstream stream(invalidPath, std::ios::binary | std::ios::trunc);
+        stream << "not an image";
+    }
+    const auto retainedSize = image.rgba.size();
+    Check(!eg::LoadImage(invalidPath, image, &error) && !error.empty(),
+          "corrupt image input fails safely with an error");
+    Check(image.rgba.size() == retainedSize,
+          "failed image load leaves the last valid image data unchanged");
+    std::error_code ignored;
+    std::filesystem::remove(tgaPath, ignored);
+    std::filesystem::remove(invalidPath, ignored);
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -415,6 +463,7 @@ int main()
     TestObjectTypeNames();
     TestSceneDuplicate();
     TestWorldMatrix();
+    TestImageLoading();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

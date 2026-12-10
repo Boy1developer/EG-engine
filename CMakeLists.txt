@@ -44,6 +44,7 @@ endif()
 add_library(eg_engine_core
     src/engine/Scene.cpp
     src/engine/SceneSerializer.cpp
+    src/engine/ImageData.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -60,11 +61,26 @@ if(BUILD_TESTING)
     )
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
     target_include_directories(eg_engine_smoke_tests PRIVATE include)
+    file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets" EG_ENGINE_TEST_ASSET_DIR)
+    target_compile_definitions(eg_engine_smoke_tests PRIVATE
+        EG_ENGINE_TEST_ASSET_DIR="${EG_ENGINE_TEST_ASSET_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
     add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
 endif()
 
 include(FetchContent)
+
+FetchContent_Declare(
+    stb_image_source
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    GIT_SHALLOW FALSE
+)
+FetchContent_GetProperties(stb_image_source)
+if(NOT stb_image_source_POPULATED)
+    FetchContent_Populate(stb_image_source)
+endif()
+target_include_directories(eg_engine_core PRIVATE "${stb_image_source_SOURCE_DIR}")
 
 set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
 set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
