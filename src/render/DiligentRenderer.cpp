@@ -966,7 +966,11 @@ public:
 
     void DestroyRenderTarget(RenderTargetHandle handle)
     {
-        if (handle != MainViewportTarget) renderTargets.erase(handle);
+        if (handle == MainViewportTarget) return;
+        // Flush queued GPU work first so the target's textures are not
+        // released while still bound/referenced by submitted commands.
+        if (initialized && context) context->Flush();
+        renderTargets.erase(handle);
     }
 
     ViewportTextureHandle RenderTargetTexture(RenderTargetHandle handle) const

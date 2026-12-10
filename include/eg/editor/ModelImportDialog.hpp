@@ -39,7 +39,11 @@ public:
 
     void BeginImport(std::filesystem::path sourcePath);
     void BeginEdit(const SceneObject& object, std::filesystem::path absoluteModelPath);
-    void Close(eg::render::IRenderer* renderer = nullptr);
+    // Marks the dialog closed. The preview render target is destroyed lazily
+    // at the start of the next Draw(): the current frame's ImGui draw list may
+    // still reference its shader resource view (the editor renders the UI
+    // after Draw returns), so destroying it here would be a use-after-free.
+    void Close();
 
     void Draw(eg::render::IRenderer& renderer, ModelCache& cache);
 
@@ -63,7 +67,8 @@ private:
     void DrawPreview(eg::render::IRenderer& renderer, ModelCache& cache,
                      float availableWidth, float availableHeight);
     void FocusPreviewOnModel(const ModelData& data);
-    void DestroyPreviewTarget(eg::render::IRenderer* renderer);
+    void DeferPreviewTargetDestroy();
+    void FlushPendingPreviewTargets(eg::render::IRenderer& renderer);
 
     ModelImportState m_state = ModelImportState::Closed;
     ModelImportMode m_mode = ModelImportMode::Import;
@@ -89,6 +94,9 @@ private:
     EditorCamera m_previewCamera;
     eg::render::RenderTargetHandle m_previewTarget =
         eg::render::InvalidRenderTargetHandle;
+    // Preview targets released by DeferPreviewTargetDestroy; destroyed at the
+    // start of the next Draw(), after the previous frame was presented.
+    std::vector<eg::render::RenderTargetHandle> m_pendingDestroyTargets;
 };
 
 } // namespace eg::editor

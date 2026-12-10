@@ -1,4 +1,5 @@
 #include <eg/editor/ModelImportDialog.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
@@ -116,21 +117,32 @@ void ModelImportDialog::BeginEdit(const SceneObject& object,
     std::snprintf(m_nameBuffer, sizeof(m_nameBuffer), "%s", object.name.c_str());
 }
 
-void ModelImportDialog::DestroyPreviewTarget(eg::render::IRenderer* renderer)
+void ModelImportDialog::DeferPreviewTargetDestroy()
 {
-    if (renderer != nullptr && m_previewTarget != eg::render::InvalidRenderTargetHandle)
-        renderer->DestroyRenderTarget(m_previewTarget);
+    if (m_previewTarget != eg::render::InvalidRenderTargetHandle)
+        m_pendingDestroyTargets.push_back(m_previewTarget);
     m_previewTarget = eg::render::InvalidRenderTargetHandle;
 }
 
-void ModelImportDialog::Close(eg::render::IRenderer* renderer)
+void ModelImportDialog::FlushPendingPreviewTargets(eg::render::IRenderer& renderer)
+{
+    if (m_pendingDestroyTargets.empty()) return;
+    for (const eg::render::RenderTargetHandle target : m_pendingDestroyTargets)
+        renderer.DestroyRenderTarget(target);
+    m_pendingDestroyTargets.clear();
+    WriteStartupLog(L"Model import dialog: deferred preview render target destroyed.");
+}
+
+void ModelImportDialog::Close()
 {
     m_state = ModelImportState::Closed;
     m_job.reset();
     m_previewDragging = false;
     m_applyRequested = false;
     m_replaceMaterialRequest.reset();
-    DestroyPreviewTarget(renderer);
+    // Deferred: the current frame may already have recorded an ImGui image
+    // referencing this target; it is destroyed on the next Draw() instead.
+    DeferPreviewTargetDestroy();
 }
 
 void ModelImportDialog::PollLoadJob()
@@ -242,7 +254,7 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
 
     if (m_previewTarget == eg::render::InvalidRenderTargetHandle ||
         renderer.RenderTargetTexture(m_previewTarget) == nullptr) {
-        DestroyPreviewTarget(&renderer);
+        DeferPreviewTargetDestroy();
         m_previewTarget = renderer.CreateRenderTarget(
             static_cast<std::uint32_t>(imageSize.x),
             static_cast<std::uint32_t>(imageSize.y));
@@ -305,6 +317,9 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
 
 void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
 {
+    // Previous frame is presented by now, so targets deferred during it (for
+    // example by Apply) can finally be released without dangling SRVs.
+    FlushPendingPreviewTargets(renderer);
     if (m_state == ModelImportState::Closed) return;
     PollLoadJob();
 
@@ -320,7 +335,7 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
         ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!open || (focused && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
         ImGui::End();
-        Close(&renderer);
+        Close();
         return;
     }
 
@@ -329,7 +344,7 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
         ImGui::TextUnformatted(PathToUtf8(m_sourcePath).c_str());
         if (ImGui::Button("Cancel")) {
             ImGui::End();
-            Close(&renderer);
+            Close();
         } else {
             ImGui::End();
         }
@@ -340,7 +355,7 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
         ImGui::TextWrapped("%s", m_error.c_str());
         if (ImGui::Button("Close")) {
             ImGui::End();
-            Close(&renderer);
+            Close();
         } else {
             ImGui::End();
         }
@@ -449,7 +464,7 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
         available.x - buttonWidth * 2.0F - 16.0F, 0.0F));
     if (ImGui::Button("Cancel", ImVec2(buttonWidth, 0.0F))) {
         ImGui::End();
-        Close(&renderer);
+        Close();
         return;
     }
     ImGui::SameLine();

@@ -67,7 +67,7 @@ private:
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
     void ApplyMaterialDialogResults(Scene& scene);
     void ApplyImportMaterialResults();
-    void ApplyModelImport(Scene& scene, eg::render::IRenderer& renderer);
+    void ApplyModelImport(Scene& scene);
     void EnsureModelsUploaded(const Scene& scene, eg::render::IRenderer& renderer);
     std::filesystem::path ResolveModelPath(const SceneObject& object) const;
     ModelBoundsProvider MakeBoundsProvider() const

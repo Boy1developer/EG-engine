@@ -1,6 +1,7 @@
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
@@ -441,7 +442,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         QueueFileDialog(FileDialogPurpose::ReplaceImportMaterial);
     }
     if (m_importDialog.ConsumeApplyRequest())
-        ApplyModelImport(scene, renderer);
+        ApplyModelImport(scene);
 }
 
 void EditorPanels::DrawSceneToolbar(Scene& scene)
@@ -839,8 +840,9 @@ void EditorPanels::EnsureModelsUploaded(const Scene& scene,
     }
 }
 
-void EditorPanels::ApplyModelImport(Scene& scene, eg::render::IRenderer& renderer)
+void EditorPanels::ApplyModelImport(Scene& scene)
 {
+    WriteStartupLog(L"Model import apply: started.");
     ModelImportDialog& dialog = m_importDialog;
     if (m_runtimeSession.IsPlaying()) {
         SetStatus("Cannot apply model changes while Play is active.");
@@ -866,7 +868,7 @@ void EditorPanels::ApplyModelImport(Scene& scene, eg::render::IRenderer& rendere
         SceneObject* object = scene.FindObject(dialog.TargetObjectId());
         if (object == nullptr) {
             SetStatus("Edit cancelled because the object no longer exists.");
-            dialog.Close(&renderer);
+            dialog.Close();
             return;
         }
         const SceneObject before = *object;
@@ -878,7 +880,8 @@ void EditorPanels::ApplyModelImport(Scene& scene, eg::render::IRenderer& rendere
         object->materialSlots = dialog.MaterialSlots();
         m_history.PushObjectEdit(before, *object);
         const std::string editedName = object->name;
-        dialog.Close(&renderer);
+        dialog.Close();
+        WriteStartupLog(L"Model edit apply: finished.");
         SetStatus("Updated model '" + editedName + "'");
         return;
     }
@@ -893,6 +896,7 @@ void EditorPanels::ApplyModelImport(Scene& scene, eg::render::IRenderer& rendere
         SetStatus("Could not import model: " + error);
         return;
     }
+    WriteStartupLog(L"Model import apply: assets copied.");
 
     SceneObject prototype;
     prototype.type = ObjectType::Model;
@@ -919,7 +923,9 @@ void EditorPanels::ApplyModelImport(Scene& scene, eg::render::IRenderer& rendere
     m_selectedObjectId = instanceId;
     m_selectedObjectIds = {instanceId};
     const std::string importedName = instance->name;
-    dialog.Close(&renderer);
+    WriteStartupLog(L"Model import apply: instance created.");
+    dialog.Close();
+    WriteStartupLog(L"Model import apply: finished.");
     SetStatus("Imported model '" + importedName + "'");
 }
 
