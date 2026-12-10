@@ -5,11 +5,14 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace eg {
@@ -88,6 +91,66 @@ bool LoadImage(const std::filesystem::path& path, ImageData& image, std::string*
     std::memcpy(result.rgba.data(), decoded.get(), result.rgba.size());
     image = std::move(result);
     if (error != nullptr) error->clear();
+    return true;
+}
+
+bool GenerateMipChain(const ImageData& image, const bool srgb, std::vector<ImageMip>& mips)
+{
+    if (image.width == 0 || image.height == 0 ||
+        static_cast<std::uint64_t>(image.width) * image.height > kMaximumPixels ||
+        image.rgba.size() != static_cast<std::size_t>(image.width) * image.height * 4U)
+        return false;
+
+    std::vector<ImageMip> result;
+    result.push_back({image.width, image.height, image.rgba});
+    const auto toLinear = [](float value) {
+        return value <= 0.04045F ? value / 12.92F
+                                : std::pow((value + 0.055F) / 1.055F, 2.4F);
+    };
+    const auto toSrgb = [](float value) {
+        value = std::clamp(value, 0.0F, 1.0F);
+        return value <= 0.0031308F ? value * 12.92F
+                                  : 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
+    };
+    while (result.back().width > 1 || result.back().height > 1) {
+        const ImageMip& source = result.back();
+        ImageMip next;
+        next.width = std::max(1U, source.width / 2U);
+        next.height = std::max(1U, source.height / 2U);
+        next.rgba.resize(static_cast<std::size_t>(next.width) * next.height * 4U);
+        for (std::uint32_t y = 0; y < next.height; ++y) {
+            for (std::uint32_t x = 0; x < next.width; ++x) {
+                float sum[4]{};
+                std::uint32_t count = 0;
+                for (std::uint32_t oy = 0; oy < 2; ++oy) {
+                    const std::uint32_t sy = y * 2U + oy;
+                    if (sy >= source.height) continue;
+                    for (std::uint32_t ox = 0; ox < 2; ++ox) {
+                        const std::uint32_t sx = x * 2U + ox;
+                        if (sx >= source.width) continue;
+                        const std::size_t offset =
+                            (static_cast<std::size_t>(sy) * source.width + sx) * 4U;
+                        for (std::size_t channel = 0; channel < 4; ++channel) {
+                            float sample = static_cast<float>(source.rgba[offset + channel]) / 255.0F;
+                            if (srgb && channel < 3) sample = toLinear(sample);
+                            sum[channel] += sample;
+                        }
+                        ++count;
+                    }
+                }
+                const std::size_t destination =
+                    (static_cast<std::size_t>(y) * next.width + x) * 4U;
+                for (std::size_t channel = 0; channel < 4; ++channel) {
+                    float value = sum[channel] / static_cast<float>(count);
+                    if (srgb && channel < 3) value = toSrgb(value);
+                    next.rgba[destination + channel] = static_cast<std::uint8_t>(
+                        std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
+                }
+            }
+        }
+        result.push_back(std::move(next));
+    }
+    mips = std::move(result);
     return true;
 }
 

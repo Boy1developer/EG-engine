@@ -311,6 +311,24 @@ void TestImageLoading()
           image.rgba.size() == static_cast<std::size_t>(image.width) * image.height * 4U,
           "PNG image output has bounded dimensions and four channels");
 
+    eg::ImageData mipSource;
+    mipSource.width = 2;
+    mipSource.height = 2;
+    mipSource.rgba = {255, 0, 0, 255, 0, 255, 0, 255,
+                      0, 0, 255, 255, 255, 255, 255, 255};
+    std::vector<eg::ImageMip> mips;
+    Check(eg::GenerateMipChain(mipSource, false, mips) && mips.size() == 2 &&
+          mips[1].width == 1 && mips[1].height == 1,
+          "mip generation produces the complete chain down to 1x1");
+    Check(mips[1].rgba[0] == 128 && mips[1].rgba[1] == 128 &&
+          mips[1].rgba[2] == 128 && mips[1].rgba[3] == 255,
+          "linear mip filtering averages all source texels and keeps opaque alpha");
+    Check(eg::GenerateMipChain(mipSource, true, mips) && mips[1].rgba[0] == 188,
+          "sRGB color mips average in linear light before encoding");
+    eg::ImageData invalidMipSource{};
+    Check(!eg::GenerateMipChain(invalidMipSource, false, mips),
+          "mip generation rejects invalid image dimensions safely");
+
     std::array<std::uint8_t, 21> tga{};
     tga[2] = 2;
     tga[12] = 1;

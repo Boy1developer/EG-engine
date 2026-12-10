@@ -1,6 +1,9 @@
 #pragma once
 
+#include <eg/engine/assets/ImageData.hpp>
+
 #include <cstdint>
+#include <string_view>
 
 namespace eg {
 class Scene;
@@ -14,6 +17,9 @@ namespace eg::render {
 
 using NativeWindowHandle = void*;
 using ViewportTextureHandle = void*;
+using TextureHandle = std::uint64_t;
+constexpr TextureHandle InvalidTextureHandle = 0;
+using NativeTextureViewHandle = void*;
 
 struct RendererStats {
     std::uint32_t drawCalls = 0;
@@ -32,6 +38,12 @@ public:
     virtual void BeginFrame() = 0;
     virtual void RenderScene(const eg::Scene& scene,
                              const eg::editor::EditorCamera& camera) = 0;
+    // Cache keys are caller-stable asset identities (normally normalized paths).
+    // The renderer caches the GPU resource for the life of the device.
+    virtual TextureHandle UploadTexture(std::string_view cacheKey,
+                                        const eg::ImageData& image, bool srgb) = 0;
+    virtual NativeTextureViewHandle TextureView(TextureHandle texture) const = 0;
+    virtual void ReleaseTexture(TextureHandle texture) = 0;
     virtual void EndFrame() = 0;
     virtual void Shutdown() = 0;
 

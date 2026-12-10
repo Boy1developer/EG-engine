@@ -33,6 +33,7 @@
 
 #include <chrono>
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -42,6 +43,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 namespace eg::render {
@@ -270,6 +272,14 @@ public:
     RefCntAutoPtr<ITexture> defaultNormalTexture;
     RefCntAutoPtr<ITexture> defaultOrmTexture;
     RefCntAutoPtr<ITexture> defaultEmissiveTexture;
+    struct CachedTexture {
+        std::string key;
+        RefCntAutoPtr<ITexture> texture;
+        std::uint32_t references = 1;
+    };
+    std::unordered_map<std::string, TextureHandle> textureKeys;
+    std::unordered_map<TextureHandle, CachedTexture> textures;
+    TextureHandle nextTextureHandle = 1;
     RefCntAutoPtr<ITexture> viewportColor;
     RefCntAutoPtr<ITextureView> viewportTarget;
     RefCntAutoPtr<ITextureView> viewportShaderView;
@@ -428,6 +438,64 @@ public:
         initialData.NumSubresources = 1;
         device->CreateTexture(desc, &initialData, &texture);
         return texture && texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) != nullptr;
+    }
+
+    TextureHandle UploadTexture(const std::string_view cacheKey, const eg::ImageData& image,
+                                const bool srgb)
+    {
+        if (!initialized || cacheKey.empty()) return InvalidTextureHandle;
+        std::vector<eg::ImageMip> mips;
+        if (!eg::GenerateMipChain(image, srgb, mips)) return InvalidTextureHandle;
+        std::string key(cacheKey);
+        key += srgb ? "|srgb" : "|linear";
+        if (const auto found = textureKeys.find(key); found != textureKeys.end()) {
+            ++textures.at(found->second).references;
+            return found->second;
+        }
+
+        std::vector<TextureSubResData> subresources(mips.size());
+        for (std::size_t index = 0; index < mips.size(); ++index) {
+            subresources[index].pData = mips[index].rgba.data();
+            subresources[index].Stride = mips[index].width * 4U;
+            subresources[index].DepthStride = mips[index].width * mips[index].height * 4U;
+        }
+        TextureData initialData{};
+        initialData.pSubResources = subresources.data();
+        initialData.NumSubresources = static_cast<Uint32>(subresources.size());
+        TextureDesc desc;
+        desc.Name = "EG cached image texture";
+        desc.Type = RESOURCE_DIM_TEX_2D;
+        desc.Width = image.width;
+        desc.Height = image.height;
+        desc.MipLevels = static_cast<Uint32>(mips.size());
+        desc.Format = srgb ? TEX_FORMAT_RGBA8_UNORM_SRGB : TEX_FORMAT_RGBA8_UNORM;
+        desc.Usage = USAGE_IMMUTABLE;
+        desc.BindFlags = BIND_SHADER_RESOURCE;
+        RefCntAutoPtr<ITexture> texture;
+        device->CreateTexture(desc, &initialData, &texture);
+        if (!texture || texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE) == nullptr)
+            return InvalidTextureHandle;
+
+        const TextureHandle handle = nextTextureHandle++;
+        textureKeys.emplace(key, handle);
+        textures.emplace(handle, CachedTexture{std::move(key), std::move(texture), 1});
+        return handle;
+    }
+
+    void ReleaseTexture(const TextureHandle handle)
+    {
+        const auto found = textures.find(handle);
+        if (found == textures.end()) return;
+        if (--found->second.references > 0) return;
+        textureKeys.erase(found->second.key);
+        textures.erase(found);
+    }
+
+    NativeTextureViewHandle TextureView(const TextureHandle handle) const
+    {
+        const auto found = textures.find(handle);
+        if (found == textures.end()) return nullptr;
+        return found->second.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
     }
 
     bool CreatePipeline()
@@ -898,6 +966,22 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
     m_impl->context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
 }
 
+TextureHandle DiligentRenderer::UploadTexture(const std::string_view cacheKey,
+                                               const eg::ImageData& image, const bool srgb)
+{
+    return m_impl->UploadTexture(cacheKey, image, srgb);
+}
+
+void DiligentRenderer::ReleaseTexture(const TextureHandle texture)
+{
+    m_impl->ReleaseTexture(texture);
+}
+
+NativeTextureViewHandle DiligentRenderer::TextureView(const TextureHandle texture) const
+{
+    return m_impl->TextureView(texture);
+}
+
 void DiligentRenderer::BeginUiFrame()
 {
     if (!m_impl->initialized || !m_impl->imgui)
@@ -946,6 +1030,8 @@ void DiligentRenderer::Shutdown()
         m_impl->context->Flush();
     m_impl->initialized = false;
     m_impl->imgui.reset();
+    m_impl->textures.clear();
+    m_impl->textureKeys.clear();
     m_impl->viewportDepthView.Release();
     m_impl->viewportDepth.Release();
     m_impl->viewportShaderView.Release();
@@ -957,6 +1043,8 @@ void DiligentRenderer::Shutdown()
     m_impl->plane = {};
     m_impl->cylinder = {};
     m_impl->constants.Release();
+    m_impl->materialConstants.Release();
+    m_impl->frameConstants.Release();
     m_impl->sceneResources.Release();
     m_impl->pipeline.Release();
     m_impl->pixelShader.Release();

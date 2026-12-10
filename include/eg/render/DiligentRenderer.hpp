@@ -34,6 +34,10 @@ public:
     void BeginFrame() override;
     void RenderScene(const eg::Scene& scene,
                      const eg::editor::EditorCamera& camera) override;
+    TextureHandle UploadTexture(std::string_view cacheKey,
+                                const eg::ImageData& image, bool srgb) override;
+    NativeTextureViewHandle TextureView(TextureHandle texture) const override;
+    void ReleaseTexture(TextureHandle texture) override;
     void EndFrame() override;
     void Shutdown() override;
 
