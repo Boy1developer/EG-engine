@@ -204,7 +204,6 @@ EG-engine/
 - [x] Diligent renderer with D3D11 and D3D12 backends
 - [x] Windows CI with tests and Debug/Release artifacts
 - [x] Metallic-roughness PBR materials (`.egmat`, texture slots, ORM packing)
-- [x] Master/instance object library for shapes and models
 - [x] FBX model import with live preview and Edit Object
 
 **Next**
@@ -212,6 +211,7 @@ EG-engine/
 - [ ] Improve the PBR system (image-based lighting and richer material editing/previews)
 - [ ] Behavior system (reusable per-object behaviors, editable in the inspector)
 - [ ] Jolt Physics integration
+- [ ] Master/instance object library for shapes and models (not working correctly yet; revisit later)
 - [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
 - [ ] Event Sheet editing
 - [ ] Optional C++ scripting
