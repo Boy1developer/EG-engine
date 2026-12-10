@@ -443,19 +443,15 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
             label += " (" + LeafName(slot.sourceFile) + ")";
         else if (!slot.albedoMap.empty())
             label += " (" + LeafName(slot.albedoMap) + ")";
-        // Give the "..." button its own hit area beside the header: a
-        // full-width CollapsingHeader would otherwise claim clicks meant
-        // for the overlapping button (the header bar owns that strip).
+        // Slot actions button on its own right-aligned row above the header
+        // bar (at the top-right, clear of the header), so the full-width
+        // CollapsingHeader cannot claim clicks meant for the button.
         const float slotButtonWidth = ImGui::CalcTextSize("...").x +
                                       ImGui::GetStyle().FramePadding.x * 2.0F;
-        const float headerWidth =
-            (std::max)(ImGui::GetContentRegionAvail().x - slotButtonWidth -
-                           ImGui::GetStyle().ItemSpacing.x,
-                       10.0F);
-        ImGui::SetNextItemWidth(headerWidth);
-        const bool sectionOpen =
-            ImGui::CollapsingHeader(label.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
-        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                             (std::max)(ImGui::GetContentRegionAvail().x -
+                                            slotButtonWidth,
+                                        0.0F));
         if (ImGui::SmallButton("...")) ImGui::OpenPopup("SlotActions");
         if (ImGui::BeginPopup("SlotActions")) {
             if (ImGui::MenuItem("Replace Material..."))
@@ -464,6 +460,8 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
                 ResetMaterialSlot(static_cast<int>(index));
             ImGui::EndPopup();
         }
+        const bool sectionOpen =
+            ImGui::CollapsingHeader(label.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
         if (sectionOpen) {
             float color[3] = {slot.baseColor.x, slot.baseColor.y, slot.baseColor.z};
             if (ImGui::ColorEdit3("Base Color", color))
