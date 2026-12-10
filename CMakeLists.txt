@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(EGEngine VERSION 0.1.0 LANGUAGES CXX)
+enable_language(C)
 
 if(NOT WIN32)
     message(FATAL_ERROR "EG Engine currently requires Windows; the editor and Diligent backends are mandatory.")
@@ -177,11 +178,13 @@ target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
 target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 eg_engine_enable_strict_warnings(eg_engine_editor)
 set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+file(GLOB EG_ENGINE_SHADER_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/*")
 add_custom_command(TARGET eg_engine_editor POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/scene.hlsl"
-        "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders/scene.hlsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders"
+        "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
     VERBATIM
 )
 if(NOT MSVC)
@@ -225,4 +228,8 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_renderer_guard_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
     add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
+endif()
+
+if(NOT EG_ENGINE_SHADER_FILES)
+    message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")
 endif()
