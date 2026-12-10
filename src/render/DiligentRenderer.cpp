@@ -4,6 +4,7 @@
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/assets/MaterialSerializer.hpp>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -87,6 +88,12 @@ struct MeshData {
     RefCntAutoPtr<IBuffer> indices;
     Uint32 indexCount = 0;
 };
+
+std::filesystem::path Utf8Path(const std::string& value)
+{
+    const auto* begin = reinterpret_cast<const char8_t*>(value.data());
+    return std::filesystem::path(std::u8string(begin, begin + value.size()));
+}
 
 void AddFace(std::vector<Vertex>& vertices, std::vector<Uint32>& indices, XMFLOAT3 normal,
              XMFLOAT3 a, XMFLOAT3 b, XMFLOAT3 c, XMFLOAT3 d)
@@ -530,9 +537,9 @@ public:
     std::filesystem::path ResolveMaterialPath(const eg::Material& material,
                                               const std::string& texturePath) const
     {
-        std::filesystem::path path = std::filesystem::u8path(texturePath);
+        std::filesystem::path path = Utf8Path(texturePath);
         if (path.is_relative() && !material.sourceFile.empty())
-            path = std::filesystem::u8path(material.sourceFile).parent_path() / path;
+            path = Utf8Path(material.sourceFile).parent_path() / path;
         return path.lexically_normal();
     }
 
