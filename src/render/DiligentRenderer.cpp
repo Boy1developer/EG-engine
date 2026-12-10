@@ -9,6 +9,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef LoadImage
+#undef LoadImage // Win32's resource-loading macro conflicts with eg::LoadImage.
+#endif
 #include <d3d11.h>
 #include <d3d12.h>
 
