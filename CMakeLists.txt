@@ -162,6 +162,7 @@ eg_engine_enable_strict_warnings(eg_diligent_renderer)
 
 add_executable(eg_engine_editor WIN32
     src/editor/WinMain.cpp
+    src/editor/NativeFileDialog_win32.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
 )
 target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
@@ -169,6 +170,8 @@ target_link_libraries(eg_engine_editor PRIVATE
     eg_editor_panels
     eg_diligent_renderer
     imm32
+    ole32
+    shell32
 )
 target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
 target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)

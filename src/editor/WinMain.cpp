@@ -294,6 +294,17 @@ void UpdateMouseCapture(HWND window, bool captureMouse)
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
     eg::editor::WriteStartupLog(L"Starting EG Engine.");
+    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(comResult)) {
+        eg::editor::WriteStartupLog(L"Could not initialize the COM apartment required by file dialogs.");
+        MessageBoxW(nullptr, L"Windows could not initialize file-dialog services.",
+                    L"EG Engine", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+    struct ComApartmentGuard {
+        ~ComApartmentGuard() { CoUninitialize(); }
+    };
+    [[maybe_unused]] const ComApartmentGuard comApartmentGuard{};
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
     eg::editor::WriteStartupLog(L"Opening the renderer picker.");
