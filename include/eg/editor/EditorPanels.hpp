@@ -96,6 +96,7 @@ private:
     std::deque<FileDialogPurpose> m_pendingFileDialogs;
     std::deque<FileDialogResult> m_fileDialogResults;
     std::uint64_t m_pendingMaterialObjectId = 0;
+    int m_pendingMaterialSlot = -1; // -1: primitive material; >= 0: model slot
     ModelCache m_modelCache;
     std::unordered_set<std::string> m_reportedMissingModels;
     ModelImportDialog m_importDialog;

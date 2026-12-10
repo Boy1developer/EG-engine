@@ -458,6 +458,15 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
                 m_replaceMaterialRequest = static_cast<int>(index);
             if (ImGui::MenuItem("Reset to Imported"))
                 ResetMaterialSlot(static_cast<int>(index));
+            if (ImGui::MenuItem("Clear Texture Maps")) {
+                slot.albedoMap.clear();
+                slot.normalMap.clear();
+                slot.ormMap.clear();
+                slot.roughnessMap.clear();
+                slot.metallicMap.clear();
+                slot.aoMap.clear();
+                slot.emissiveMap.clear();
+            }
             ImGui::EndPopup();
         }
         const bool sectionOpen =

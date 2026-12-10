@@ -50,8 +50,8 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 **Models, materials, and library**
 
 - Import static `.fbx` models (right-click the object list → Add Object → 3D Model) with a live PBR preview; adjust name, size, and rotation, replace individual material slots (per-slot `...` actions above each material header), then Apply to place the model at the origin
-- Edit an imported model later from Properties via **Edit Object**
-- Metallic-roughness PBR rendering with ACES tone mapping, normal/ORM/emissive maps, and per-texture mipmaps; `.egmat` material files and single-image replacement via **Replace Material**
+- Edit an imported model later from Properties via **Edit Object**, or adjust its material slots directly in the Properties panel (base color, metallic/roughness slider + numeric field, and texture slots)
+- Metallic-roughness PBR rendering with ACES tone mapping, normal/ORM/emissive maps, and per-texture mipmaps; `.egmat` material files and single-image replacement via **Replace Material**; any texture slot can be cleared back to None with its **X** button
 - One master per library object (built-in shapes and models); every placement creates a linked instance — see the **Library** tab, drag masters into the viewport, and duplicate instances with Ctrl+D
 - Imported FBX files and their textures are copied into `assets/models/` beside the scene
 

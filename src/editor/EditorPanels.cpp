@@ -207,13 +207,29 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
     ImGui::TextUnformatted(label);
     ImGui::TableSetColumnIndex(1);
     constexpr const char* axes[] = {"X", "Y", "Z"};
-    const float itemWidth = (ImGui::GetContentRegionAvail().x - 8.0F) / 3.0F;
+    constexpr ImVec4 axisColors[] = {{0.9F, 0.3F, 0.3F, 1.0F},
+                                     {0.35F, 0.8F, 0.4F, 1.0F},
+                                     {0.35F, 0.55F, 1.0F, 1.0F}};
+    const float axisLabelWidth = ImGui::CalcTextSize("X").x;
+    const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float itemWidth =
+        (std::max)((ImGui::GetContentRegionAvail().x - 3.0F * axisLabelWidth -
+                    5.0F * itemSpacing) /
+                       3.0F,
+                   10.0F);
     for (int axis = 0; axis < 3; ++axis) {
         if (axis != 0)
-            ImGui::SameLine(0.0F, 4.0F);
+            ImGui::SameLine(0.0F, itemSpacing);
         ImGui::PushID(axis);
+        // Unity-style colored axis letter before a plain numeric field
+        // (hidden label, no steppers crowding the narrow panel).
+        ImGui::PushStyleColor(ImGuiCol_Text, axisColors[axis]);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(axes[axis]);
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0F, 2.0F);
         ImGui::SetNextItemWidth(itemWidth);
-        changed |= ImGui::InputFloat(axes[axis], &values[axis], 0.1F, 1.0F, "%.2f");
+        changed |= ImGui::InputFloat("##axis", &values[axis], 0.0F, 0.0F, "%.2f");
         activated |= ImGui::IsItemActivated();
         committed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopID();
@@ -267,6 +283,16 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         const SceneObject before = *object;
         std::string error;
         const std::string selectedPath = PathToUtf8(*result->path);
+        const int slotIndex = m_pendingMaterialSlot;
+        m_pendingMaterialSlot = -1;
+        Material* target = &object->material;
+        if (slotIndex >= 0) {
+            if (slotIndex >= static_cast<int>(object->materialSlots.size())) {
+                SetStatus("Material change cancelled because the material slot no longer exists");
+                continue;
+            }
+            target = &object->materialSlots[static_cast<std::size_t>(slotIndex)];
+        }
         bool changed = false;
         if (result->purpose == FileDialogPurpose::ReplaceMaterial) {
             std::string extension = result->path->extension().string();
@@ -279,7 +305,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
                     continue;
                 }
                 document.material.sourceFile = selectedPath;
-                object->material = std::move(document.material);
+                *target = std::move(document.material);
             } else {
                 ImageData image;
                 if (!LoadImage(*result->path, image, &error)) {
@@ -288,7 +314,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
                 }
                 Material material;
                 material.albedoMap = selectedPath;
-                object->material = std::move(material);
+                *target = std::move(material);
             }
             changed = true;
         } else if (IsTextureSlot(result->purpose)) {
@@ -299,31 +325,31 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
             }
             switch (result->purpose) {
             case FileDialogPurpose::ReplaceAlbedoMap:
-                object->material.albedoMap = selectedPath;
+                target->albedoMap = selectedPath;
                 break;
             case FileDialogPurpose::ReplaceNormalMap:
-                object->material.normalMap = selectedPath;
+                target->normalMap = selectedPath;
                 break;
             case FileDialogPurpose::ReplaceOrmMap:
-                object->material.ormMap = selectedPath;
-                object->material.roughnessMap.clear();
-                object->material.metallicMap.clear();
-                object->material.aoMap.clear();
+                target->ormMap = selectedPath;
+                target->roughnessMap.clear();
+                target->metallicMap.clear();
+                target->aoMap.clear();
                 break;
             case FileDialogPurpose::ReplaceRoughnessMap:
-                object->material.ormMap.clear();
-                object->material.roughnessMap = selectedPath;
+                target->ormMap.clear();
+                target->roughnessMap = selectedPath;
                 break;
             case FileDialogPurpose::ReplaceMetallicMap:
-                object->material.ormMap.clear();
-                object->material.metallicMap = selectedPath;
+                target->ormMap.clear();
+                target->metallicMap = selectedPath;
                 break;
             case FileDialogPurpose::ReplaceAoMap:
-                object->material.ormMap.clear();
-                object->material.aoMap = selectedPath;
+                target->ormMap.clear();
+                target->aoMap = selectedPath;
                 break;
             case FileDialogPurpose::ReplaceEmissiveMap:
-                object->material.emissiveMap = selectedPath;
+                target->emissiveMap = selectedPath;
                 break;
             default: break;
             }
@@ -335,6 +361,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         }
     }
     m_pendingMaterialObjectId = 0;
+    m_pendingMaterialSlot = -1;
 }
 
 void EditorPanels::ApplyImportMaterialResults()
@@ -1408,14 +1435,10 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::EndTable();
     }
     ImGui::SeparatorText("Material");
-    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-    if (ImGui::Button("Replace Material...")) {
-        m_pendingMaterialObjectId = object->id;
-        QueueFileDialog(FileDialogPurpose::ReplaceMaterial);
-    }
-    const auto textureSlot = [this, object](const char* label, const char* id,
-                                           const std::string& path,
-                                           const FileDialogPurpose purpose) {
+    bool clearedTexture = false;
+    const auto textureSlot = [this, object, &clearedTexture](
+                                 const char* label, const char* id, std::string& path,
+                                 const FileDialogPurpose purpose, const int slotIndex) {
         ImGui::PushID(id);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
@@ -1428,38 +1451,97 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::SameLine();
         if (ImGui::SmallButton("...")) {
             m_pendingMaterialObjectId = object->id;
+            m_pendingMaterialSlot = slotIndex;
             QueueFileDialog(purpose);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Replace texture");
+        if (!path.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X")) {
+                path.clear();
+                clearedTexture = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove texture");
         }
         ImGui::PopID();
     };
-    textureSlot("Albedo", "albedo", object->material.albedoMap,
-                FileDialogPurpose::ReplaceAlbedoMap);
-    textureSlot("Normal", "normal", object->material.normalMap,
-                FileDialogPurpose::ReplaceNormalMap);
-    textureSlot("ORM", "orm", object->material.ormMap,
-                FileDialogPurpose::ReplaceOrmMap);
-    textureSlot("Roughness", "roughness", object->material.roughnessMap,
-                FileDialogPurpose::ReplaceRoughnessMap);
-    textureSlot("Metallic", "metallic", object->material.metallicMap,
-                FileDialogPurpose::ReplaceMetallicMap);
-    textureSlot("AO", "ao", object->material.aoMap,
-                FileDialogPurpose::ReplaceAoMap);
-    textureSlot("Emissive", "emissive", object->material.emissiveMap,
-                FileDialogPurpose::ReplaceEmissiveMap);
-    ImGui::EndDisabled();
-    float materialColor[] = {object->material.baseColor.x, object->material.baseColor.y,
-                             object->material.baseColor.z};
-    if (ImGui::ColorEdit3("Base Color", materialColor))
-        object->material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
-    editActivated |= ImGui::IsItemActivated();
-    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
-    NumericFloat("Roughness", object->material.roughness, 0.01F, 0.0F, 1.0F, "%.2f");
-    editActivated |= ImGui::IsItemActivated();
-    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
-    NumericFloat("Metallic", object->material.metallic, 0.01F, 0.0F, 1.0F, "%.2f");
-    editActivated |= ImGui::IsItemActivated();
-    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    // Unity-style slider + numeric box on one row for 0..1 material values.
+    const auto sliderNumeric = [&](const char* label, float& value) {
+        ImGui::PushID(label);
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+        const float sliderWidth = (std::max)(availableWidth * 0.52F, 10.0F);
+        ImGui::SetNextItemWidth(sliderWidth);
+        ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, "%.2f");
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth((std::max)(availableWidth - sliderWidth -
+                                               ImGui::GetStyle().ItemSpacing.x,
+                                           10.0F));
+        NumericFloat(label, value, 0.01F, 0.0F, 1.0F, "%.2f");
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::PopID();
+    };
+    const auto drawMaterial = [&](Material& material, const int slotIndex) {
+        ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+        if (ImGui::Button("Replace Material...")) {
+            m_pendingMaterialObjectId = object->id;
+            m_pendingMaterialSlot = slotIndex;
+            QueueFileDialog(FileDialogPurpose::ReplaceMaterial);
+        }
+        textureSlot("Albedo", "albedo", material.albedoMap,
+                    FileDialogPurpose::ReplaceAlbedoMap, slotIndex);
+        textureSlot("Normal", "normal", material.normalMap,
+                    FileDialogPurpose::ReplaceNormalMap, slotIndex);
+        textureSlot("ORM", "orm", material.ormMap,
+                    FileDialogPurpose::ReplaceOrmMap, slotIndex);
+        textureSlot("Roughness", "roughness", material.roughnessMap,
+                    FileDialogPurpose::ReplaceRoughnessMap, slotIndex);
+        textureSlot("Metallic", "metallic", material.metallicMap,
+                    FileDialogPurpose::ReplaceMetallicMap, slotIndex);
+        textureSlot("AO", "ao", material.aoMap,
+                    FileDialogPurpose::ReplaceAoMap, slotIndex);
+        textureSlot("Emissive", "emissive", material.emissiveMap,
+                    FileDialogPurpose::ReplaceEmissiveMap, slotIndex);
+        ImGui::EndDisabled();
+        float materialColor[] = {material.baseColor.x, material.baseColor.y,
+                                 material.baseColor.z};
+        if (ImGui::ColorEdit3("Base Color", materialColor))
+            material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        sliderNumeric("Metallic", material.metallic);
+        sliderNumeric("Roughness", material.roughness);
+    };
+    if (object->type == ObjectType::Model) {
+        ImGui::TextWrapped("Model: %s", object->modelPath.c_str());
+        ImGui::TextDisabled("Content hash: %llu",
+                            static_cast<unsigned long long>(object->modelHash));
+        if (object->materialSlots.empty())
+            ImGui::TextDisabled("No material slots.");
+        for (std::size_t slotIndex = 0; slotIndex < object->materialSlots.size();
+             ++slotIndex) {
+            ImGui::PushID(static_cast<int>(slotIndex));
+            const std::string slotLabel = "Material " + std::to_string(slotIndex + 1);
+            if (ImGui::CollapsingHeader(slotLabel.c_str(),
+                                        ImGuiTreeNodeFlags_DefaultOpen))
+                drawMaterial(object->materialSlots[slotIndex],
+                             static_cast<int>(slotIndex));
+            ImGui::PopID();
+        }
+    } else {
+        drawMaterial(object->material, -1);
+    }
     ImGui::EndChild();
+    if (clearedTexture) {
+        if (!m_runtimeSession.IsPlaying())
+            m_history.PushObjectEdit(frameBefore, *object);
+        editActivated = false;
+        editCommitted = false;
+        m_propertyEditActive = false;
+        m_propertyEditObjectId = 0;
+    }
     if (editActivated && !m_propertyEditActive) {
         m_propertyEditBefore = frameBefore;
         m_propertyEditObjectId = frameBefore.id;
