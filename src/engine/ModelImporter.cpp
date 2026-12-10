@@ -129,7 +129,11 @@ public:
                             std::to_string(m_nodesVisited) +
                             ", meshInstances=" + std::to_string(m_meshInstances) +
                             ", faces=" + std::to_string(m_facesSeen) +
-                            ", materialParts=" + std::to_string(m_partsSeen) + ").");
+                            ", materialParts=" + std::to_string(m_partsSeen) +
+                            ", sceneNodes=" + std::to_string(scene->nodes.count) +
+                            ", sceneMeshes=" + std::to_string(scene->meshes.count) +
+                            ", sceneMaterials=" +
+                            std::to_string(scene->materials.count) + ").");
             return false;
         }
         result = std::move(m_model);
