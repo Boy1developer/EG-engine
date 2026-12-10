@@ -168,6 +168,38 @@ bool SceneViewportRenderer::ProjectToScreen(const Vec3 world, const float viewpo
     return true;
 }
 
+bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const float screenY,
+                                                  const float viewportX, const float viewportY,
+                                                  const float width, const float height,
+                                                  Vec3& position) const
+{
+    if (width <= 0.0F || height <= 0.0F) return false;
+    const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
+    const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
+    const XMMATRIX view = XMLoadFloat4x4(&m_view);
+    const XMMATRIX inverseView = XMMatrixInverse(nullptr, view);
+    const XMVECTOR viewDirection = XMVector3Normalize(
+        XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 1.0F, 0.0F));
+    const XMVECTOR viewOrigin = m_orthographic
+        ? XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 0.0F, 1.0F)
+        : XMVectorZero();
+    const XMVECTOR worldOrigin = m_orthographic
+        ? XMVector3TransformCoord(viewOrigin, inverseView)
+        : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
+    const XMVECTOR worldDirection = XMVector3Normalize(
+        XMVector3TransformNormal(viewDirection, inverseView));
+    XMFLOAT3 origin{};
+    XMFLOAT3 direction{};
+    XMStoreFloat3(&origin, worldOrigin);
+    XMStoreFloat3(&direction, worldDirection);
+    if (std::abs(direction.y) < 1.0e-6F) return false;
+    const float distance = -origin.y / direction.y;
+    if (!std::isfinite(distance) || distance < 0.0F) return false;
+    position = {origin.x + direction.x * distance, 0.0F,
+                origin.z + direction.z * distance};
+    return std::isfinite(position.x) && std::isfinite(position.z);
+}
+
 std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, float screenY,
                                           float viewportX, float viewportY, float width,
                                           float height) const

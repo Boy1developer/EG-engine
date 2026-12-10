@@ -487,6 +487,16 @@ void EditorPanels::DrawObjectList(Scene& scene)
             const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
             const SceneSnapshot before = scene.Objects();
             if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, scene.Objects());
+        } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
+                   payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+            const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
+            const SceneSnapshot before = scene.Objects();
+            const std::uint64_t id = scene.Instantiate(templateId);
+            if (id != 0) {
+                m_history.PushSceneSnapshot(before, scene.Objects());
+                m_selectedObjectId = id;
+                m_selectedObjectIds = {id};
+            }
         }
         ImGui::EndDragDropTarget();
     }
@@ -575,6 +585,16 @@ void EditorPanels::DrawObjectList(Scene& scene)
                         m_history.PushSceneSnapshot(before, scene.Objects());
                     else
                         SetStatus("Cannot parent an object to itself or one of its descendants");
+                } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
+                           payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+                    const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
+                    const SceneSnapshot before = scene.Objects();
+                    const std::uint64_t id = scene.Instantiate(templateId);
+                    if (id != 0) {
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_selectedObjectId = id;
+                        m_selectedObjectIds = {id};
+                    }
                 }
                 ImGui::EndDragDropTarget();
             }
@@ -608,6 +628,13 @@ void EditorPanels::DrawObjectList(Scene& scene)
                     m_selectedObjectId = id;
                     m_selectedObjectIds = {id};
                 }
+            }
+            if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
+                const std::uint64_t templateId = item.id;
+                ImGui::SetDragDropPayload("EG_LIBRARY_TEMPLATE", &templateId,
+                                          sizeof(templateId));
+                ImGui::TextUnformatted(item.name.c_str());
+                ImGui::EndDragDropSource();
             }
             bool removeTemplate = false;
             const std::string popupId = "LibraryTemplateContext" + std::to_string(item.id);
@@ -810,6 +837,25 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         renderer.RenderScene(scene, m_camera);
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
         ImGui::Image(textureId, size);
+        if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
+                payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+                const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
+                const SceneSnapshot before = scene.Objects();
+                const std::uint64_t id = scene.Instantiate(templateId);
+                if (SceneObject* object = scene.FindObject(id)) {
+                    Vec3 groundPosition{};
+                    if (viewport.IntersectGroundPlane(io.MousePos.x, io.MousePos.y,
+                            viewportPosition.x, viewportPosition.y, size.x, size.y,
+                            groundPosition))
+                        object->transform.position = groundPosition;
+                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_selectedObjectId = id;
+                    m_selectedObjectIds = {id};
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
         const bool viewportImageHovered = ImGui::IsItemHovered();
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         drawList->PushClipRect(viewportPosition, viewportBottomRight, true);

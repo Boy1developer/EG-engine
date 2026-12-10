@@ -4,6 +4,7 @@
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneTransform.hpp>
+#include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
@@ -328,6 +329,19 @@ void TestWorldMatrix()
           "the shared world matrix consistently composes all three Euler rotations");
 }
 
+void TestViewportGroundIntersection()
+{
+    eg::editor::EditorCamera camera;
+    eg::editor::SceneViewportRenderer viewport;
+    viewport.UpdateCameraState(camera, 800.0F, 600.0F);
+    eg::Vec3 ground{};
+    Check(viewport.IntersectGroundPlane(400.0F, 300.0F, 0.0F, 0.0F,
+                                       800.0F, 600.0F, ground),
+          "viewport center ray intersects the ground plane for library drops");
+    Check(NearlyEqual(ground.y, 0.0F) && std::isfinite(ground.x) && std::isfinite(ground.z),
+          "ground-plane drag placement returns finite world coordinates at y=0");
+}
+
 void TestImageLoading()
 {
     eg::ImageData image;
@@ -587,6 +601,7 @@ int main()
     TestSceneDuplicate();
     TestObjectTemplates();
     TestWorldMatrix();
+    TestViewportGroundIntersection();
     TestImageLoading();
     TestMaterialDocumentsAndOrmPacking();
 
