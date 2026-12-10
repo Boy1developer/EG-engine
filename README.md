@@ -209,12 +209,14 @@ EG-engine/
 
 **Next**
 
-- [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
+- [ ] Improve the PBR system (image-based lighting and richer material editing/previews)
+- [ ] Behavior system (reusable per-object behaviors, editable in the inspector)
 - [ ] Jolt Physics integration
+- [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
 - [ ] Event Sheet editing
 - [ ] Optional C++ scripting
 - [ ] Mesh and texture hot reload
-- [ ] Image-based lighting and library thumbnails
+- [ ] Library thumbnails
 - [ ] Custom gizmo axis highlights
 - [ ] More object types and editor tools
 
