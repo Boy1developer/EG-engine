@@ -25,7 +25,7 @@ Documents:  {
 	}
 }
 Objects:  {
-	Geometry: 1001, "Geometry::Cube", {
+	Geometry: 1001, "Geometry::Cube", "Mesh", {
 		Properties70: {
 		}
 		Vertices: *24 {
@@ -84,7 +84,7 @@ Objects:  {
 			}
 		}
 	}
-	Material: 2001, "Material::TestMaterial", {
+	Material: 2001, "Material::TestMaterial", "Phong", {
 		Properties70: {
 			P: "ShadingModel", "enum", "", "",1
 			P: "MultiLayer", "bool", "", "",0
@@ -96,7 +96,7 @@ Objects:  {
 		}
 		ShadingModel: "phong"
 	}
-	Model: 3001, "Model::Cube", {
+	Model: 3001, "Model::Cube", "LimbNode", {
 		Properties70: {
 			P: "InheritType", "enum", "", "",1
 			P: "ScalingActive", "bool", "", "",0
