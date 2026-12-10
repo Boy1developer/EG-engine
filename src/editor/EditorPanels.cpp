@@ -658,6 +658,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
             if (removeTemplate) {
                 scene.Templates().erase(scene.Templates().begin() +
                                         static_cast<std::ptrdiff_t>(index));
+                // Masters stay append-only while undo snapshots exist: restoring
+                // a snapshot could resurrect instances of the removed master.
+                // Removal is therefore not undoable and clears history (as load does).
+                m_history.Clear();
+                m_propertyEditActive = false;
                 continue;
             }
             ++index;

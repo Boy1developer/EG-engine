@@ -762,6 +762,31 @@ int main()
           scene.FindObject(createdId)->material.albedoMap == "textures/new-albedo.png",
           "material texture slot replacement is redoable");
 
+    const eg::SceneObject beforeTemplateEdit = *scene.FindObject(createdId);
+    const std::uint64_t historyTemplateId = scene.FindOrCreateTemplate(eg::ObjectType::Sphere);
+    scene.FindObject(createdId)->templateId = historyTemplateId;
+    history.PushObjectEdit(beforeTemplateEdit, *scene.FindObject(createdId));
+    Check(history.Undo(scene) &&
+          scene.FindObject(createdId)->templateId == beforeTemplateEdit.templateId,
+          "template link edits are undoable");
+    Check(history.Redo(scene) && scene.FindObject(createdId)->templateId == historyTemplateId,
+          "template link edits are redoable");
+
+    eg::Scene libraryScene;
+    eg::editor::EditorHistory libraryHistory;
+    const std::uint64_t libraryTemplateId = libraryScene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const eg::editor::SceneSnapshot beforeInstance = libraryScene.Objects();
+    const std::uint64_t instanceId = libraryScene.Instantiate(libraryTemplateId);
+    libraryHistory.PushSceneSnapshot(beforeInstance, libraryScene.Objects());
+    Check(libraryHistory.Undo(libraryScene) && libraryScene.FindObject(instanceId) == nullptr,
+          "snapshot undo removes a created library instance");
+    Check(libraryScene.FindTemplate(libraryTemplateId) != nullptr,
+          "undoing instance creation keeps the append-only library master");
+    Check(libraryHistory.Redo(libraryScene) &&
+          libraryScene.FindObject(instanceId) != nullptr &&
+          libraryScene.FindObject(instanceId)->templateId == libraryTemplateId,
+          "snapshot redo restores the instance with its template link");
+
     std::cout << "Scene smoke tests passed.\n";
     return EXIT_SUCCESS;
 }
