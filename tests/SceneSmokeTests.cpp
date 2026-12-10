@@ -3,13 +3,19 @@
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
+#include <eg/editor/SceneTransform.hpp>
+#include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/assets/ImageData.hpp>
+#include <eg/engine/assets/MaterialSerializer.hpp>
+#include <eg/engine/assets/ModelData.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -229,6 +235,466 @@ void TestSceneHierarchy()
           "removing an object safely promotes its direct children to the root");
 }
 
+void TestObjectTypeNames()
+{
+    using eg::ObjectType;
+    Check(eg::ObjectTypeName(ObjectType::Cube) == "cube" &&
+          eg::ObjectTypeFromString("cube") == ObjectType::Cube,
+          "object type helpers round-trip the Cube name");
+    Check(eg::ObjectTypeName(ObjectType::Cylinder) == "cylinder" &&
+          eg::ObjectTypeFromString("cylinder") == ObjectType::Cylinder,
+          "object type helpers round-trip the Cylinder name");
+    Check(eg::ObjectTypeName(ObjectType::Model) == "model" &&
+          eg::ObjectTypeFromString("model") == ObjectType::Model,
+          "object type helpers round-trip the Model name");
+    Check(!eg::ObjectTypeFromString("not-a-shape") &&
+          eg::ObjectTypeName(ObjectType::Count).empty(),
+          "object type helpers reject unknown serialized values");
+
+    eg::Scene scene;
+    Check(scene.AddObject(ObjectType::Cube).name == "Cube 1" &&
+          scene.AddObject(ObjectType::Cube).name == "Cube 2" &&
+          scene.AddObject(ObjectType::Capsule).name == "Capsule 1" &&
+          scene.AddObject(ObjectType::Model).name == "Model 1",
+          "central object type indexing preserves per-type default name counters");
+}
+
+void TestSceneDuplicate()
+{
+    eg::Scene scene;
+    const std::uint64_t templateId = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const std::uint64_t instanceId = scene.Instantiate(templateId);
+    eg::SceneObject* sourcePointer = scene.FindObject(instanceId);
+    Check(sourcePointer != nullptr, "duplicate fixture instantiates a library template");
+    eg::SceneObject& source = *sourcePointer;
+    const std::uint64_t sourceId = source.id;
+    source.parentId = 77;
+    source.transform.position = {2.0F, 3.0F, 4.0F};
+    source.transform.rotation = {10.0F, 20.0F, 30.0F};
+    source.transform.scale = {2.0F, 0.5F, 3.0F};
+    source.material.baseColor = {0.2F, 0.4F, 0.8F};
+    source.material.roughness = 0.25F;
+    const eg::SceneObject original = source;
+    Check(scene.DuplicateObject(9999) == 0, "duplicate rejects a missing source object");
+    const std::uint64_t duplicateId = scene.DuplicateObject(sourceId);
+    const eg::SceneObject* copy = scene.FindObject(duplicateId);
+    Check(copy != nullptr && duplicateId != sourceId, "duplicate creates a distinct scene object");
+    Check(copy->type == original.type && copy->parentId == original.parentId &&
+          copy->transform.rotation.x == original.transform.rotation.x &&
+          copy->transform.scale.z == original.transform.scale.z,
+          "duplicate preserves type, hierarchy, rotation and scale");
+    Check(copy->material.baseColor.x == original.material.baseColor.x &&
+          copy->material.baseColor.z == original.material.baseColor.z &&
+          copy->material.roughness == original.material.roughness,
+          "duplicate preserves all material values");
+    Check(copy->templateId == templateId && copy->templateId == original.templateId,
+          "duplicate preserves the source object's library template link");
+    Check(copy->name == "Cube 1 Copy" && copy->transform.position.x == 3.0F,
+          "duplicate receives a unique logical name and a one-unit offset");
+}
+
+void TestObjectTemplates()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeTemplate = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const std::uint64_t sameCubeTemplate = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const std::uint64_t capsuleTemplate = scene.FindOrCreateTemplate(eg::ObjectType::Capsule);
+    Check(cubeTemplate != 0 && cubeTemplate == sameCubeTemplate &&
+          capsuleTemplate != cubeTemplate && scene.Templates().size() == 2,
+          "each default primitive type has one reusable object template");
+    const std::uint64_t first = scene.Instantiate(cubeTemplate);
+    const std::uint64_t second = scene.Instantiate(cubeTemplate);
+    const std::uint64_t third = scene.Instantiate(cubeTemplate);
+    Check(first != 0 && second != 0 && third != 0 &&
+          scene.FindObject(first)->templateId == cubeTemplate &&
+          scene.FindObject(second)->templateId == cubeTemplate &&
+          scene.FindObject(third)->templateId == cubeTemplate,
+          "repeated template instantiation creates linked independent instances");
+    Check(scene.FindObject(first)->transform.position == eg::Vec3{} &&
+          scene.FindObject(second)->transform.position == eg::Vec3{} &&
+          scene.FindObject(third)->transform.position == eg::Vec3{} &&
+          scene.FindTemplate(cubeTemplate) != nullptr,
+          "new instances begin at the origin and retain their master template");
+    Check(scene.Instantiate(9999) == 0,
+          "instantiation rejects an unknown template ID");
+}
+
+void TestModelObjects()
+{
+    eg::Scene scene;
+    eg::SceneObject prototype;
+    prototype.type = eg::ObjectType::Model;
+    prototype.name = "Crate";
+    prototype.modelPath = "assets/models/crate.fbx";
+    prototype.modelHash = 4242;
+    prototype.materialSlots = {
+        eg::Material{eg::Vec3{0.9F, 0.2F, 0.1F}, 0.1F, 0.8F},
+        eg::Material{eg::Vec3{0.1F, 0.3F, 0.9F}, 0.9F, 0.25F},
+    };
+    const std::uint64_t crateTemplate = scene.FindOrCreateTemplate(prototype);
+    eg::SceneObject sameModel = prototype;
+    sameModel.name = "Crate (again)";
+    Check(crateTemplate != 0 && scene.FindOrCreateTemplate(sameModel) == crateTemplate,
+          "model masters are unique by content hash regardless of display name");
+    eg::SceneObject otherModel = prototype;
+    otherModel.modelHash = 777;
+    Check(scene.FindOrCreateTemplate(otherModel) != crateTemplate,
+          "different model content hashes create different masters");
+
+    const std::uint64_t instanceId = scene.Instantiate(crateTemplate);
+    const eg::SceneObject* instance = scene.FindObject(instanceId);
+    Check(instance != nullptr && instance->type == eg::ObjectType::Model &&
+          instance->templateId == crateTemplate &&
+          instance->modelPath == "assets/models/crate.fbx" && instance->modelHash == 4242 &&
+          instance->materialSlots.size() == 2 &&
+          instance->materialSlots[1].metallic == 0.9F &&
+          instance->materialSlots[0].baseColor.x == 0.9F,
+          "instantiating a model master copies path, hash and material slots");
+
+    const std::uint64_t duplicateId = scene.DuplicateObject(instanceId);
+    const eg::SceneObject* duplicate = scene.FindObject(duplicateId);
+    // AddObject inside DuplicateObject may reallocate, so re-find the source.
+    const eg::SceneObject* sourceAfterDuplicate = scene.FindObject(instanceId);
+    Check(duplicate != nullptr && sourceAfterDuplicate != nullptr &&
+          duplicate->modelPath == sourceAfterDuplicate->modelPath &&
+          duplicate->modelHash == 4242 &&
+          duplicate->materialSlots == sourceAfterDuplicate->materialSlots &&
+          duplicate->templateId == crateTemplate,
+          "duplicating a model instance preserves its model fields and slots");
+
+    std::string encoded;
+    std::string error;
+    Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
+    Check(encoded.find("\"version\": 6") != std::string::npos,
+          "model data is written as scene format version 6");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
+    const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
+    Check(loadedInstance != nullptr && loadedInstance->type == eg::ObjectType::Model &&
+          loadedInstance->modelPath == "assets/models/crate.fbx" &&
+          loadedInstance->modelHash == 4242 &&
+          loadedInstance->materialSlots.size() == 2 &&
+          loadedInstance->materialSlots[1].baseColor.z == 0.9F &&
+          loadedInstance->templateId == crateTemplate &&
+          loaded.Templates().size() == 2 &&
+          loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
+          "model objects, slots, masters and links round-trip through version 6");
+
+    const std::filesystem::path fixture =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+    const std::uint64_t hash = eg::ComputeModelContentHash(fixture);
+    Check(hash != 0 && eg::ComputeModelContentHash(fixture) == hash,
+          "model content hash is deterministic");
+    Check(eg::ComputeModelContentHash(fixture.parent_path() / "missing.fbx") == 0,
+          "unreadable model files hash to zero");
+}
+
+void TestWorldMatrix()
+{
+    eg::Transform transform{};
+    transform.position = {4.0F, -2.0F, 7.0F};
+    transform.rotation = {30.0F, 45.0F, 60.0F};
+    transform.scale = {2.0F, 3.0F, 4.0F};
+    DirectX::XMFLOAT3 origin{};
+    DirectX::XMStoreFloat3(&origin, DirectX::XMVector3TransformCoord(
+        DirectX::XMVectorZero(), eg::editor::WorldMatrix(transform)));
+    Check(NearlyEqual(origin.x, transform.position.x) &&
+          NearlyEqual(origin.y, transform.position.y) &&
+          NearlyEqual(origin.z, transform.position.z),
+          "the shared world matrix applies translation after rotation and scale");
+    const DirectX::XMVECTOR worldX = DirectX::XMVector3TransformNormal(
+        DirectX::XMVectorSet(1.0F, 0.0F, 0.0F, 0.0F), eg::editor::WorldMatrix(transform));
+    DirectX::XMFLOAT3 transformedX{};
+    DirectX::XMStoreFloat3(&transformedX, worldX);
+    Check(!NearlyEqual(transformedX.y, 0.0F) && !NearlyEqual(transformedX.z, 0.0F),
+          "the shared world matrix consistently composes all three Euler rotations");
+}
+
+void TestViewportGroundIntersection()
+{
+    eg::editor::EditorCamera camera;
+    eg::editor::SceneViewportRenderer viewport;
+    viewport.UpdateCameraState(camera, 800.0F, 600.0F);
+    eg::Vec3 ground{};
+    Check(viewport.IntersectGroundPlane(400.0F, 300.0F, 0.0F, 0.0F,
+                                       800.0F, 600.0F, ground),
+          "viewport center ray intersects the ground plane for library drops");
+    Check(NearlyEqual(ground.y, 0.0F) && std::isfinite(ground.x) && std::isfinite(ground.z),
+          "ground-plane drag placement returns finite world coordinates at y=0");
+}
+
+void TestModelBoundsAndPicking()
+{
+    eg::SceneObject capsule;
+    capsule.type = eg::ObjectType::Capsule;
+    eg::Vec3 boundsMin{};
+    eg::Vec3 boundsMax{};
+    Check(eg::editor::LocalBounds(capsule, nullptr, boundsMin, boundsMax) &&
+          boundsMin.y == -1.0F && boundsMax.y == 1.0F,
+          "capsule local bounds span its full two-unit height");
+
+    eg::Scene pickScene;
+    const std::uint64_t modelId = pickScene.AddObject(eg::ObjectType::Model).id;
+    eg::SceneObject* model = pickScene.FindObject(modelId);
+    model->modelPath = "assets/models/crate.fbx";
+    model->modelHash = 4242;
+
+    const eg::editor::ModelBoundsProvider largeBounds =
+        [](const eg::SceneObject&, eg::Vec3& minimum, eg::Vec3& maximum) {
+            minimum = {-2.0F, -1.0F, -2.0F};
+            maximum = {2.0F, 3.0F, 2.0F};
+            return true;
+        };
+    Check(eg::editor::LocalBounds(*model, largeBounds, boundsMin, boundsMax) &&
+          boundsMin.x == -2.0F && boundsMax.y == 3.0F,
+          "model local bounds come from the bounds provider");
+    Check(eg::editor::LocalBounds(*model, nullptr, boundsMin, boundsMax) &&
+          boundsMin.x == -0.5F && boundsMax.x == 0.5F,
+          "unloaded models fall back to unit local bounds");
+
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.transform.position = {10.0F, 0.0F, 0.0F};
+    cube.transform.scale = {2.0F, 2.0F, 2.0F};
+    eg::Vec3 center{};
+    float radius = 0.0F;
+    Check(eg::editor::WorldBounds(cube, nullptr, center, radius) &&
+          NearlyEqual(center.x, 10.0F) && NearlyEqual(center.y, 0.0F) &&
+          std::abs(radius - 1.7320508F) < 1.0e-4F,
+          "world bounds account for object position and scale");
+
+    eg::editor::EditorCamera camera;
+    eg::editor::SceneViewportRenderer viewport;
+    viewport.UpdateCameraState(camera, 800.0F, 600.0F);
+    Check(viewport.Pick(pickScene, 400.0F, 300.0F, 0.0F, 0.0F, 800.0F, 600.0F,
+                        largeBounds) == modelId,
+          "viewport center pick hits a model through provider bounds");
+    const eg::editor::ModelBoundsProvider offsetBounds =
+        [](const eg::SceneObject&, eg::Vec3& minimum, eg::Vec3& maximum) {
+            minimum = {3.0F, -0.5F, -0.5F};
+            maximum = {4.0F, 0.5F, 0.5F};
+            return true;
+        };
+    Check(viewport.Pick(pickScene, 400.0F, 300.0F, 0.0F, 0.0F, 800.0F, 600.0F,
+                        offsetBounds) == 0,
+          "model picking uses provider bounds instead of the unit fallback");
+    Check(viewport.Pick(pickScene, 400.0F, 300.0F, 0.0F, 0.0F, 800.0F, 600.0F) == modelId,
+          "unloaded models pick through the unit fallback bounds");
+}
+
+void TestImageLoading()
+{
+    eg::ImageData image;
+    std::string error;
+    const auto pngPath = std::filesystem::path(EG_ENGINE_TEST_ASSET_DIR) / "eg-engine-icon.png";
+    Check(eg::LoadImage(pngPath, image, &error), "PNG image loads into CPU RGBA data: " + error);
+    Check(image.width > 0 && image.height > 0 &&
+          image.rgba.size() == static_cast<std::size_t>(image.width) * image.height * 4U,
+          "PNG image output has bounded dimensions and four channels");
+
+    eg::ImageData mipSource;
+    mipSource.width = 2;
+    mipSource.height = 2;
+    mipSource.rgba = {255, 0, 0, 255, 0, 255, 0, 255,
+                      0, 0, 255, 255, 255, 255, 255, 255};
+    std::vector<eg::ImageMip> mips;
+    Check(eg::GenerateMipChain(mipSource, false, mips) && mips.size() == 2 &&
+          mips[1].width == 1 && mips[1].height == 1,
+          "mip generation produces the complete chain down to 1x1");
+    Check(mips[1].rgba[0] == 128 && mips[1].rgba[1] == 128 &&
+          mips[1].rgba[2] == 128 && mips[1].rgba[3] == 255,
+          "linear mip filtering averages all source texels and keeps opaque alpha");
+    Check(eg::GenerateMipChain(mipSource, true, mips) && mips[1].rgba[0] == 188,
+          "sRGB color mips average in linear light before encoding");
+    eg::ImageData invalidMipSource{};
+    Check(!eg::GenerateMipChain(invalidMipSource, false, mips),
+          "mip generation rejects invalid image dimensions safely");
+
+    std::array<std::uint8_t, 21> tga{};
+    tga[2] = 2;
+    tga[12] = 1;
+    tga[14] = 1;
+    tga[16] = 24;
+    tga[17] = 0x20;
+    tga[18] = 10;
+    tga[19] = 20;
+    tga[20] = 230;
+    const auto tgaPath = std::filesystem::temp_directory_path() / "eg-engine-image-smoke.tga";
+    {
+        std::ofstream stream(tgaPath, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(tga.data()),
+                     static_cast<std::streamsize>(tga.size()));
+    }
+    Check(eg::LoadImage(tgaPath, image, &error), "TGA image loads into CPU RGBA data: " + error);
+    Check(image.width == 1 && image.height == 1 && image.rgba.size() == 4 &&
+          image.rgba[0] == 230 && image.rgba[1] == 20 && image.rgba[2] == 10 &&
+          image.rgba[3] == 255,
+          "TGA BGR pixels are normalized to four-channel RGBA");
+
+    const auto invalidPath = std::filesystem::temp_directory_path() / "eg-engine-image-smoke-invalid.jpg";
+    {
+        std::ofstream stream(invalidPath, std::ios::binary | std::ios::trunc);
+        stream << "not an image";
+    }
+    const auto retainedSize = image.rgba.size();
+    Check(!eg::LoadImage(invalidPath, image, &error) && !error.empty(),
+          "corrupt image input fails safely with an error");
+    Check(image.rgba.size() == retainedSize,
+          "failed image load leaves the last valid image data unchanged");
+    std::error_code ignored;
+    std::filesystem::remove(tgaPath, ignored);
+    std::filesystem::remove(invalidPath, ignored);
+}
+
+void TestMaterialDocumentsAndOrmPacking()
+{
+    eg::MaterialDocument source;
+    source.name = "Rusty \"Steel\"";
+    source.material.baseColor = {0.8F, 0.7F, 0.6F};
+    source.material.metallic = 0.9F;
+    source.material.roughness = 0.35F;
+    source.material.emissive = {0.01F, 0.02F, 0.03F};
+    source.material.normalScale = 0.75F;
+    source.material.occlusionStrength = 0.8F;
+    source.material.albedoMap = "textures/albedo map.png";
+    source.material.normalMap = "textures/normal.png";
+    source.material.ormMap = "textures/orm.png";
+    source.roughnessMap = "textures/rough.png";
+    source.metallicMap = "textures/metal.png";
+    source.aoMap = "textures/ao.png";
+    source.material.emissiveMap = "textures/glow.png";
+
+    std::string encoded;
+    std::string error;
+    Check(eg::SerializeMaterial(source, encoded, &error),
+          "material document serializes as versioned .egmat JSON: " + error);
+    eg::MaterialDocument decoded;
+    Check(eg::DeserializeMaterial(encoded, decoded, &error),
+          "material document deserializes through the shared JSON parser: " + error);
+    Check(decoded.name == source.name && decoded.material.baseColor == source.material.baseColor &&
+          decoded.material.metallic == source.material.metallic &&
+          decoded.material.roughness == source.material.roughness &&
+          decoded.material.emissive == source.material.emissive &&
+          decoded.material.normalScale == source.material.normalScale &&
+          decoded.material.occlusionStrength == source.material.occlusionStrength &&
+          decoded.material.albedoMap == source.material.albedoMap &&
+          decoded.material.normalMap == source.material.normalMap &&
+          decoded.material.ormMap == source.material.ormMap &&
+          decoded.material.roughnessMap == source.roughnessMap &&
+          decoded.material.metallicMap == source.metallicMap &&
+          decoded.material.aoMap == source.aoMap &&
+          decoded.roughnessMap == source.roughnessMap &&
+          decoded.metallicMap == source.metallicMap && decoded.aoMap == source.aoMap &&
+          decoded.material.emissiveMap == source.material.emissiveMap,
+          ".egmat round-trip preserves PBR values and all texture paths");
+
+    const auto materialPath = std::filesystem::temp_directory_path() / "eg-engine-material-smoke.egmat";
+    Check(eg::SaveMaterial(source, materialPath, &error),
+          ".egmat file writer saves a material document: " + error);
+    eg::MaterialDocument loaded;
+    Check(eg::LoadMaterial(materialPath, loaded, &error) && loaded.name == source.name &&
+          loaded.material.normalMap == source.material.normalMap && loaded.aoMap == source.aoMap,
+          ".egmat file loader restores the saved document: " + error);
+
+    eg::ImageData ao{2, 1, {17, 17, 17, 255, 34, 34, 34, 255}};
+    eg::ImageData rough{2, 1, {51, 51, 51, 255, 68, 68, 68, 255}};
+    eg::ImageData metal{2, 1, {85, 85, 85, 255, 102, 102, 102, 255}};
+    eg::ImageData packed;
+    Check(eg::PackOrmImage(&ao, &rough, &metal, 1.0F, 0.35F, 0.9F, packed),
+          "ORM packing combines separate grayscale maps");
+    Check(packed.width == 2 && packed.height == 1 && packed.rgba[0] == 17 &&
+          packed.rgba[1] == 51 && packed.rgba[2] == 85 && packed.rgba[3] == 255 &&
+          packed.rgba[4] == 34 && packed.rgba[5] == 68 && packed.rgba[6] == 102,
+          "ORM packing uses R=AO, G=roughness and B=metallic");
+    Check(eg::PackOrmImage(nullptr, &rough, nullptr, 1.0F, 0.35F, 0.9F, packed) &&
+          packed.rgba[0] == 255 && packed.rgba[1] == 51 && packed.rgba[2] == 230,
+          "ORM packing uses scalar defaults for absent maps");
+    eg::ImageData mismatched{1, 1, {0, 0, 0, 255}};
+    const auto retained = packed.rgba;
+    Check(!eg::PackOrmImage(&ao, &mismatched, nullptr, 1.0F, 0.5F, 0.0F, packed) &&
+          packed.rgba == retained,
+          "ORM packing rejects mismatched dimensions without replacing prior output");
+    std::error_code ignored;
+    std::filesystem::remove(materialPath, ignored);
+}
+
+void TestFbxImport()
+{
+    const std::filesystem::path fixture =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+    eg::ModelData model;
+    std::string error;
+    const bool imported = eg::ImportFbx(fixture, model, &error);
+    Check(imported, "cube FBX fixture imports: " + error);
+    Check(model.indices.size() == 36, "cube FBX triangulates to 12 triangles");
+    Check(model.vertices.size() == 24, "flat-normal cube corners stay split after import");
+    std::uint32_t indexedCount = 0;
+    for (const eg::SubMesh& subMesh : model.subMeshes) indexedCount += subMesh.indexCount;
+    Check(!model.subMeshes.empty() && indexedCount == model.indices.size(),
+          "every cube index belongs to exactly one submesh");
+    Check(model.importedMaterials.size() == 1, "cube FBX produces one imported material");
+    Check(NearlyEqual(model.importedMaterials[0].baseColor.x, 0.1F) &&
+          NearlyEqual(model.importedMaterials[0].baseColor.y, 0.2F) &&
+          NearlyEqual(model.importedMaterials[0].baseColor.z, 0.3F),
+          "FBX diffuse color converts to the PBR base color");
+    const float sizeX = model.boundsMax.x - model.boundsMin.x;
+    const float sizeY = model.boundsMax.y - model.boundsMin.y;
+    const float sizeZ = model.boundsMax.z - model.boundsMin.z;
+    Check(sizeX > 0.0F && NearlyEqual(sizeX, sizeY) && NearlyEqual(sizeY, sizeZ),
+          "cube bounds form a positive equal-sided box");
+    Check(model.boundsMin.x < 0.0F && model.boundsMax.x > 0.0F &&
+          model.boundsMin.y < 0.0F && model.boundsMax.y > 0.0F &&
+          model.boundsMin.z < 0.0F && model.boundsMax.z > 0.0F,
+          "cube bounds straddle the origin");
+    bool unitNormals = true;
+    for (const eg::MeshVertex& vertex : model.vertices) {
+        const float length = std::sqrt(vertex.nx * vertex.nx + vertex.ny * vertex.ny +
+                                       vertex.nz * vertex.nz);
+        unitNormals = unitNormals && NearlyEqual(length, 1.0F);
+    }
+    Check(unitNormals, "imported cube normals are unit length");
+
+    eg::ModelData sentinel;
+    sentinel.vertices.push_back(eg::MeshVertex{});
+    Check(!eg::ImportFbx(fixture.parent_path() / "missing.fbx", sentinel, &error) &&
+          sentinel.vertices.size() == 1 && sentinel.indices.empty(),
+          "missing FBX files are rejected without touching the output");
+
+    const auto corruptPath = std::filesystem::temp_directory_path() / "eg-engine-corrupt.fbx";
+    {
+        std::ofstream corrupt(corruptPath, std::ios::binary | std::ios::trunc);
+        corrupt << "this is not an fbx file at all";
+    }
+    Check(!eg::ImportFbx(corruptPath, sentinel, &error) && sentinel.vertices.size() == 1,
+          "corrupt FBX input is rejected without crashing");
+
+    const auto emptyPath = std::filesystem::temp_directory_path() / "eg-engine-empty.fbx";
+    { std::ofstream empty(emptyPath, std::ios::binary | std::ios::trunc); }
+    Check(!eg::ImportFbx(emptyPath, sentinel, &error) && sentinel.vertices.size() == 1,
+          "empty FBX input is rejected without crashing");
+
+    std::string fixtureContents;
+    {
+        std::ifstream fixtureStream(fixture, std::ios::binary);
+        fixtureContents.assign(std::istreambuf_iterator<char>(fixtureStream),
+                               std::istreambuf_iterator<char>());
+    }
+    const auto truncatedPath = std::filesystem::temp_directory_path() / "eg-engine-truncated.fbx";
+    {
+        std::ofstream truncated(truncatedPath, std::ios::binary | std::ios::trunc);
+        truncated.write(fixtureContents.data(),
+                        static_cast<std::streamsize>((std::min)(std::size_t{128},
+                                                                 fixtureContents.size())));
+    }
+    Check(!eg::ImportFbx(truncatedPath, sentinel, &error) && sentinel.vertices.size() == 1,
+          "truncated FBX input is rejected without crashing");
+
+    std::error_code ignored;
+    std::filesystem::remove(corruptPath, ignored);
+    std::filesystem::remove(emptyPath, ignored);
+    std::filesystem::remove(truncatedPath, ignored);
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -240,11 +706,25 @@ void TestSceneSerialization()
     cube.transform.scale = {2.0F, 0.5F, 4.0F};
     const std::uint64_t capsuleId = source.AddObject(eg::ObjectType::Capsule).id;
     Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
-    eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
+    const std::uint64_t sphereTemplateId = source.FindOrCreateTemplate(eg::ObjectType::Sphere);
+    eg::SceneObject& sphere = *source.FindObject(source.Instantiate(sphereTemplateId));
+    source.FindTemplate(sphereTemplateId)->prototype.material.roughness = 0.35F;
     sphere.name = "Sphere\tobject";
     const std::uint64_t sphereId = sphere.id;
-    sphere.material.color = {0.1F, 0.4F, 0.8F};
+    sphere.material.baseColor = {0.1F, 0.4F, 0.8F};
+    sphere.material.metallic = 0.75F;
     sphere.material.roughness = 0.25F;
+    sphere.material.emissive = {0.05F, 0.1F, 0.2F};
+    sphere.material.normalScale = 0.8F;
+    sphere.material.occlusionStrength = 0.6F;
+    sphere.material.albedoMap = "assets\\textures\\albedo.png";
+    sphere.material.normalMap = "assets\\textures\\normal.png";
+    sphere.material.ormMap = "assets\\textures\\surface.png";
+    sphere.material.roughnessMap = "assets\\textures\\roughness.png";
+    sphere.material.metallicMap = "assets\\textures\\metallic.png";
+    sphere.material.aoMap = "assets\\textures\\ao.png";
+    sphere.material.emissiveMap = "assets\\textures\\emissive.png";
+    sphere.material.sourceFile = "materials\\sample.egmat";
     Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
     const std::uint64_t planeId = source.AddObject(eg::ObjectType::Plane).id;
     const std::uint64_t cylinderId = source.AddObject(eg::ObjectType::Cylinder).id;
@@ -253,6 +733,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
+    Check(encoded.find("\"version\": 6") != std::string::npos,
+          "library masters and links are written as scene format version 6");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -261,9 +743,26 @@ void TestSceneSerialization()
           loaded.Objects()[1].name == "Sphere\tobject",
           "scene round-trip preserves escaped names");
     Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
-    Check(loaded.Objects()[1].material.color.z == 0.8F &&
-          loaded.Objects()[1].material.roughness == 0.25F,
-          "scene round-trip preserves material color and roughness");
+    Check(loaded.Templates().size() == 1 &&
+          loaded.Templates()[0].id == sphereTemplateId &&
+          loaded.Templates()[0].prototype.material.roughness == 0.35F &&
+          loaded.Objects()[1].templateId == sphereTemplateId,
+          "scene round-trip preserves library prototype data and object template links");
+    Check(loaded.Objects()[1].material.baseColor.z == 0.8F &&
+          loaded.Objects()[1].material.metallic == 0.75F &&
+          loaded.Objects()[1].material.roughness == 0.25F &&
+          loaded.Objects()[1].material.emissive == eg::Vec3{0.05F, 0.1F, 0.2F} &&
+          loaded.Objects()[1].material.normalScale == 0.8F &&
+          loaded.Objects()[1].material.occlusionStrength == 0.6F &&
+          loaded.Objects()[1].material.albedoMap == "assets\\textures\\albedo.png" &&
+          loaded.Objects()[1].material.normalMap == "assets\\textures\\normal.png" &&
+          loaded.Objects()[1].material.ormMap == "assets\\textures\\surface.png" &&
+          loaded.Objects()[1].material.roughnessMap == "assets\\textures\\roughness.png" &&
+          loaded.Objects()[1].material.metallicMap == "assets\\textures\\metallic.png" &&
+          loaded.Objects()[1].material.aoMap == "assets\\textures\\ao.png" &&
+          loaded.Objects()[1].material.emissiveMap == "assets\\textures\\emissive.png" &&
+          loaded.Objects()[1].material.sourceFile == "materials\\sample.egmat",
+          "scene round-trip preserves complete PBR material values and texture paths");
     Check(loaded.Objects()[2].type == eg::ObjectType::Plane &&
           loaded.Objects()[3].type == eg::ObjectType::Cylinder,
           "scene round-trip preserves the Plane and Cylinder primitive types");
@@ -275,9 +774,24 @@ void TestSceneSerialization()
     eg::Scene legacy;
     const std::string legacyDocument = R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"8","type":"cube","name":"Legacy","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})";
     Check(eg::DeserializeScene(legacyDocument, legacy, &error),
-          "version 1 scenes remain loadable after the version 3 material schema");
+          "version 1 scenes remain loadable after the version 4 material schema");
     Check(legacy.Objects()[0].material.roughness == 0.5F && legacy.Objects()[0].parentId == 0,
           "legacy scenes receive default material and root hierarchy values");
+
+    const std::string versionTwoDocument = R"({"format":"eg-engine-scene","version":2,"objects":[{"id":"9","type":"cube","name":"Legacy v2","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})";
+    Check(eg::DeserializeScene(versionTwoDocument, legacy, &error) &&
+          legacy.Objects()[0].material.baseColor == eg::Material{}.baseColor,
+          "version 2 scenes load with default PBR material values");
+
+    const std::string versionThreeDocument = R"({"format":"eg-engine-scene","version":3,"objects":[{"id":"10","type":"cube","name":"Legacy v3","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},"material":{"color":[0.4,0.5,0.6],"roughness":0.3}}]})";
+    Check(eg::DeserializeScene(versionThreeDocument, legacy, &error) &&
+          legacy.Objects()[0].material.baseColor == eg::Vec3{0.4F, 0.5F, 0.6F} &&
+          legacy.Objects()[0].material.metallic == 0.0F &&
+          legacy.Objects()[0].material.roughness == 0.3F,
+          "version 3 color and roughness migrate into PBR base color defaults");
+
+    Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":4,"objects":[{"id":"11","type":"cube","name":"Invalid","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},"material":{"baseColor":[1,1,1],"metallic":1.5,"roughness":0.5,"emissive":[0,0,0],"normalScale":1,"occlusionStrength":1,"albedoMap":"","normalMap":"","ormMap":"","emissiveMap":"","sourceFile":""}}]})",
+          legacy, &error), "scene format version 4 rejects metallic values outside the unit interval");
 
     const std::size_t originalCount = loaded.Objects().size();
     Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"2","id":"2"}]})", loaded, &error),
@@ -285,6 +799,59 @@ void TestSceneSerialization()
     Check(loaded.Objects().size() == originalCount, "failed load leaves the previous scene unchanged");
     Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":99,"objects":[]})", loaded, &error),
           "unsupported scene format versions are rejected");
+
+    eg::Scene versionFour;
+    const std::string defaultMaterial =
+        R"("material":{"baseColor":[0.28,0.62,0.92],"metallic":0,"roughness":0.5,"emissive":[0,0,0],"normalScale":1,"occlusionStrength":1,"albedoMap":"","normalMap":"","ormMap":"","roughnessMap":"","metallicMap":"","aoMap":"","emissiveMap":"","sourceFile":""})";
+    const std::string versionFourDocument =
+        R"({"format":"eg-engine-scene","version":4,"objects":[{"id":"11","type":"cube","name":"V4 Cube","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + "}] }";
+    Check(eg::DeserializeScene(versionFourDocument, versionFour, &error) &&
+          versionFour.Templates().empty() && versionFour.Objects()[0].templateId == 0,
+          "version 4 scenes load with an empty library and no template links");
+
+    const std::string spherePrototype =
+        R"({"id":"1","templateId":"0","type":"sphere","name":"Sphere","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + "}";
+    const std::string templateEntry =
+        R"({"id":"41","name":"Sphere","prototype":)" + spherePrototype + "}";
+    const std::string versionFiveDocument =
+        R"({"format":"eg-engine-scene","version":5,"objects":[{"id":"7","templateId":"41","type":"sphere","name":"Sphere 1","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + R"(}],"templates":[)" + templateEntry + "]}";
+    eg::Scene versionFive;
+    Check(eg::DeserializeScene(versionFiveDocument, versionFive, &error) &&
+          versionFive.Templates().size() == 1 && versionFive.Templates()[0].id == 41 &&
+          versionFive.Objects()[0].templateId == 41,
+          "version 5 scenes restore library masters and instance links");
+    Check(versionFive.FindOrCreateTemplate(eg::ObjectType::Sphere) == 41,
+          "loading a library reuses its default-shape master instead of duplicating it");
+    Check(versionFive.FindOrCreateTemplate(eg::ObjectType::Cube) > 41,
+          "template IDs allocated after a load never reuse loaded master IDs");
+
+    eg::Scene missingTemplateTarget;
+    missingTemplateTarget.AddObject(eg::ObjectType::Cube);
+    const std::string missingTemplateDocument =
+        R"({"format":"eg-engine-scene","version":5,"objects":[{"id":"7","templateId":"99","type":"sphere","name":"Orphan","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + R"(}],"templates":[]})";
+    Check(!eg::DeserializeScene(missingTemplateDocument, missingTemplateTarget, &error) &&
+          missingTemplateTarget.Objects().size() == 1 && missingTemplateTarget.Templates().empty(),
+          "objects referencing a missing library template are rejected without touching the scene");
+
+    const std::string duplicateTemplateDocument =
+        R"({"format":"eg-engine-scene","version":5,"objects":[],"templates":[)" +
+        templateEntry + "," + templateEntry + "]}";
+    Check(!eg::DeserializeScene(duplicateTemplateDocument, missingTemplateTarget, &error) &&
+          missingTemplateTarget.Objects().size() == 1,
+          "duplicate library template IDs are rejected without touching the scene");
+
+    eg::Scene monotonicTarget;
+    for (int index = 0; index < 6; ++index) monotonicTarget.AddObject(eg::ObjectType::Cube);
+    for (const eg::SceneObject& object : std::vector<eg::SceneObject>(monotonicTarget.Objects()))
+        monotonicTarget.RemoveObject(object.id);
+    Check(eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"3","type":"cube","name":"Small","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})",
+                               monotonicTarget, &error) &&
+          monotonicTarget.AddObject(eg::ObjectType::Sphere).id > 6,
+          "object ID allocation stays monotonic across scene loads");
 
     const auto path = std::filesystem::temp_directory_path() / "eg-engine-scene-smoke.egscene";
     Check(eg::SaveScene(source, path, &error), "scene saves atomically to disk: " + error);
@@ -307,6 +874,16 @@ int main()
     TestEditorInputGuards();
     TestFrameTimeProfiler();
     TestSceneHierarchy();
+    TestObjectTypeNames();
+    TestSceneDuplicate();
+    TestObjectTemplates();
+    TestModelObjects();
+    TestWorldMatrix();
+    TestViewportGroundIntersection();
+    TestModelBoundsAndPicking();
+    TestImageLoading();
+    TestMaterialDocumentsAndOrmPacking();
+    TestFbxImport();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");
@@ -390,6 +967,39 @@ int main()
     Check(history.Redo(scene), "object edit history redoes property edits");
     Check(scene.FindObject(createdId)->name == "Edited Sphere",
           "property redo restores edited name");
+    const eg::SceneObject beforeMaterialEdit = *scene.FindObject(createdId);
+    scene.FindObject(createdId)->material.albedoMap = "textures/new-albedo.png";
+    history.PushObjectEdit(beforeMaterialEdit, *scene.FindObject(createdId));
+    Check(history.Undo(scene) && scene.FindObject(createdId)->material.albedoMap.empty(),
+          "material texture slot replacement is undoable");
+    Check(history.Redo(scene) &&
+          scene.FindObject(createdId)->material.albedoMap == "textures/new-albedo.png",
+          "material texture slot replacement is redoable");
+
+    const eg::SceneObject beforeTemplateEdit = *scene.FindObject(createdId);
+    const std::uint64_t historyTemplateId = scene.FindOrCreateTemplate(eg::ObjectType::Sphere);
+    scene.FindObject(createdId)->templateId = historyTemplateId;
+    history.PushObjectEdit(beforeTemplateEdit, *scene.FindObject(createdId));
+    Check(history.Undo(scene) &&
+          scene.FindObject(createdId)->templateId == beforeTemplateEdit.templateId,
+          "template link edits are undoable");
+    Check(history.Redo(scene) && scene.FindObject(createdId)->templateId == historyTemplateId,
+          "template link edits are redoable");
+
+    eg::Scene libraryScene;
+    eg::editor::EditorHistory libraryHistory;
+    const std::uint64_t libraryTemplateId = libraryScene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const eg::editor::SceneSnapshot beforeInstance = libraryScene.Objects();
+    const std::uint64_t instanceId = libraryScene.Instantiate(libraryTemplateId);
+    libraryHistory.PushSceneSnapshot(beforeInstance, libraryScene.Objects());
+    Check(libraryHistory.Undo(libraryScene) && libraryScene.FindObject(instanceId) == nullptr,
+          "snapshot undo removes a created library instance");
+    Check(libraryScene.FindTemplate(libraryTemplateId) != nullptr,
+          "undoing instance creation keeps the append-only library master");
+    Check(libraryHistory.Redo(libraryScene) &&
+          libraryScene.FindObject(instanceId) != nullptr &&
+          libraryScene.FindObject(instanceId)->templateId == libraryTemplateId,
+          "snapshot redo restores the instance with its template link");
 
     std::cout << "Scene smoke tests passed.\n";
     return EXIT_SUCCESS;

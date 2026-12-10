@@ -1,6 +1,12 @@
 #pragma once
 
+#include <eg/engine/assets/ImageData.hpp>
+#include <eg/engine/assets/ModelData.hpp>
+
 #include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
 
 namespace eg {
 class Scene;
@@ -14,6 +20,23 @@ namespace eg::render {
 
 using NativeWindowHandle = void*;
 using ViewportTextureHandle = void*;
+using TextureHandle = std::uint64_t;
+constexpr TextureHandle InvalidTextureHandle = 0;
+using NativeTextureViewHandle = void*;
+using MeshHandle = std::uint64_t;
+constexpr MeshHandle InvalidMeshHandle = 0;
+using RenderTargetHandle = std::uint64_t;
+constexpr RenderTargetHandle InvalidRenderTargetHandle = 0;
+// The editor's main viewport target; the 2-arg RenderScene renders to it.
+constexpr RenderTargetHandle MainViewportTarget = 0;
+
+// Stable cache identity shared by the editor model cache and the renderer
+// mesh cache for one scene Model object (project-relative path + content hash).
+inline std::string ModelMeshKey(const std::string_view modelPath,
+                                const std::uint64_t modelHash)
+{
+    return std::string(modelPath) + "#" + std::to_string(modelHash);
+}
 
 struct RendererStats {
     std::uint32_t drawCalls = 0;
@@ -32,8 +55,34 @@ public:
     virtual void BeginFrame() = 0;
     virtual void RenderScene(const eg::Scene& scene,
                              const eg::editor::EditorCamera& camera) = 0;
+    // Renders to an offscreen target created with CreateRenderTarget (or to
+    // the main viewport when target == MainViewportTarget).
+    virtual void RenderScene(const eg::Scene& scene,
+                             const eg::editor::EditorCamera& camera,
+                             RenderTargetHandle target) = 0;
+    virtual RenderTargetHandle CreateRenderTarget(std::uint32_t width,
+                                                  std::uint32_t height) = 0;
+    virtual void ResizeRenderTarget(RenderTargetHandle target, std::uint32_t width,
+                                    std::uint32_t height) = 0;
+    virtual void DestroyRenderTarget(RenderTargetHandle target) = 0;
+    virtual ViewportTextureHandle RenderTargetTexture(RenderTargetHandle target) const = 0;
+    // Cache keys are caller-stable asset identities (normally normalized paths).
+    // The renderer caches the GPU resource for the life of the device.
+    virtual TextureHandle UploadTexture(std::string_view cacheKey,
+                                        const eg::ImageData& image, bool srgb) = 0;
+    virtual NativeTextureViewHandle TextureView(TextureHandle texture) const = 0;
+    virtual void ReleaseTexture(TextureHandle texture) = 0;
+    // Uploads CPU model data under a caller-stable cache key (see ModelMeshKey).
+    // Repeated uploads of the same key return the existing GPU mesh.
+    virtual MeshHandle UploadMesh(std::string_view cacheKey,
+                                  const eg::ModelData& model) = 0;
+    virtual void ReleaseMesh(MeshHandle mesh) = 0;
+    virtual bool HasMesh(std::string_view cacheKey) const = 0;
     virtual void EndFrame() = 0;
     virtual void Shutdown() = 0;
+    // Directory that relative texture paths without a material source file
+    // resolve against (the scene file's directory). Empty clears it.
+    virtual void SetAssetBasePath(const std::filesystem::path& path) = 0;
 
     virtual ViewportTextureHandle ViewportTexture() const = 0;
     virtual const char* ActiveBackend() const = 0;

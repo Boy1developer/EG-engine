@@ -1,19 +1,143 @@
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/NativeFileDialog.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/assets/ImageData.hpp>
+#include <eg/engine/assets/MaterialSerializer.hpp>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <unordered_set>
 
 namespace eg::editor {
 namespace {
+
+constexpr FileDialogFilter kModelFilters[] = {
+    {L"FBX Models", L"*.fbx"}, {L"All Files", L"*.*"}};
+constexpr FileDialogFilter kMaterialFilters[] = {
+    {L"EG Engine Materials", L"*.egmat"},
+    {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"},
+    {L"All Files", L"*.*"}};
+constexpr FileDialogFilter kTextureFilters[] = {
+    {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
+
+bool IsTextureSlot(const FileDialogPurpose purpose)
+{
+    return purpose >= FileDialogPurpose::ReplaceAlbedoMap &&
+           purpose <= FileDialogPurpose::ReplaceEmissiveMap;
+}
+
+std::string PathToUtf8(const std::filesystem::path& path)
+{
+    const std::u8string text = path.generic_u8string();
+    return {reinterpret_cast<const char*>(text.data()), text.size()};
+}
+
+std::filesystem::path Utf8Path(const std::string& value)
+{
+    const auto* begin = reinterpret_cast<const char8_t*>(value.data());
+    return std::filesystem::path(std::u8string(begin, begin + value.size()));
+}
+
+std::string LeafName(const std::string& utf8Path)
+{
+    const std::size_t separator = utf8Path.find_last_of("/\\");
+    return separator == std::string::npos ? utf8Path
+                                          : utf8Path.substr(separator + 1);
+}
+
+// Copies the FBX and its textures into <sceneDir>/assets/models/ and rewrites
+// material slot paths to project-relative ones. Embedded textures are written
+// from the imported bytes. Missing textures keep their original path value.
+bool CopyModelAssetsForImport(const ModelImportDialog& dialog,
+                              const std::filesystem::path& sceneDirectory,
+                              std::string& relativeModelPath,
+                              std::vector<Material>& slots, std::string* error)
+{
+    slots = dialog.MaterialSlots();
+    const std::filesystem::path sourcePath = dialog.SourcePath();
+    const std::filesystem::path modelsDir = sceneDirectory / "assets" / "models";
+    const std::filesystem::path texturesDir = modelsDir / "textures";
+    std::error_code copyError;
+    std::filesystem::create_directories(modelsDir, copyError);
+    if (copyError) {
+        if (error != nullptr) *error = "Could not create the models folder: " + copyError.message();
+        return false;
+    }
+    std::filesystem::copy_file(sourcePath, modelsDir / sourcePath.filename(),
+                               std::filesystem::copy_options::overwrite_existing, copyError);
+    if (copyError) {
+        if (error != nullptr) *error = "Could not copy the model file: " + copyError.message();
+        return false;
+    }
+    relativeModelPath = PathToUtf8(std::filesystem::path("assets") / "models" /
+                                   sourcePath.filename());
+
+    const auto copyTexture = [&dialog, &texturesDir](std::string& field,
+                                                    const Material& slot) {
+        if (field.empty()) return false;
+        const std::string leaf = LeafName(field);
+        if (leaf.empty()) return false;
+        const std::filesystem::path destination = texturesDir / Utf8Path(leaf);
+        std::error_code textureError;
+        bool copied = false;
+        std::filesystem::path source = Utf8Path(field);
+        if (source.is_relative() && !slot.sourceFile.empty()) {
+            const std::filesystem::path besideMaterial =
+                Utf8Path(slot.sourceFile).parent_path() / source;
+            if (std::filesystem::is_regular_file(besideMaterial, textureError))
+                source = besideMaterial;
+        }
+        if (std::filesystem::is_regular_file(source, textureError)) {
+            std::filesystem::create_directories(texturesDir, textureError);
+            std::filesystem::copy_file(source, destination,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       textureError);
+            copied = !textureError;
+        }
+        if (!copied) {
+            for (const EmbeddedTexture& embedded : dialog.Data().embeddedTextures) {
+                if (embedded.name != field) continue;
+                std::error_code directoryError;
+                std::filesystem::create_directories(texturesDir, directoryError);
+                std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+                output.write(reinterpret_cast<const char*>(embedded.contents.data()),
+                             static_cast<std::streamsize>(embedded.contents.size()));
+                copied = static_cast<bool>(output);
+                break;
+            }
+        }
+        if (copied)
+            field = PathToUtf8(std::filesystem::path("assets") / "models" / "textures" /
+                               Utf8Path(leaf));
+        return copied;
+    };
+    for (Material& slot : slots) {
+        std::string* fields[] = {&slot.albedoMap, &slot.normalMap, &slot.ormMap,
+                                 &slot.roughnessMap, &slot.metallicMap, &slot.aoMap,
+                                 &slot.emissiveMap};
+        int textureCount = 0;
+        int copiedCount = 0;
+        for (std::string* field : fields) {
+            if (!field->empty()) ++textureCount;
+            if (copyTexture(*field, slot)) ++copiedCount;
+        }
+        // When every texture now lives in the project, the original .egmat
+        // location must no longer anchor relative resolution in the renderer.
+        if (textureCount > 0 && copiedCount == textureCount)
+            slot.sourceFile.clear();
+    }
+    return true;
+}
 
 std::filesystem::path RecentScenesStoragePath()
 {
@@ -62,6 +186,18 @@ private:
     bool m_hasPrevious = false;
 };
 
+// Keyboard-editable numeric field: click and type a value (Enter or losing
+// focus commits, Up/Down step it). Clamps to [minimum, maximum] on commit.
+bool NumericFloat(const char* label, float& value, const float step,
+                  const float minimum, const float maximum, const char* format = "%.3f")
+{
+    const bool changed = ImGui::InputFloat(label, &value, step, step * 10.0F, format);
+    const float clamped = (std::clamp)(value, minimum, maximum);
+    const bool clampedChanged = clamped != value;
+    value = clamped;
+    return changed || clampedChanged;
+}
+
 bool DrawVec3(const char* label, float values[3], bool& activated, bool& committed)
 {
     bool changed = false;
@@ -71,13 +207,29 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
     ImGui::TextUnformatted(label);
     ImGui::TableSetColumnIndex(1);
     constexpr const char* axes[] = {"X", "Y", "Z"};
-    const float itemWidth = (ImGui::GetContentRegionAvail().x - 8.0F) / 3.0F;
+    constexpr ImVec4 axisColors[] = {{0.9F, 0.3F, 0.3F, 1.0F},
+                                     {0.35F, 0.8F, 0.4F, 1.0F},
+                                     {0.35F, 0.55F, 1.0F, 1.0F}};
+    const float axisLabelWidth = ImGui::CalcTextSize("X").x;
+    const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float itemWidth =
+        (std::max)((ImGui::GetContentRegionAvail().x - 3.0F * axisLabelWidth -
+                    5.0F * itemSpacing) /
+                       3.0F,
+                   10.0F);
     for (int axis = 0; axis < 3; ++axis) {
         if (axis != 0)
-            ImGui::SameLine(0.0F, 4.0F);
+            ImGui::SameLine(0.0F, itemSpacing);
         ImGui::PushID(axis);
+        // Unity-style colored axis letter before a plain numeric field
+        // (hidden label, no steppers crowding the narrow panel).
+        ImGui::PushStyleColor(ImGuiCol_Text, axisColors[axis]);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(axes[axis]);
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.0F, 2.0F);
         ImGui::SetNextItemWidth(itemWidth);
-        changed |= ImGui::DragFloat(axes[axis], &values[axis], 0.1F, 0.0F, 0.0F, "%.2f");
+        changed |= ImGui::InputFloat("##axis", &values[axis], 0.0F, 0.0F, "%.2f");
         activated |= ImGui::IsItemActivated();
         committed |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopID();
@@ -87,6 +239,155 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
 }
 
 } // namespace
+
+void EditorPanels::QueueFileDialog(const FileDialogPurpose purpose)
+{
+    m_pendingFileDialogs.push_back(purpose);
+}
+
+void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene& scene)
+{
+    ProcessOnePendingAction(ownerWindow);
+    ApplyMaterialDialogResults(scene);
+    ApplyImportMaterialResults();
+}
+
+void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
+{
+    if (m_pendingFileDialogs.empty())
+        return;
+    const FileDialogPurpose purpose = m_pendingFileDialogs.front();
+    m_pendingFileDialogs.pop_front();
+    const bool importingModel = purpose == FileDialogPurpose::ImportFbx;
+    const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
+        : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
+                                 : std::span<const FileDialogFilter>(kMaterialFilters);
+    const std::wstring_view title = importingModel ? L"Import FBX Model"
+                                                   : L"Choose Material or Texture";
+    m_fileDialogResults.push_back({purpose, OpenFileDialog(ownerWindow, title, filters)});
+}
+
+void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
+{
+    while (!m_fileDialogResults.empty() &&
+           m_fileDialogResults.front().purpose != FileDialogPurpose::ImportFbx &&
+           m_fileDialogResults.front().purpose !=
+               FileDialogPurpose::ReplaceImportMaterial) {
+        const auto result = TakeFileDialogResult();
+        if (!result || !result->path) continue;
+        SceneObject* object = scene.FindObject(m_pendingMaterialObjectId);
+        if (object == nullptr) {
+            SetStatus("Material change cancelled because the target object no longer exists");
+            continue;
+        }
+        const SceneObject before = *object;
+        std::string error;
+        const std::string selectedPath = PathToUtf8(*result->path);
+        const int slotIndex = m_pendingMaterialSlot;
+        m_pendingMaterialSlot = -1;
+        Material* target = &object->material;
+        if (slotIndex >= 0) {
+            if (slotIndex >= static_cast<int>(object->materialSlots.size())) {
+                SetStatus("Material change cancelled because the material slot no longer exists");
+                continue;
+            }
+            target = &object->materialSlots[static_cast<std::size_t>(slotIndex)];
+        }
+        bool changed = false;
+        if (result->purpose == FileDialogPurpose::ReplaceMaterial) {
+            std::string extension = result->path->extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
+            if (extension == ".egmat") {
+                MaterialDocument document;
+                if (!LoadMaterial(*result->path, document, &error)) {
+                    SetStatus("Could not replace material: " + error);
+                    continue;
+                }
+                document.material.sourceFile = selectedPath;
+                *target = std::move(document.material);
+            } else {
+                ImageData image;
+                if (!LoadImage(*result->path, image, &error)) {
+                    SetStatus("Could not use image as an albedo texture: " + error);
+                    continue;
+                }
+                Material material;
+                material.albedoMap = selectedPath;
+                *target = std::move(material);
+            }
+            changed = true;
+        } else if (IsTextureSlot(result->purpose)) {
+            ImageData image;
+            if (!LoadImage(*result->path, image, &error)) {
+                SetStatus("Could not replace texture: " + error);
+                continue;
+            }
+            switch (result->purpose) {
+            case FileDialogPurpose::ReplaceAlbedoMap:
+                target->albedoMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceNormalMap:
+                target->normalMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceOrmMap:
+                target->ormMap = selectedPath;
+                target->roughnessMap.clear();
+                target->metallicMap.clear();
+                target->aoMap.clear();
+                break;
+            case FileDialogPurpose::ReplaceRoughnessMap:
+                target->ormMap.clear();
+                target->roughnessMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceMetallicMap:
+                target->ormMap.clear();
+                target->metallicMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceAoMap:
+                target->ormMap.clear();
+                target->aoMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceEmissiveMap:
+                target->emissiveMap = selectedPath;
+                break;
+            default: break;
+            }
+            changed = true;
+        }
+        if (changed) {
+            if (!m_runtimeSession.IsPlaying()) m_history.PushObjectEdit(before, *object);
+            SetStatus("Material updated for " + object->name);
+        }
+    }
+    m_pendingMaterialObjectId = 0;
+    m_pendingMaterialSlot = -1;
+}
+
+void EditorPanels::ApplyImportMaterialResults()
+{
+    while (!m_fileDialogResults.empty() &&
+           m_fileDialogResults.front().purpose == FileDialogPurpose::ReplaceImportMaterial) {
+        const auto result = TakeFileDialogResult();
+        const int slotIndex = m_pendingImportMaterialSlot;
+        m_pendingImportMaterialSlot = -1;
+        if (!result || !result->path) continue;
+        std::string error;
+        if (!m_importDialog.ApplyMaterialFile(*result->path, slotIndex, &error))
+            SetStatus("Could not replace preview material: " + error);
+        else
+            SetStatus("Material updated in the model preview");
+    }
+}
+
+std::optional<FileDialogResult> EditorPanels::TakeFileDialogResult()
+{
+    if (m_fileDialogResults.empty())
+        return std::nullopt;
+    FileDialogResult result = std::move(m_fileDialogResults.front());
+    m_fileDialogResults.pop_front();
+    return result;
+}
 
 void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
 {
@@ -168,6 +469,19 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::PopStyleVar();
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    if (!m_importDialog.IsOpen() && !m_fileDialogResults.empty() &&
+        m_fileDialogResults.front().purpose == FileDialogPurpose::ImportFbx) {
+        if (const auto result = TakeFileDialogResult(); result && result->path)
+            m_importDialog.BeginImport(*result->path);
+    }
+    m_importDialog.Draw(renderer, m_modelCache);
+    if (const auto slot = m_importDialog.TakeReplaceMaterialRequest(); slot) {
+        m_pendingImportMaterialSlot = *slot;
+        QueueFileDialog(FileDialogPurpose::ReplaceImportMaterial);
+    }
+    if (m_importDialog.ConsumeApplyRequest())
+        ApplyModelImport(scene);
 }
 
 void EditorPanels::DrawSceneToolbar(Scene& scene)
@@ -333,6 +647,8 @@ void EditorPanels::DrawConsole(const float height)
 void EditorPanels::DrawObjectList(Scene& scene)
 {
     ImGui::BeginChild("ObjectsPanel", ImVec2(0.0F, 0.0F), ImGuiChildFlags_Borders);
+    if (ImGui::BeginTabBar("ObjectsLibraryTabs")) {
+    if (ImGui::BeginTabItem("Objects")) {
 
     ImGui::TextUnformatted("Objects");
     if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {
@@ -341,16 +657,27 @@ void EditorPanels::DrawObjectList(Scene& scene)
             const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
             const SceneSnapshot before = scene.Objects();
             if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, scene.Objects());
+        } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
+                   payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+            const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
+            const SceneSnapshot before = scene.Objects();
+            const std::uint64_t id = scene.Instantiate(templateId);
+            if (id != 0) {
+                m_history.PushSceneSnapshot(before, scene.Objects());
+                m_selectedObjectId = id;
+                m_selectedObjectIds = {id};
+            }
         }
         ImGui::EndDragDropTarget();
     }
     ImGui::Separator();
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
         if (ImGui::BeginMenu("Add Object")) {
+        if (ImGui::BeginMenu("Default Shapes")) {
             const auto addObject = [this, &scene](const ObjectType type) {
                 const SceneSnapshot before = scene.Objects();
-                // Copy the id by value; AddObject can reallocate the object list.
-                const std::uint64_t id = scene.AddObject(type).id;
+                const std::uint64_t templateId = scene.FindOrCreateTemplate(type);
+                const std::uint64_t id = scene.Instantiate(templateId);
                 if (!m_runtimeSession.IsPlaying())
                     m_history.PushSceneSnapshot(before, scene.Objects());
                 m_selectedObjectId = id;
@@ -368,11 +695,16 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 addObject(ObjectType::Cylinder);
             ImGui::EndMenu();
         }
+        if (ImGui::MenuItem("3D Model...", nullptr, false,
+                            !m_runtimeSession.IsPlaying() && !m_importDialog.IsOpen()))
+            QueueFileDialog(FileDialogPurpose::ImportFbx);
+        ImGui::EndMenu();
+        }
         ImGui::EndPopup();
     }
 
-    ImGui::TextDisabled("Right-click to add an object");
-    ImGui::TextDisabled("Ctrl/Shift-click to select multiple");
+    ImGui::TextWrapped("Right-click to add an object");
+    ImGui::TextWrapped("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
     const auto drawTree = [this, &scene](auto&& self, const std::uint64_t parentId,
                                          const int depth,
@@ -411,9 +743,12 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 }
             }
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                const float radius = 0.5F * (std::max)({std::abs(object.transform.scale.x),
-                    std::abs(object.transform.scale.y), std::abs(object.transform.scale.z)});
-                m_camera.Focus(object.transform.position, radius);
+                Vec3 boundsCenter{};
+                float boundsRadius = 0.5F;
+                if (WorldBounds(object, MakeBoundsProvider(), boundsCenter, boundsRadius))
+                    m_camera.Focus(boundsCenter, boundsRadius);
+                else
+                    m_camera.Focus(object.transform.position, 0.5F);
             }
             if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
                 ImGui::SetDragDropPayload("EG_SCENE_OBJECT", &object.id, sizeof(object.id));
@@ -429,6 +764,16 @@ void EditorPanels::DrawObjectList(Scene& scene)
                         m_history.PushSceneSnapshot(before, scene.Objects());
                     else
                         SetStatus("Cannot parent an object to itself or one of its descendants");
+                } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
+                           payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+                    const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
+                    const SceneSnapshot before = scene.Objects();
+                    const std::uint64_t id = scene.Instantiate(templateId);
+                    if (id != 0) {
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_selectedObjectId = id;
+                        m_selectedObjectIds = {id};
+                    }
                 }
                 ImGui::EndDragDropTarget();
             }
@@ -439,7 +784,188 @@ void EditorPanels::DrawObjectList(Scene& scene)
     };
     std::unordered_set<std::uint64_t> visited;
     drawTree(drawTree, 0, 0, visited);
+    ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Library")) {
+        ImGui::TextUnformatted("Masters");
+        ImGui::Separator();
+        for (std::size_t index = 0; index < scene.Templates().size();) {
+            const ObjectTemplate item = scene.Templates()[index];
+            const std::size_t instanceCount = static_cast<std::size_t>(std::count_if(
+                scene.Objects().begin(), scene.Objects().end(), [&item](const SceneObject& object) {
+                    return object.templateId == item.id;
+                }));
+            ImGui::PushID(static_cast<int>(item.id & 0x7fffffff));
+            const std::string label = item.name + "  (" + std::to_string(instanceCount) + ")";
+            const bool activated = ImGui::Selectable(label.c_str());
+            if (activated && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                const SceneSnapshot before = scene.Objects();
+                const std::uint64_t id = scene.Instantiate(item.id);
+                if (id != 0) {
+                    if (!m_runtimeSession.IsPlaying())
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_selectedObjectId = id;
+                    m_selectedObjectIds = {id};
+                }
+            }
+            if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
+                const std::uint64_t templateId = item.id;
+                ImGui::SetDragDropPayload("EG_LIBRARY_TEMPLATE", &templateId,
+                                          sizeof(templateId));
+                ImGui::TextUnformatted(item.name.c_str());
+                ImGui::EndDragDropSource();
+            }
+            bool removeTemplate = false;
+            const std::string popupId = "LibraryTemplateContext" + std::to_string(item.id);
+            if (ImGui::BeginPopupContextItem(popupId.c_str(), ImGuiPopupFlags_MouseButtonRight)) {
+                if (ImGui::MenuItem("Add to Scene")) {
+                    const SceneSnapshot before = scene.Objects();
+                    const std::uint64_t id = scene.Instantiate(item.id);
+                    if (id != 0) {
+                        if (!m_runtimeSession.IsPlaying())
+                            m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_selectedObjectId = id;
+                        m_selectedObjectIds = {id};
+                    }
+                }
+                if (ImGui::MenuItem("Remove from Library", nullptr, false,
+                                    instanceCount == 0))
+                    removeTemplate = true;
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            if (removeTemplate) {
+                scene.Templates().erase(scene.Templates().begin() +
+                                        static_cast<std::ptrdiff_t>(index));
+                // Masters stay append-only while undo snapshots exist: restoring
+                // a snapshot could resurrect instances of the removed master.
+                // Removal is therefore not undoable and clears history (as load does).
+                m_history.Clear();
+                m_propertyEditActive = false;
+                continue;
+            }
+            ++index;
+        }
+        ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+    }
     ImGui::EndChild();
+}
+
+std::filesystem::path EditorPanels::ResolveModelPath(const SceneObject& object) const
+{
+    std::filesystem::path modelPath = Utf8Path(object.modelPath);
+    if (modelPath.is_absolute()) return modelPath;
+    const std::filesystem::path sceneDirectory =
+        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    return sceneDirectory.empty() ? modelPath : sceneDirectory / modelPath;
+}
+
+void EditorPanels::EnsureModelsUploaded(const Scene& scene,
+                                        eg::render::IRenderer& renderer)
+{
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.type != ObjectType::Model) continue;
+        std::string error;
+        if (m_modelCache.EnsureUploaded(object, ResolveModelPath(object), renderer, &error))
+            continue;
+        const std::string key =
+            eg::render::ModelMeshKey(object.modelPath, object.modelHash);
+        if (m_reportedMissingModels.insert(key).second) {
+            SetStatus("Could not load model '" + object.modelPath + "': " + error +
+                      " (showing placeholder)");
+        }
+    }
+}
+
+void EditorPanels::ApplyModelImport(Scene& scene)
+{
+    WriteStartupLog(L"Model import apply: started.");
+    ModelImportDialog& dialog = m_importDialog;
+    if (m_runtimeSession.IsPlaying()) {
+        SetStatus("Cannot apply model changes while Play is active.");
+        return;
+    }
+    const auto uniqueName = [&scene](const std::string& desired,
+                                     const std::uint64_t ignoreId) {
+        std::string base = desired.empty() ? std::string("Model") : desired;
+        std::string candidate = base;
+        int suffix = 2;
+        while (std::any_of(scene.Objects().begin(), scene.Objects().end(),
+                           [&](const SceneObject& object) {
+                               return object.id != ignoreId && object.name == candidate;
+                           })) {
+            candidate = base + " (" + std::to_string(suffix++) + ")";
+        }
+        return candidate;
+    };
+
+    if (dialog.Mode() == ModelImportMode::Edit) {
+        // P7: re-find by id (never hold the pointer across edits), preserve the
+        // scene position, and record exactly one object-edit undo step.
+        SceneObject* object = scene.FindObject(dialog.TargetObjectId());
+        if (object == nullptr) {
+            SetStatus("Edit cancelled because the object no longer exists.");
+            dialog.Close();
+            return;
+        }
+        const SceneObject before = *object;
+        const Vec3 position = object->transform.position;
+        object->name = uniqueName(dialog.Name(), object->id);
+        object->transform.rotation = dialog.Rotation();
+        object->transform.scale = dialog.Size();
+        object->transform.position = position;
+        object->materialSlots = dialog.MaterialSlots();
+        m_history.PushObjectEdit(before, *object);
+        const std::string editedName = object->name;
+        dialog.Close();
+        WriteStartupLog(L"Model edit apply: finished.");
+        SetStatus("Updated model '" + editedName + "'");
+        return;
+    }
+
+    const std::filesystem::path sceneDirectory =
+        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    std::string relativeModelPath;
+    std::vector<Material> slots;
+    std::string error;
+    if (!CopyModelAssetsForImport(dialog, sceneDirectory, relativeModelPath, slots,
+                                  &error)) {
+        SetStatus("Could not import model: " + error);
+        return;
+    }
+    WriteStartupLog(L"Model import apply: assets copied.");
+
+    SceneObject prototype;
+    prototype.type = ObjectType::Model;
+    prototype.name = dialog.Name();
+    prototype.modelPath = relativeModelPath;
+    prototype.modelHash = dialog.SourceHash();
+    prototype.materialSlots = slots;
+    const std::uint64_t templateId = scene.FindOrCreateTemplate(prototype);
+
+    const SceneSnapshot before = scene.Objects();
+    const std::uint64_t instanceId = scene.Instantiate(templateId);
+    SceneObject* instance = scene.FindObject(instanceId);
+    if (instance == nullptr) {
+        SetStatus("Could not create the imported model instance.");
+        return;
+    }
+    instance->name = uniqueName(dialog.Name(), instanceId);
+    instance->modelPath = relativeModelPath;
+    instance->materialSlots = slots;
+    instance->transform.rotation = dialog.Rotation();
+    instance->transform.scale = dialog.Size();
+    instance->transform.position = {};
+    m_history.PushSceneSnapshot(before, scene.Objects());
+    m_selectedObjectId = instanceId;
+    m_selectedObjectIds = {instanceId};
+    const std::string importedName = instance->name;
+    WriteStartupLog(L"Model import apply: instance created.");
+    dialog.Close();
+    WriteStartupLog(L"Model import apply: finished.");
+    SetStatus("Imported model '" + importedName + "'");
 }
 
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
@@ -498,19 +1024,19 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     viewOptions.Record();
     if (ImGui::BeginPopup("CameraSettingsPopup")) {
         CameraSettings& settings = m_camera.Settings();
-        ImGui::DragFloat("Speed", &settings.moveSpeed, 0.1F, 0.1F, 500.0F);
-        ImGui::DragFloat("Acceleration", &settings.acceleration, 0.1F, 0.1F, 100.0F);
+        NumericFloat("Speed", settings.moveSpeed, 0.1F, 0.1F, 500.0F);
+        NumericFloat("Acceleration", settings.acceleration, 0.1F, 0.1F, 100.0F);
         ImGui::Checkbox("Smoothing", &settings.smoothing);
-        ImGui::DragFloat("Field of view", &settings.fieldOfViewDegrees, 0.5F, 10.0F, 120.0F);
-        ImGui::DragFloat("Near clip", &settings.nearClip, 0.01F, 0.01F, 10.0F);
-        ImGui::DragFloat("Far clip", &settings.farClip, 1.0F, 10.0F, 10000.0F);
+        NumericFloat("Field of view", settings.fieldOfViewDegrees, 0.5F, 10.0F, 120.0F);
+        NumericFloat("Near clip", settings.nearClip, 0.01F, 0.01F, 10.0F);
+        NumericFloat("Far clip", settings.farClip, 1.0F, 10.0F, 10000.0F);
         settings.nearClip = (std::max)(settings.nearClip, 0.01F);
         settings.farClip = (std::max)(settings.farClip, settings.nearClip + 0.01F);
-        ImGui::DragFloat("Orthographic size", &settings.orthographicSize, 0.1F, 0.05F, 10000.0F);
+        NumericFloat("Orthographic size", settings.orthographicSize, 0.1F, 0.05F, 10000.0F);
         ImGui::Checkbox("Invert X", &settings.invertX);
         ImGui::Checkbox("Invert Y", &settings.invertY);
-        ImGui::DragFloat("Orbit sensitivity", &settings.orbitSensitivity, 0.001F, 0.001F, 0.1F);
-        ImGui::DragFloat("Pan sensitivity", &settings.panSensitivity, 0.01F, 0.01F, 10.0F);
+        NumericFloat("Orbit sensitivity", settings.orbitSensitivity, 0.001F, 0.001F, 0.1F, "%.4f");
+        NumericFloat("Pan sensitivity", settings.panSensitivity, 0.01F, 0.01F, 10.0F);
         if (ImGui::Button("Reset Camera")) m_camera.Reset();
         ImGui::EndPopup();
     }
@@ -519,10 +1045,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     viewOptions.Record();
     if (ImGui::BeginPopup("SnapSettingsPopup")) {
         ImGui::Checkbox("Enable snap", &m_snapEnabled);
-        ImGui::DragFloat("Gizmo size", &m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F);
-        ImGui::DragFloat("Move", &m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
-        ImGui::DragFloat("Rotate", &m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F);
-        ImGui::DragFloat("Scale", &m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
+        NumericFloat("Gizmo size", m_gizmoSettings.screenSize, 0.005F, 0.03F, 0.3F, "%.4f");
+        NumericFloat("Move", m_gizmoSettings.moveSnap, 0.05F, 0.01F, 100.0F);
+        NumericFloat("Rotate", m_gizmoSettings.rotateSnapDegrees, 1.0F, 1.0F, 180.0F, "%.1f");
+        NumericFloat("Scale", m_gizmoSettings.scaleSnap, 0.01F, 0.01F, 10.0F);
         ImGui::EndPopup();
     }
     const ImVec2 size = ImGui::GetContentRegionAvail();
@@ -561,9 +1087,13 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (cameraInputAllowed) {
             if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_F) && m_selectedObjectId != 0) {
                 if (const SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
-                    const float radius = 0.5F * (std::max)({std::abs(selected->transform.scale.x),
-                        std::abs(selected->transform.scale.y), std::abs(selected->transform.scale.z)});
-                    m_camera.Focus(selected->transform.position, radius);
+                    Vec3 boundsCenter{};
+                    float boundsRadius = 0.5F;
+                    if (WorldBounds(*selected, MakeBoundsProvider(), boundsCenter,
+                                    boundsRadius))
+                        m_camera.Focus(boundsCenter, boundsRadius);
+                    else
+                        m_camera.Focus(selected->transform.position, 0.5F);
                 }
             }
             if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P))
@@ -579,17 +1109,15 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
-                if (SceneObject* original = scene.FindObject(m_selectedObjectId)) {
+                if (scene.FindObject(m_selectedObjectId) != nullptr) {
                     const SceneSnapshot before = scene.Objects();
-                    const ObjectType type = original->type;
-                    const Transform transform = original->transform;
-                    SceneObject& copy = scene.AddObject(type);
-                    copy.transform = transform;
-                    copy.transform.position.x += 1.0F;
-                    if (!m_runtimeSession.IsPlaying())
+                    const std::uint64_t copyId = scene.DuplicateObject(m_selectedObjectId);
+                    if (copyId != 0 && !m_runtimeSession.IsPlaying())
                         m_history.PushSceneSnapshot(before, scene.Objects());
-                    m_selectedObjectId = copy.id;
-                    m_selectedObjectIds = {copy.id};
+                    if (copyId != 0) {
+                        m_selectedObjectId = copyId;
+                        m_selectedObjectIds = {copyId};
+                    }
                 }
             }
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
@@ -609,9 +1137,31 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         viewport.UpdateCameraState(m_camera, size.x, size.y);
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
+        renderer.SetAssetBasePath(
+            std::filesystem::path(std::string(m_scenePath)).parent_path());
+        EnsureModelsUploaded(scene, renderer);
         renderer.RenderScene(scene, m_camera);
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
         ImGui::Image(textureId, size);
+        if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
+                payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
+                const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
+                const SceneSnapshot before = scene.Objects();
+                const std::uint64_t id = scene.Instantiate(templateId);
+                if (SceneObject* object = scene.FindObject(id)) {
+                    Vec3 groundPosition{};
+                    if (viewport.IntersectGroundPlane(io.MousePos.x, io.MousePos.y,
+                            viewportPosition.x, viewportPosition.y, size.x, size.y,
+                            groundPosition))
+                        object->transform.position = groundPosition;
+                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_selectedObjectId = id;
+                    m_selectedObjectIds = {id};
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
         const bool viewportImageHovered = ImGui::IsItemHovered();
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         drawList->PushClipRect(viewportPosition, viewportBottomRight, true);
@@ -779,7 +1329,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     }
                     for (const std::uint64_t id : viewport.SelectInRectangle(
                              scene, boxMin.x, boxMin.y, boxMax.x, boxMax.y,
-                             viewportPosition.x, viewportPosition.y, size.x, size.y)) {
+                             viewportPosition.x, viewportPosition.y, size.x, size.y,
+                             MakeBoundsProvider())) {
                         if (std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), id) ==
                             m_selectedObjectIds.end())
                             m_selectedObjectIds.push_back(id);
@@ -788,7 +1339,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         m_selectedObjectId = m_selectedObjectIds.back();
                 } else {
                     const std::uint64_t hit = viewport.Pick(scene, current.x, current.y,
-                        viewportPosition.x, viewportPosition.y, size.x, size.y);
+                        viewportPosition.x, viewportPosition.y, size.x, size.y,
+                        MakeBoundsProvider());
                     if (m_boxSelectionAdditive) {
                         const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
                         if (hit != 0 && it == m_selectedObjectIds.end()) {
@@ -850,6 +1402,18 @@ void EditorPanels::DrawProperties(Scene& scene)
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
 
+    if (object->type == ObjectType::Model) {
+        ImGui::BeginDisabled(m_runtimeSession.IsPlaying() || m_importDialog.IsOpen());
+        if (ImGui::Button("Edit Object")) {
+            const SceneObject dialogObject = *object;
+            m_importDialog.BeginEdit(dialogObject, ResolveModelPath(dialogObject));
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+            m_runtimeSession.IsPlaying())
+            ImGui::SetTooltip("Cannot edit objects while playing");
+    }
+
     ImGui::SeparatorText("Transform");
     if (ImGui::BeginTable("TransformFields", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 72.0F);
@@ -871,16 +1435,151 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::EndTable();
     }
     ImGui::SeparatorText("Material");
-    float materialColor[] = {object->material.color.x, object->material.color.y,
-                             object->material.color.z};
-    if (ImGui::ColorEdit3("Color", materialColor))
-        object->material.color = {materialColor[0], materialColor[1], materialColor[2]};
-    editActivated |= ImGui::IsItemActivated();
-    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
-    ImGui::SliderFloat("Roughness", &object->material.roughness, 0.0F, 1.0F, "%.2f");
-    editActivated |= ImGui::IsItemActivated();
-    editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    bool clearedTexture = false;
+    const auto textureSlot = [this, object, &clearedTexture](
+                                 const char* label, const char* id, std::string& path,
+                                 const FileDialogPurpose purpose, const int slotIndex) {
+        ImGui::PushID(id);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(92.0F);
+        // Responsive row: budget the filename text from the actually
+        // available panel width so it truncates instead of overlapping
+        // the buttons, which stay anchored to the right edge at any
+        // panel width / screen resolution.
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+        const float framePaddingX2 = ImGui::GetStyle().FramePadding.x * 2.0F;
+        const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+        const float replaceWidth = ImGui::CalcTextSize("...").x + framePaddingX2;
+        const float removeWidth =
+            path.empty() ? 0.0F
+                         : ImGui::CalcTextSize("X").x + framePaddingX2 + itemSpacing;
+        const float buttonsWidth = replaceWidth + removeWidth;
+        const std::size_t separator = path.find_last_of("/\\");
+        std::string display = path.empty()
+                                  ? "None"
+                                  : path.substr(separator == std::string::npos
+                                                    ? 0
+                                                    : separator + 1);
+        const float textBudget =
+            (std::max)(availableWidth - buttonsWidth - itemSpacing, 10.0F);
+        bool truncated = false;
+        while (display.size() > 3 &&
+               ImGui::CalcTextSize((".." + display).c_str()).x > textBudget) {
+            display.erase(0, 1);
+            truncated = true;
+        }
+        if (truncated) display = ".." + display;
+        if (ImGui::CalcTextSize(display.c_str()).x > textBudget) display = "..";
+        ImGui::TextDisabled("%s", display.c_str());
+        if (!path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonsWidth);
+        if (ImGui::SmallButton("...")) {
+            m_pendingMaterialObjectId = object->id;
+            m_pendingMaterialSlot = slotIndex;
+            QueueFileDialog(purpose);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Replace texture");
+        if (!path.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X")) {
+                path.clear();
+                clearedTexture = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove texture");
+        }
+        ImGui::PopID();
+    };
+    // Unity-style slider + numeric box on one row for 0..1 material values.
+    const auto sliderNumeric = [&](const char* label, float& value) {
+        ImGui::PushID(label);
+        // Responsive split of the actually available width between the
+        // slider, the numeric field, and its label, so nothing is clipped
+        // at any panel width or screen resolution.
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+        const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+        const float labelWidth = ImGui::CalcTextSize(label).x;
+        float inputWidth = (std::min)(availableWidth * 0.30F, 84.0F);
+        float sliderWidth =
+            availableWidth - inputWidth - labelWidth - itemSpacing * 2.0F;
+        if (sliderWidth < 40.0F) {
+            sliderWidth = 40.0F;
+            inputWidth = (std::max)(availableWidth - sliderWidth - labelWidth -
+                                        itemSpacing * 2.0F,
+                                    24.0F);
+        }
+        ImGui::SetNextItemWidth(sliderWidth);
+        ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, "%.2f");
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(inputWidth);
+        ImGui::InputFloat(label, &value, 0.0F, 0.0F, "%.2f");
+        value = (std::clamp)(value, 0.0F, 1.0F);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::PopID();
+    };
+    const auto drawMaterial = [&](Material& material, const int slotIndex) {
+        ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+        if (ImGui::Button("Replace Material...")) {
+            m_pendingMaterialObjectId = object->id;
+            m_pendingMaterialSlot = slotIndex;
+            QueueFileDialog(FileDialogPurpose::ReplaceMaterial);
+        }
+        textureSlot("Albedo", "albedo", material.albedoMap,
+                    FileDialogPurpose::ReplaceAlbedoMap, slotIndex);
+        textureSlot("Normal", "normal", material.normalMap,
+                    FileDialogPurpose::ReplaceNormalMap, slotIndex);
+        textureSlot("ORM", "orm", material.ormMap,
+                    FileDialogPurpose::ReplaceOrmMap, slotIndex);
+        textureSlot("Roughness", "roughness", material.roughnessMap,
+                    FileDialogPurpose::ReplaceRoughnessMap, slotIndex);
+        textureSlot("Metallic", "metallic", material.metallicMap,
+                    FileDialogPurpose::ReplaceMetallicMap, slotIndex);
+        textureSlot("AO", "ao", material.aoMap,
+                    FileDialogPurpose::ReplaceAoMap, slotIndex);
+        textureSlot("Emissive", "emissive", material.emissiveMap,
+                    FileDialogPurpose::ReplaceEmissiveMap, slotIndex);
+        ImGui::EndDisabled();
+        float materialColor[] = {material.baseColor.x, material.baseColor.y,
+                                 material.baseColor.z};
+        if (ImGui::ColorEdit3("Base Color", materialColor))
+            material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        sliderNumeric("Metallic", material.metallic);
+        sliderNumeric("Roughness", material.roughness);
+    };
+    if (object->type == ObjectType::Model) {
+        ImGui::TextWrapped("Model: %s", object->modelPath.c_str());
+        ImGui::TextDisabled("Content hash: %llu",
+                            static_cast<unsigned long long>(object->modelHash));
+        if (object->materialSlots.empty())
+            ImGui::TextDisabled("No material slots.");
+        for (std::size_t slotIndex = 0; slotIndex < object->materialSlots.size();
+             ++slotIndex) {
+            ImGui::PushID(static_cast<int>(slotIndex));
+            const std::string slotLabel = "Material " + std::to_string(slotIndex + 1);
+            if (ImGui::CollapsingHeader(slotLabel.c_str(),
+                                        ImGuiTreeNodeFlags_DefaultOpen))
+                drawMaterial(object->materialSlots[slotIndex],
+                             static_cast<int>(slotIndex));
+            ImGui::PopID();
+        }
+    } else {
+        drawMaterial(object->material, -1);
+    }
     ImGui::EndChild();
+    if (clearedTexture) {
+        if (!m_runtimeSession.IsPlaying())
+            m_history.PushObjectEdit(frameBefore, *object);
+        editActivated = false;
+        editCommitted = false;
+        m_propertyEditActive = false;
+        m_propertyEditObjectId = 0;
+    }
     if (editActivated && !m_propertyEditActive) {
         m_propertyEditBefore = frameBefore;
         m_propertyEditObjectId = frameBefore.id;

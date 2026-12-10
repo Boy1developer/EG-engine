@@ -41,6 +41,22 @@ the pinned upstream source before redistributing those components.
 - License: MIT License.
 - Full license text: included in the pinned upstream `LICENSE` file.
 
+## ufbx
+
+- Project: ufbx (single-file FBX importer library).
+- Upstream: <https://github.com/ufbx/ufbx>
+- Version: pinned commit `11d3539f95bd65216549f2a961fb3f087c6df800` (v0.24.0).
+- License: MIT License or Public Domain, at the user's option.
+- Full license text: included in the pinned upstream `LICENSE` file.
+
+## stb_image
+
+- Project: stb_image (part of the stb single-file libraries).
+- Upstream: <https://github.com/nothings/stb>
+- Version: pinned commit `6b5799bae8a1fe3792691ef4b72ae26434c3e799`.
+- License: public domain or MIT License, at the user's option.
+- Full license text: included in the pinned upstream `stb_image.h` header.
+
 These notices cover dependencies directly fetched by this repository. Diligent Engine
 and its pinned submodules may include further third-party components; preserve and
 consult their upstream notices when redistributing the complete dependency tree.

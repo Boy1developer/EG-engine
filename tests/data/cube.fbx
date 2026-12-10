@@ -1,0 +1,121 @@
+; FBX 7.4.0 project file
+; EG Engine smoke-test fixture: single-material unit cube, ASCII FBX 7.4.
+; Vertices span [-0.5, 0.5] with flat per-face normals and one UV tile per face.
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1000
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70: {
+		P: "UpAxis", "int", "Integer", "",1
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",2
+		P: "FrontAxisSign", "int", "Integer", "",1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "OriginalUnitScaleFactor", "double", "Number", "",100
+		P: "UnitScaleFactor", "double", "Number", "",100
+	}
+}
+Documents:  {
+	Count: 1
+	Document: 710130401, "Document::Scene", {
+		RootNode: 0
+	}
+}
+Objects:  {
+	Geometry: 1001, "Geometry::Cube", "Mesh", {
+		Properties70: {
+		}
+		Vertices: *24 {
+			a: -0.5,-0.5,-0.5,0.5,-0.5,-0.5,0.5,0.5,-0.5,-0.5,0.5,-0.5,-0.5,-0.5,0.5,0.5,-0.5,0.5,0.5,0.5,0.5,-0.5,0.5,0.5
+		}
+		PolygonVertexIndex: *24 {
+			a: 1,0,3,-3,4,5,6,-8,0,4,7,-4,1,2,6,-6,0,1,5,-5,3,7,6,-3
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: "Normal"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			Normals: *18 {
+				a: 0,0,-1,0,0,1,-1,0,0,1,0,0,0,-1,0,0,1,0
+			}
+			NormalsIndex: *24 {
+				a: 0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5
+			}
+		}
+		LayerElementUV: 0 {
+			Version: 101
+			Name: "UVMap"
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: *8 {
+				a: 0,0,1,0,1,1,0,1
+			}
+			UVIndex: *24 {
+				a: 0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3
+			}
+		}
+		LayerElementMaterial: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygon"
+			ReferenceInformationType: "IndexToDirect"
+			Materials: *6 {
+				a: 0,0,0,0,0,0
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement: {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+			LayerElement: {
+				Type: "LayerElementUV"
+				TypedIndex: 0
+			}
+			LayerElement: {
+				Type: "LayerElementMaterial"
+				TypedIndex: 0
+			}
+		}
+	}
+	Material: 2001, "Material::TestMaterial", "Phong", {
+		Properties70: {
+			P: "ShadingModel", "enum", "", "",1
+			P: "MultiLayer", "bool", "", "",0
+			P: "AmbientColor", "ColorRGB", "Color", "",0.1,0.1,0.1
+			P: "DiffuseColor", "ColorRGB", "Color", "",0.1,0.2,0.3
+			P: "SpecularColor", "ColorRGB", "Color", "",0.2,0.2,0.2
+			P: "SpecularExponent", "double", "Number", "",20
+			P: "EmissiveColor", "ColorRGB", "Color", "",0,0,0
+		}
+		ShadingModel: "phong"
+	}
+	Model: 3001, "Model::Cube", "LimbNode", {
+		Properties70: {
+			P: "InheritType", "enum", "", "",1
+			P: "ScalingActive", "bool", "", "",0
+			P: "ScalingMode", "enum", "", "",0
+			P: "Shading", "bool", "", "",1
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
+			P: "Visibility", "Visibility", "", "A",1
+		}
+		Shading: 1
+		Culling: "CullingOff"
+	}
+}
+Connections:  {
+	C: "OO",1001,3001
+	C: "OO",3001,0
+	C: "OO",2001,3001
+}
+Takes:  {
+	Current: "Default"
+}

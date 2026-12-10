@@ -6,20 +6,43 @@
 #include <DirectXMath.h>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace eg::editor {
+
+// Supplies local-space model bounds for picking/selection/focus. Returns
+// false when the model is not loaded (callers fall back to a unit box).
+using ModelBoundsProvider =
+    std::function<bool(const eg::SceneObject&, eg::Vec3&, eg::Vec3&)>;
+
+// Local-space AABB: analytic bounds for primitives, provider bounds for
+// models (unit-cube fallback). False only for ObjectType::Count.
+bool LocalBounds(const eg::SceneObject& object,
+                 const ModelBoundsProvider& boundsProvider, eg::Vec3& boundsMin,
+                 eg::Vec3& boundsMax);
+
+// World-space AABB center and bounding-sphere radius (for camera focus).
+bool WorldBounds(const eg::SceneObject& object,
+                 const ModelBoundsProvider& boundsProvider, eg::Vec3& center,
+                 float& radius);
 
 class SceneViewportRenderer {
 public:
     void UpdateCameraState(const EditorCamera& camera, float width, float height);
     bool ProjectToScreen(Vec3 world, float viewportX, float viewportY, float width,
                          float height, Vec3& screen) const;
+    bool IntersectGroundPlane(float screenX, float screenY, float viewportX,
+                              float viewportY, float width, float height,
+                              Vec3& position) const;
     std::uint64_t Pick(const Scene& scene, float screenX, float screenY,
-                       float viewportX, float viewportY, float width, float height) const;
+                       float viewportX, float viewportY, float width, float height,
+                       const ModelBoundsProvider& boundsProvider = nullptr) const;
     std::vector<std::uint64_t> SelectInRectangle(const Scene& scene, float left, float top,
                                                  float right, float bottom, float viewportX,
-                                                 float viewportY, float width, float height) const;
+                                                 float viewportY, float width, float height,
+                                                 const ModelBoundsProvider& boundsProvider =
+                                                     nullptr) const;
     void DrawViewGizmo(EditorCamera& camera, float viewportX, float viewportY,
                        float viewportWidth);
     void ApplySelectionTransform(SceneObject& object, const SceneObject& primary,

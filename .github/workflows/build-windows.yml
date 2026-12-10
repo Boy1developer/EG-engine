@@ -2,7 +2,7 @@ name: Build Windows Editor
 
 on:
   push:
-    branches: [main, feat/diligent-renderer]
+    branches: [main, feat/diligent-renderer, feat/fbx-pbr]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -43,7 +43,7 @@ jobs:
           name: EGEngine-windows-x64-${{ matrix.configuration }}
           path: |
             build/${{ matrix.configuration }}/EGEngine.exe
-            build/${{ matrix.configuration }}/assets/shaders/scene.hlsl
+            build/${{ matrix.configuration }}/assets/shaders/
           if-no-files-found: error
           retention-days: 14
 

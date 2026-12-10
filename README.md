@@ -41,22 +41,30 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 **Scene editing**
 
 - Cube, Capsule, Sphere, Plane, and Cylinder primitives
-- Position, rotation, scale, base color, and roughness editing in the Properties panel
+- Position, rotation, scale, base color, and roughness editing in the Properties panel — Unity-style colored X/Y/Z axis fields whose numeric values accept direct keyboard entry (click, type a value, Enter to commit; arrow keys step)
 - Click, Ctrl/Shift, and box selection with group transforms
 - Move, Rotate, Scale, and Universal gizmos with Local/Global space, Pivot/Center, and snapping
 - Undo/redo, duplicate, and delete
 - Dear ImGui uses a navy-and-electric-blue theme, rounded controls, and blue panel outlines.
+
+**Models, materials, and library**
+
+- Import static `.fbx` models (right-click the object list → Add Object → 3D Model) with a live PBR preview; adjust name, size, and rotation, replace individual material slots (per-slot `...` actions above each material header), then Apply to place the model at the origin
+- Edit an imported model later from Properties via **Edit Object**, or adjust its material slots directly in the Properties panel (base color, metallic/roughness slider + numeric field, and texture slots)
+- Metallic-roughness PBR rendering with ACES tone mapping, normal/ORM/emissive maps, and per-texture mipmaps; `.egmat` material files and single-image replacement via **Replace Material**; any texture slot can be cleared back to None with its **X** button
+- One master per library object (built-in shapes and models); every placement creates a linked instance — see the **Library** tab, drag masters into the viewport, and duplicate instances with Ctrl+D
+- Imported FBX files and their textures are copied into `assets/models/` beside the scene
 
 **Viewport and workspace**
 
 - Fly, orbit, pan, zoom, and focus camera controls
 - Perspective and orthographic views, plus a view orientation gizmo
 - World grid and an overlay with FPS, frame time, draw calls, and backend
-- Resizable Objects, Scene, Properties, and Console/Log panels
+- Resizable Objects, Scene, Properties, and Console/Log panels; inspector controls reflow to the panel width and screen resolution (filename text truncates and buttons stay anchored instead of overflowing)
 
 **Scenes and runtime**
 
-- Versioned `.egscene` JSON files (current format: v3, loads v1 and v2)
+- Versioned `.egscene` JSON files (current format: v6, loads v1–v5)
 - Up to ten recent scenes, remembered between sessions
 - Play / Pause / Stop on a copy of the scene with a fixed 60 Hz step, so Stop restores your edit scene
 
@@ -106,9 +114,11 @@ Horizontal mouse-look is inverted by default. You can change it in Camera Settin
 | `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
 | `Ctrl` + `D` | Duplicate |
 | `Delete` | Delete |
+| Click a numeric field and type, `Enter` to commit | Edit numeric values by keyboard (transforms, sizes, camera/snap settings) |
 | `Ctrl` + `S` / `Ctrl` + `O` | Save / load scene |
+| Right-click object list → Add Object → 3D Model… | Import an FBX model with preview |
 
-To add an object, right-click the object list.
+To add an object, right-click the object list. Drag masters from the Library tab into the viewport or object list to create linked instances.
 
 ## 🚀 Build from Source
 
@@ -162,6 +172,8 @@ If the editor fails to start, it shows the initialization stage that failed and 
 | Editor UI | Dear ImGui |
 | Gizmos | ImGuizmo |
 | Math | DirectXMath |
+| FBX import | ufbx |
+| Image decoding | stb_image |
 | Physics (planned) | Jolt Physics |
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency licenses.
@@ -191,14 +203,18 @@ EG-engine/
 - [x] Scene save/load and an isolated Play mode
 - [x] Diligent renderer with D3D11 and D3D12 backends
 - [x] Windows CI with tests and Debug/Release artifacts
+- [x] Metallic-roughness PBR materials (`.egmat`, texture slots, ORM packing)
+- [x] Master/instance object library for shapes and models
+- [x] FBX model import with live preview and Edit Object
 
 **Next**
 
-- [ ] Interactive D3D12 validation and renderer hardening
+- [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
 - [ ] Jolt Physics integration
 - [ ] Event Sheet editing
 - [ ] Optional C++ scripting
 - [ ] Mesh and texture hot reload
+- [ ] Image-based lighting and library thumbnails
 - [ ] Custom gizmo axis highlights
 - [ ] More object types and editor tools
 

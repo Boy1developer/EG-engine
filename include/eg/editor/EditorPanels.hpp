@@ -5,13 +5,18 @@
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
+#include <eg/editor/ModelCache.hpp>
+#include <eg/editor/ModelImportDialog.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
 #include <deque>
+#include <filesystem>
+#include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace eg::editor {
@@ -23,9 +28,30 @@ struct GizmoSettings {
     float scaleSnap = 0.1F;
 };
 
+enum class FileDialogPurpose {
+    ImportFbx,
+    ReplaceMaterial,
+    ReplaceAlbedoMap,
+    ReplaceNormalMap,
+    ReplaceOrmMap,
+    ReplaceRoughnessMap,
+    ReplaceMetallicMap,
+    ReplaceAoMap,
+    ReplaceEmissiveMap,
+    ReplaceImportMaterial,
+};
+
+struct FileDialogResult {
+    FileDialogPurpose purpose = FileDialogPurpose::ImportFbx;
+    std::optional<std::filesystem::path> path;
+};
+
 class EditorPanels {
 public:
     void Draw(Scene& scene, SceneViewportRenderer& viewport, eg::render::IRenderer& renderer);
+    void QueueFileDialog(FileDialogPurpose purpose);
+    void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene);
+    std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
     bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
@@ -38,6 +64,18 @@ private:
     void DrawProperties(Scene& scene);
     void SetStatus(std::string message);
     void DrawConsole(float height);
+    void ProcessOnePendingAction(std::uintptr_t ownerWindow);
+    void ApplyMaterialDialogResults(Scene& scene);
+    void ApplyImportMaterialResults();
+    void ApplyModelImport(Scene& scene);
+    void EnsureModelsUploaded(const Scene& scene, eg::render::IRenderer& renderer);
+    std::filesystem::path ResolveModelPath(const SceneObject& object) const;
+    ModelBoundsProvider MakeBoundsProvider() const
+    {
+        return [this](const SceneObject& object, Vec3& boundsMin, Vec3& boundsMax) {
+            return m_modelCache.BoundsFor(object, boundsMin, boundsMax);
+        };
+    }
 
     std::uint64_t m_selectedObjectId = 0;
     enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };
@@ -55,6 +93,14 @@ private:
     char m_scenePath[260] = "scene.egscene";
     std::string m_status;
     std::deque<std::string> m_consoleMessages;
+    std::deque<FileDialogPurpose> m_pendingFileDialogs;
+    std::deque<FileDialogResult> m_fileDialogResults;
+    std::uint64_t m_pendingMaterialObjectId = 0;
+    int m_pendingMaterialSlot = -1; // -1: primitive material; >= 0: model slot
+    ModelCache m_modelCache;
+    std::unordered_set<std::string> m_reportedMissingModels;
+    ModelImportDialog m_importDialog;
+    int m_pendingImportMaterialSlot = -1;
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;

@@ -1,4 +1,5 @@
 #include <eg/editor/SceneViewportRenderer.hpp>
+#include <eg/editor/SceneTransform.hpp>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -116,6 +117,71 @@ bool RayCapsule(XMFLOAT3 origin, XMFLOAT3 direction, float& hit)
 
 } // namespace
 
+bool LocalBounds(const SceneObject& object, const ModelBoundsProvider& boundsProvider,
+                 Vec3& boundsMin, Vec3& boundsMax)
+{
+    switch (object.type) {
+    case ObjectType::Cube:
+    case ObjectType::Sphere:
+    case ObjectType::Cylinder:
+        boundsMin = {-0.5F, -0.5F, -0.5F};
+        boundsMax = {0.5F, 0.5F, 0.5F};
+        return true;
+    case ObjectType::Capsule:
+        boundsMin = {-0.5F, -1.0F, -0.5F};
+        boundsMax = {0.5F, 1.0F, 0.5F};
+        return true;
+    case ObjectType::Plane:
+        boundsMin = {-0.5F, -0.01F, -0.5F};
+        boundsMax = {0.5F, 0.01F, 0.5F};
+        return true;
+    case ObjectType::Model:
+        if (boundsProvider && boundsProvider(object, boundsMin, boundsMax) &&
+            boundsMin.x <= boundsMax.x && boundsMin.y <= boundsMax.y &&
+            boundsMin.z <= boundsMax.z)
+            return true;
+        boundsMin = {-0.5F, -0.5F, -0.5F};
+        boundsMax = {0.5F, 0.5F, 0.5F};
+        return true;
+    case ObjectType::Count:
+        return false;
+    }
+    return false;
+}
+
+bool WorldBounds(const SceneObject& object, const ModelBoundsProvider& boundsProvider,
+                 Vec3& center, float& radius)
+{
+    Vec3 boundsMin{};
+    Vec3 boundsMax{};
+    if (!LocalBounds(object, boundsProvider, boundsMin, boundsMax))
+        return false;
+    const XMMATRIX world = WorldMatrix(object.transform);
+    Vec3 worldMin{FLT_MAX, FLT_MAX, FLT_MAX};
+    Vec3 worldMax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for (int corner = 0; corner < 8; ++corner) {
+        const XMVECTOR local = XMVectorSet(
+            (corner & 1) != 0 ? boundsMax.x : boundsMin.x,
+            (corner & 2) != 0 ? boundsMax.y : boundsMin.y,
+            (corner & 4) != 0 ? boundsMax.z : boundsMin.z, 1.0F);
+        XMFLOAT3 transformed{};
+        XMStoreFloat3(&transformed, XMVector3TransformCoord(local, world));
+        worldMin.x = (std::min)(worldMin.x, transformed.x);
+        worldMin.y = (std::min)(worldMin.y, transformed.y);
+        worldMin.z = (std::min)(worldMin.z, transformed.z);
+        worldMax.x = (std::max)(worldMax.x, transformed.x);
+        worldMax.y = (std::max)(worldMax.y, transformed.y);
+        worldMax.z = (std::max)(worldMax.z, transformed.z);
+    }
+    center = {(worldMin.x + worldMax.x) * 0.5F, (worldMin.y + worldMax.y) * 0.5F,
+              (worldMin.z + worldMax.z) * 0.5F};
+    const float dx = worldMax.x - worldMin.x;
+    const float dy = worldMax.y - worldMin.y;
+    const float dz = worldMax.z - worldMin.z;
+    radius = 0.5F * std::sqrt(dx * dx + dy * dy + dz * dz);
+    return std::isfinite(radius);
+}
+
 void SceneViewportRenderer::UpdateCameraState(const EditorCamera& camera, float width,
                                                float height)
 {
@@ -167,9 +233,42 @@ bool SceneViewportRenderer::ProjectToScreen(const Vec3 world, const float viewpo
     return true;
 }
 
+bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const float screenY,
+                                                  const float viewportX, const float viewportY,
+                                                  const float width, const float height,
+                                                  Vec3& position) const
+{
+    if (width <= 0.0F || height <= 0.0F) return false;
+    const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
+    const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
+    const XMMATRIX view = XMLoadFloat4x4(&m_view);
+    const XMMATRIX inverseView = XMMatrixInverse(nullptr, view);
+    const XMVECTOR viewDirection = XMVector3Normalize(
+        XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 1.0F, 0.0F));
+    const XMVECTOR viewOrigin = m_orthographic
+        ? XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 0.0F, 1.0F)
+        : XMVectorZero();
+    const XMVECTOR worldOrigin = m_orthographic
+        ? XMVector3TransformCoord(viewOrigin, inverseView)
+        : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
+    const XMVECTOR worldDirection = XMVector3Normalize(
+        XMVector3TransformNormal(viewDirection, inverseView));
+    XMFLOAT3 origin{};
+    XMFLOAT3 direction{};
+    XMStoreFloat3(&origin, worldOrigin);
+    XMStoreFloat3(&direction, worldDirection);
+    if (std::abs(direction.y) < 1.0e-6F) return false;
+    const float distance = -origin.y / direction.y;
+    if (!std::isfinite(distance) || distance < 0.0F) return false;
+    position = {origin.x + direction.x * distance, 0.0F,
+                origin.z + direction.z * distance};
+    return std::isfinite(position.x) && std::isfinite(position.z);
+}
+
 std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, float screenY,
                                           float viewportX, float viewportY, float width,
-                                          float height) const
+                                          float height,
+                                          const ModelBoundsProvider& boundsProvider) const
 {
     if (width <= 0.0F || height <= 0.0F)
         return 0;
@@ -195,13 +294,7 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
             std::abs(transform.scale.y) < 1.0e-6F ||
             std::abs(transform.scale.z) < 1.0e-6F)
             continue;
-        const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y,
-                                               transform.scale.z) *
-            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
-                                         XMConvertToRadians(transform.rotation.y),
-                                         XMConvertToRadians(transform.rotation.z)) *
-            XMMatrixTranslation(transform.position.x, transform.position.y,
-                                transform.position.z);
+        const XMMATRIX world = WorldMatrix(transform);
         const XMMATRIX inverseWorld = XMMatrixInverse(nullptr, world);
         XMFLOAT3 localOrigin{};
         XMFLOAT3 localDirection{};
@@ -209,18 +302,33 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         XMStoreFloat3(&localDirection,
                       XMVector3Normalize(XMVector3TransformNormal(worldDirection, inverseWorld)));
         float localHit = 0.0F;
-        const bool hit = object.type == ObjectType::Cube
-            ? RayBox(localOrigin, localDirection, {-0.5F, -0.5F, -0.5F},
-                     {0.5F, 0.5F, 0.5F}, localHit)
-            : object.type == ObjectType::Plane
-                ? RayBox(localOrigin, localDirection, {-0.5F, -0.01F, -0.5F},
-                         {0.5F, 0.01F, 0.5F}, localHit)
-            : object.type == ObjectType::Cylinder
-                ? RayCylinder(localOrigin, localDirection, localHit)
-            : object.type == ObjectType::Sphere
-                ? RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
-                            localHit)
-                : RayCapsule(localOrigin, localDirection, localHit);
+        Vec3 boundsMin{};
+        Vec3 boundsMax{};
+        const bool haveBounds = LocalBounds(object, boundsProvider, boundsMin, boundsMax);
+        bool hit = false;
+        switch (object.type) {
+        case ObjectType::Cube:
+        case ObjectType::Plane:
+        case ObjectType::Model:
+            hit = haveBounds &&
+                  RayBox(localOrigin, localDirection,
+                         {boundsMin.x, boundsMin.y, boundsMin.z},
+                         {boundsMax.x, boundsMax.y, boundsMax.z}, localHit);
+            break;
+        case ObjectType::Cylinder:
+            hit = RayCylinder(localOrigin, localDirection, localHit);
+            break;
+        case ObjectType::Sphere:
+            hit = RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
+                            localHit);
+            break;
+        case ObjectType::Capsule:
+            hit = RayCapsule(localOrigin, localDirection, localHit);
+            break;
+        case ObjectType::Count:
+            hit = false;
+            break;
+        }
         if (!hit)
             continue;
         const XMVECTOR localPoint = XMVectorSet(
@@ -240,7 +348,8 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
 
 std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
     const Scene& scene, float left, float top, float right, float bottom,
-    float viewportX, float viewportY, float width, float height) const
+    float viewportX, float viewportY, float width, float height,
+    const ModelBoundsProvider& boundsProvider) const
 {
     std::vector<std::uint64_t> selected;
     if (width <= 0.0F || height <= 0.0F) return selected;
@@ -249,24 +358,21 @@ std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
     const XMMATRIX viewProjection = XMLoadFloat4x4(&m_view) * XMLoadFloat4x4(&m_projection);
     for (const SceneObject& object : scene.Objects()) {
         const Transform& transform = object.transform;
-        const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y,
-                                               transform.scale.z) *
-            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
-                                         XMConvertToRadians(transform.rotation.y),
-                                         XMConvertToRadians(transform.rotation.z)) *
-            XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
+        const XMMATRIX world = WorldMatrix(transform);
         const XMMATRIX transformToClip = world * viewProjection;
-        const float halfHeight = object.type == ObjectType::Capsule ? 1.0F
-            : object.type == ObjectType::Plane ? 0.01F : 0.5F;
+        Vec3 boundsMin{};
+        Vec3 boundsMax{};
+        if (!LocalBounds(object, boundsProvider, boundsMin, boundsMax))
+            continue;
         float minX = FLT_MAX;
         float minY = FLT_MAX;
         float maxX = -FLT_MAX;
         float maxY = -FLT_MAX;
         bool visible = true;
         for (int corner = 0; corner < 8; ++corner) {
-            const float x = (corner & 1) != 0 ? 0.5F : -0.5F;
-            const float y = (corner & 2) != 0 ? halfHeight : -halfHeight;
-            const float z = (corner & 4) != 0 ? 0.5F : -0.5F;
+            const float x = (corner & 1) != 0 ? boundsMax.x : boundsMin.x;
+            const float y = (corner & 2) != 0 ? boundsMax.y : boundsMin.y;
+            const float z = (corner & 4) != 0 ? boundsMax.z : boundsMin.z;
             const XMVECTOR clip = XMVector4Transform(XMVectorSet(x, y, z, 1.0F), transformToClip);
             const float w = XMVectorGetW(clip);
             if (w <= 1.0e-5F) {
@@ -336,10 +442,12 @@ void SceneViewportRenderer::ApplySelectionTransform(SceneObject& object,
         (std::abs(primaryBefore.scale.y) < 1.0e-5F ? 1.0F : primaryBefore.scale.y);
     const float scaleRatioZ = primary.transform.scale.z /
         (std::abs(primaryBefore.scale.z) < 1.0e-5F ? 1.0F : primaryBefore.scale.z);
-    const XMMATRIX rotationDelta = XMMatrixRotationRollPitchYaw(
-        XMConvertToRadians(primary.transform.rotation.x - primaryBefore.rotation.x),
-        XMConvertToRadians(primary.transform.rotation.y - primaryBefore.rotation.y),
-        XMConvertToRadians(primary.transform.rotation.z - primaryBefore.rotation.z));
+    Transform rotationOnly{};
+    rotationOnly.rotation = {
+        primary.transform.rotation.x - primaryBefore.rotation.x,
+        primary.transform.rotation.y - primaryBefore.rotation.y,
+        primary.transform.rotation.z - primaryBefore.rotation.z};
+    const XMMATRIX rotationDelta = WorldMatrix(rotationOnly);
     XMVECTOR offset = XMVectorSet(previousOffset.x * scaleRatioX,
                                   previousOffset.y * scaleRatioY,
                                   previousOffset.z * scaleRatioZ, 0.0F);
@@ -367,12 +475,7 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, flo
     if (width <= 0.0F || height <= 0.0F)
         return false;
     const Transform& transform = object.transform;
-    const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y,
-                                           transform.scale.z) *
-        XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
-                                     XMConvertToRadians(transform.rotation.y),
-                                     XMConvertToRadians(transform.rotation.z)) *
-        XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
+    const XMMATRIX world = WorldMatrix(transform);
     XMFLOAT4X4 objectMatrix{};
     XMStoreFloat4x4(&objectMatrix, world);
     ImGuizmo::SetOrthographic(m_orthographic);

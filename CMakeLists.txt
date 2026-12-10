@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(EGEngine VERSION 0.1.0 LANGUAGES CXX)
+enable_language(C)
 
 if(NOT WIN32)
     message(FATAL_ERROR "EG Engine currently requires Windows; the editor and Diligent backends are mandatory.")
@@ -43,6 +44,8 @@ endif()
 add_library(eg_engine_core
     src/engine/Scene.cpp
     src/engine/SceneSerializer.cpp
+    src/engine/ImageData.cpp
+    src/engine/ModelImporter.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -56,14 +59,46 @@ if(BUILD_TESTING)
         tests/SceneSmokeTests.cpp
         src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
+        src/editor/SceneViewportRenderer.cpp
     )
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
     target_include_directories(eg_engine_smoke_tests PRIVATE include)
+    file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets" EG_ENGINE_TEST_ASSET_DIR)
+    file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tests" EG_ENGINE_TEST_DATA_DIR)
+    target_compile_definitions(eg_engine_smoke_tests PRIVATE
+        EG_ENGINE_TEST_ASSET_DIR="${EG_ENGINE_TEST_ASSET_DIR}"
+        EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
     add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
 endif()
 
 include(FetchContent)
+
+FetchContent_Declare(
+    stb_image_source
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+    GIT_SHALLOW FALSE
+)
+FetchContent_GetProperties(stb_image_source)
+if(NOT stb_image_source_POPULATED)
+    FetchContent_Populate(stb_image_source)
+endif()
+target_include_directories(eg_engine_core PRIVATE "${stb_image_source_SOURCE_DIR}")
+
+FetchContent_Declare(
+    ufbx
+    GIT_REPOSITORY https://github.com/ufbx/ufbx.git
+    GIT_TAG 11d3539f95bd65216549f2a961fb3f087c6df800
+    GIT_SHALLOW FALSE
+)
+FetchContent_GetProperties(ufbx)
+if(NOT ufbx_POPULATED)
+    FetchContent_Populate(ufbx)
+endif()
+add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
+target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
+target_link_libraries(eg_engine_core PRIVATE ufbx)
 
 set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
 set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
@@ -107,6 +142,9 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(directxmath)
+if(BUILD_TESTING)
+    target_link_libraries(eg_engine_smoke_tests PRIVATE DirectXMath)
+endif()
 
 FetchContent_Declare(
     imguizmo
@@ -128,12 +166,18 @@ target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
 # DiligentTools v2.5.6 expects ImTextureID to be a pointer type.
 target_compile_definitions(eg_imgui PUBLIC ImTextureID=void*)
 add_library(imgui ALIAS eg_imgui)
+if(BUILD_TESTING)
+    # SceneViewportRenderer.cpp (used by smoke tests) needs ImGui/ImGuizmo.
+    target_link_libraries(eg_engine_smoke_tests PRIVATE eg_imgui imguizmo)
+endif()
 FetchContent_MakeAvailable(DiligentEngine)
 
 add_library(eg_editor_panels STATIC
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
+    src/editor/ModelCache.cpp
+    src/editor/ModelImportDialog.cpp
     src/editor/SceneViewportRenderer.cpp
 )
 target_include_directories(eg_editor_panels PUBLIC include)
@@ -159,6 +203,7 @@ eg_engine_enable_strict_warnings(eg_diligent_renderer)
 
 add_executable(eg_engine_editor WIN32
     src/editor/WinMain.cpp
+    src/editor/NativeFileDialog_win32.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
 )
 target_include_directories(eg_engine_editor PRIVATE ${imgui_SOURCE_DIR})
@@ -166,16 +211,20 @@ target_link_libraries(eg_engine_editor PRIVATE
     eg_editor_panels
     eg_diligent_renderer
     imm32
+    ole32
+    shell32
 )
 target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
 target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 eg_engine_enable_strict_warnings(eg_engine_editor)
 set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+file(GLOB EG_ENGINE_SHADER_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/*")
 add_custom_command(TARGET eg_engine_editor POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders/scene.hlsl"
-        "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders/scene.hlsl"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders"
+        "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
     VERBATIM
 )
 if(NOT MSVC)
@@ -219,4 +268,8 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_renderer_guard_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
     add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
+endif()
+
+if(NOT EG_ENGINE_SHADER_FILES)
+    message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")
 endif()

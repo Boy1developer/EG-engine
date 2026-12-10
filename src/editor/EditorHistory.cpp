@@ -47,6 +47,9 @@ bool SameObject(const SceneObject& a, const SceneObject& b)
     const Transform& ta = a.transform;
     const Transform& tb = b.transform;
     return a.id == b.id && a.type == b.type && a.name == b.name &&
+        a.parentId == b.parentId && a.templateId == b.templateId &&
+        a.modelPath == b.modelPath && a.modelHash == b.modelHash &&
+        a.materialSlots == b.materialSlots && a.material == b.material &&
         ta.position.x == tb.position.x && ta.position.y == tb.position.y &&
         ta.position.z == tb.position.z && ta.rotation.x == tb.rotation.x &&
         ta.rotation.y == tb.rotation.y && ta.rotation.z == tb.rotation.z &&

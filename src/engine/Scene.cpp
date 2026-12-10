@@ -8,6 +8,23 @@
 
 namespace eg {
 
+std::string_view ObjectTypeName(const ObjectType type)
+{
+    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder", "model"};
+    const auto index = static_cast<std::size_t>(type);
+    return index < std::size(names) ? names[index] : std::string_view{};
+}
+
+std::optional<ObjectType> ObjectTypeFromString(const std::string_view name)
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectType::Count); ++index) {
+        const auto type = static_cast<ObjectType>(index);
+        if (ObjectTypeName(type) == name)
+            return type;
+    }
+    return std::nullopt;
+}
+
 SceneObject& Scene::AddObject(const ObjectType type)
 {
     SceneObject object;
@@ -15,16 +32,17 @@ SceneObject& Scene::AddObject(const ObjectType type)
     object.type = type;
     object.transform = {}; // Every new object starts at the world origin.
 
-    const char* typeName = "Cube";
-    std::uint32_t* typeCount = &m_cubeCount;
-    switch (type) {
-    case ObjectType::Cube: break;
-    case ObjectType::Capsule: typeName = "Capsule"; typeCount = &m_capsuleCount; break;
-    case ObjectType::Sphere: typeName = "Sphere"; typeCount = &m_sphereCount; break;
-    case ObjectType::Plane: typeName = "Plane"; typeCount = &m_planeCount; break;
-    case ObjectType::Cylinder: typeName = "Cylinder"; typeCount = &m_cylinderCount; break;
+    const std::string_view typeName = ObjectTypeName(type);
+    if (typeName.empty()) {
+        object.type = ObjectType::Cube;
     }
-    do { object.name = std::string(typeName) + " " + std::to_string(++(*typeCount)); }
+    const std::string_view safeTypeName = typeName.empty() ? ObjectTypeName(ObjectType::Cube) : typeName;
+    auto& typeCount = m_objectTypeCounts[static_cast<std::size_t>(object.type)];
+    do {
+        std::string displayName(safeTypeName);
+        displayName.front() = static_cast<char>(displayName.front() - ('a' - 'A'));
+        object.name = displayName + " " + std::to_string(++typeCount);
+    }
     while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
         return existing.name == object.name;
     }));
@@ -33,28 +51,133 @@ SceneObject& Scene::AddObject(const ObjectType type)
     return m_objects.back();
 }
 
+std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
+{
+    if (ObjectTypeName(type).empty()) return 0;
+    SceneObject prototype;
+    prototype.type = type;
+    return FindOrCreateTemplate(prototype);
+}
+
+std::uint64_t Scene::FindOrCreateTemplate(const SceneObject& prototype)
+{
+    if (ObjectTypeName(prototype.type).empty()) return 0;
+    const bool isModel = prototype.type == ObjectType::Model;
+    const auto found = std::find_if(m_templates.begin(), m_templates.end(),
+        [&prototype, isModel](const ObjectTemplate& item) {
+            if (item.prototype.type != prototype.type) return false;
+            if (isModel && prototype.modelHash != 0)
+                return item.prototype.modelHash == prototype.modelHash;
+            return item.prototype.material == Material{} &&
+                item.prototype.materialSlots == prototype.materialSlots;
+        });
+    if (found != m_templates.end()) return found->id;
+
+    ObjectTemplate objectTemplate;
+    objectTemplate.id = m_nextTemplateId++;
+    objectTemplate.name = prototype.name;
+    if (objectTemplate.name.empty()) {
+        objectTemplate.name.assign(ObjectTypeName(prototype.type));
+        if (!objectTemplate.name.empty())
+            objectTemplate.name.front() =
+                static_cast<char>(objectTemplate.name.front() - ('a' - 'A'));
+    }
+    objectTemplate.prototype = prototype;
+    objectTemplate.prototype.id = 0;
+    objectTemplate.prototype.templateId = 0;
+    objectTemplate.prototype.parentId = 0;
+    objectTemplate.prototype.name = objectTemplate.name;
+    m_templates.push_back(std::move(objectTemplate));
+    return m_templates.back().id;
+}
+
+std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
+{
+    const ObjectTemplate* source = FindTemplate(templateId);
+    if (source == nullptr) return 0;
+    const SceneObject prototype = source->prototype;
+    SceneObject& added = AddObject(prototype.type);
+    const std::uint64_t id = added.id;
+    SceneObject instance = prototype;
+    instance.id = id;
+    instance.templateId = templateId;
+    instance.name = added.name;
+    instance.parentId = 0;
+    instance.transform = {};
+    *FindObject(id) = std::move(instance);
+    return id;
+}
+
+ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId)
+{
+    const auto found = std::find_if(m_templates.begin(), m_templates.end(),
+        [templateId](const ObjectTemplate& item) { return item.id == templateId; });
+    return found == m_templates.end() ? nullptr : &*found;
+}
+
+const ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId) const
+{
+    const auto found = std::find_if(m_templates.begin(), m_templates.end(),
+        [templateId](const ObjectTemplate& item) { return item.id == templateId; });
+    return found == m_templates.end() ? nullptr : &*found;
+}
+
+bool Scene::ReplaceTemplates(std::vector<ObjectTemplate> templates)
+{
+    std::unordered_set<std::uint64_t> ids;
+    std::uint64_t largestId = 0;
+    for (const ObjectTemplate& objectTemplate : templates) {
+        if (objectTemplate.id == 0 ||
+            objectTemplate.id == std::numeric_limits<std::uint64_t>::max() ||
+            !ids.insert(objectTemplate.id).second || objectTemplate.name.empty() ||
+            ObjectTypeName(objectTemplate.prototype.type).empty())
+            return false;
+        largestId = (std::max)(largestId, objectTemplate.id);
+    }
+    m_templates = std::move(templates);
+    m_nextTemplateId = (std::max)(m_nextTemplateId, largestId + 1);
+    return true;
+}
+
+std::uint64_t Scene::DuplicateObject(const std::uint64_t id)
+{
+    const SceneObject* source = FindObject(id);
+    if (source == nullptr)
+        return 0;
+    SceneObject duplicate = *source;
+    const std::string sourceName = source->name;
+    const ObjectType type = source->type;
+    const Vec3 position = source->transform.position;
+
+    SceneObject& added = AddObject(type);
+    const std::uint64_t duplicateId = added.id;
+    std::string duplicateName = sourceName + " Copy";
+    std::uint32_t suffix = 2;
+    while (std::any_of(m_objects.begin(), m_objects.end(), [&duplicateName](const SceneObject& item) {
+        return item.name == duplicateName;
+    })) {
+        duplicateName = sourceName + " Copy " + std::to_string(suffix++);
+    }
+
+    duplicate.id = duplicateId;
+    duplicate.name = std::move(duplicateName);
+    duplicate.transform.position = {position.x + 1.0F, position.y, position.z};
+    *FindObject(duplicateId) = std::move(duplicate);
+    return duplicateId;
+}
+
 bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
 {
     std::unordered_set<std::uint64_t> ids;
     std::uint64_t largestId = 0;
-    std::uint32_t cubes = 0;
-    std::uint32_t capsules = 0;
-    std::uint32_t spheres = 0;
-    std::uint32_t planes = 0;
-    std::uint32_t cylinders = 0;
+    std::uint32_t typeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
     for (const SceneObject& object : objects) {
         if (object.id == 0 || !ids.insert(object.id).second ||
             object.id == std::numeric_limits<std::uint64_t>::max())
             return false;
         largestId = (std::max)(largestId, object.id);
-        switch (object.type) {
-        case ObjectType::Cube: ++cubes; break;
-        case ObjectType::Capsule: ++capsules; break;
-        case ObjectType::Sphere: ++spheres; break;
-        case ObjectType::Plane: ++planes; break;
-        case ObjectType::Cylinder: ++cylinders; break;
-        default: return false;
-        }
+        if (ObjectTypeName(object.type).empty()) return false;
+        ++typeCounts[static_cast<std::size_t>(object.type)];
     }
 
     for (const SceneObject& object : objects) {
@@ -74,11 +197,8 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
 
     m_objects = std::move(objects);
     m_nextId = (std::max)(m_nextId, largestId + 1);
-    m_cubeCount = (std::max)(m_cubeCount, cubes);
-    m_capsuleCount = (std::max)(m_capsuleCount, capsules);
-    m_sphereCount = (std::max)(m_sphereCount, spheres);
-    m_planeCount = (std::max)(m_planeCount, planes);
-    m_cylinderCount = (std::max)(m_cylinderCount, cylinders);
+    for (std::size_t index = 0; index < std::size(typeCounts); ++index)
+        m_objectTypeCounts[index] = (std::max)(m_objectTypeCounts[index], typeCounts[index]);
     return true;
 }
 
