@@ -4,6 +4,7 @@
 #include <eg/engine/assets/ModelData.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -79,6 +80,9 @@ public:
     virtual bool HasMesh(std::string_view cacheKey) const = 0;
     virtual void EndFrame() = 0;
     virtual void Shutdown() = 0;
+    // Directory that relative texture paths without a material source file
+    // resolve against (the scene file's directory). Empty clears it.
+    virtual void SetAssetBasePath(const std::filesystem::path& path) = 0;
 
     virtual ViewportTextureHandle ViewportTexture() const = 0;
     virtual const char* ActiveBackend() const = 0;

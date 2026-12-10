@@ -335,6 +335,7 @@ public:
     bool initialized = false;
     const wchar_t* initializationError = L"Renderer initialization did not complete.";
     std::filesystem::path shaderPath;
+    std::filesystem::path assetBasePath;
     std::filesystem::file_time_type shaderWriteTime{};
     std::chrono::steady_clock::time_point nextShaderPoll{};
 
@@ -620,6 +621,8 @@ public:
         std::filesystem::path path = Utf8Path(texturePath);
         if (path.is_relative() && !material.sourceFile.empty())
             path = Utf8Path(material.sourceFile).parent_path() / path;
+        else if (path.is_relative() && !assetBasePath.empty())
+            path = assetBasePath / path;
         return path.lexically_normal();
     }
 
@@ -1369,6 +1372,11 @@ MeshHandle DiligentRenderer::UploadMesh(const std::string_view cacheKey,
 void DiligentRenderer::ReleaseMesh(const MeshHandle mesh)
 {
     m_impl->ReleaseMesh(mesh);
+}
+
+void DiligentRenderer::SetAssetBasePath(const std::filesystem::path& path)
+{
+    m_impl->assetBasePath = path;
 }
 
 bool DiligentRenderer::HasMesh(const std::string_view cacheKey) const

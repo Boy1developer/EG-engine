@@ -52,6 +52,7 @@ public:
     bool HasMesh(std::string_view cacheKey) const override;
     void EndFrame() override;
     void Shutdown() override;
+    void SetAssetBasePath(const std::filesystem::path& path) override;
 
     void BeginUiFrame();
     bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,

@@ -6,6 +6,7 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/ModelCache.hpp>
+#include <eg/editor/ModelImportDialog.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -37,6 +38,7 @@ enum class FileDialogPurpose {
     ReplaceMetallicMap,
     ReplaceAoMap,
     ReplaceEmissiveMap,
+    ReplaceImportMaterial,
 };
 
 struct FileDialogResult {
@@ -64,6 +66,8 @@ private:
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
     void ApplyMaterialDialogResults(Scene& scene);
+    void ApplyImportMaterialResults();
+    void ApplyModelImport(Scene& scene, eg::render::IRenderer& renderer);
     void EnsureModelsUploaded(const Scene& scene, eg::render::IRenderer& renderer);
     std::filesystem::path ResolveModelPath(const SceneObject& object) const;
     ModelBoundsProvider MakeBoundsProvider() const
@@ -94,6 +98,8 @@ private:
     std::uint64_t m_pendingMaterialObjectId = 0;
     ModelCache m_modelCache;
     std::unordered_set<std::string> m_reportedMissingModels;
+    ModelImportDialog m_importDialog;
+    int m_pendingImportMaterialSlot = -1;
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;

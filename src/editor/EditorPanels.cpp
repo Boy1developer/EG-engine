@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <unordered_set>
 
 namespace eg::editor {
@@ -44,6 +45,97 @@ std::filesystem::path Utf8Path(const std::string& value)
 {
     const auto* begin = reinterpret_cast<const char8_t*>(value.data());
     return std::filesystem::path(std::u8string(begin, begin + value.size()));
+}
+
+std::string LeafName(const std::string& utf8Path)
+{
+    const std::size_t separator = utf8Path.find_last_of("/\\");
+    return separator == std::string::npos ? utf8Path
+                                          : utf8Path.substr(separator + 1);
+}
+
+// Copies the FBX and its textures into <sceneDir>/assets/models/ and rewrites
+// material slot paths to project-relative ones. Embedded textures are written
+// from the imported bytes. Missing textures keep their original path value.
+bool CopyModelAssetsForImport(const ModelImportDialog& dialog,
+                              const std::filesystem::path& sceneDirectory,
+                              std::string& relativeModelPath,
+                              std::vector<Material>& slots, std::string* error)
+{
+    slots = dialog.MaterialSlots();
+    const std::filesystem::path sourcePath = dialog.SourcePath();
+    const std::filesystem::path modelsDir = sceneDirectory / "assets" / "models";
+    const std::filesystem::path texturesDir = modelsDir / "textures";
+    std::error_code copyError;
+    std::filesystem::create_directories(modelsDir, copyError);
+    if (copyError) {
+        if (error != nullptr) *error = "Could not create the models folder: " + copyError.message();
+        return false;
+    }
+    std::filesystem::copy_file(sourcePath, modelsDir / sourcePath.filename(),
+                               std::filesystem::copy_options::overwrite_existing, copyError);
+    if (copyError) {
+        if (error != nullptr) *error = "Could not copy the model file: " + copyError.message();
+        return false;
+    }
+    relativeModelPath = PathToUtf8(std::filesystem::path("assets") / "models" /
+                                   sourcePath.filename());
+
+    const auto copyTexture = [&dialog, &texturesDir](std::string& field,
+                                                    const Material& slot) {
+        if (field.empty()) return false;
+        const std::string leaf = LeafName(field);
+        if (leaf.empty()) return false;
+        const std::filesystem::path destination = texturesDir / Utf8Path(leaf);
+        std::error_code textureError;
+        bool copied = false;
+        std::filesystem::path source = Utf8Path(field);
+        if (source.is_relative() && !slot.sourceFile.empty()) {
+            const std::filesystem::path besideMaterial =
+                Utf8Path(slot.sourceFile).parent_path() / source;
+            if (std::filesystem::is_regular_file(besideMaterial, textureError))
+                source = besideMaterial;
+        }
+        if (std::filesystem::is_regular_file(source, textureError)) {
+            std::filesystem::create_directories(texturesDir, textureError);
+            std::filesystem::copy_file(source, destination,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       textureError);
+            copied = !textureError;
+        }
+        if (!copied) {
+            for (const EmbeddedTexture& embedded : dialog.Data().embeddedTextures) {
+                if (embedded.name != field) continue;
+                std::error_code directoryError;
+                std::filesystem::create_directories(texturesDir, directoryError);
+                std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+                output.write(reinterpret_cast<const char*>(embedded.contents.data()),
+                             static_cast<std::streamsize>(embedded.contents.size()));
+                copied = static_cast<bool>(output);
+                break;
+            }
+        }
+        if (copied)
+            field = PathToUtf8(std::filesystem::path("assets") / "models" / "textures" /
+                               Utf8Path(leaf));
+        return copied;
+    };
+    for (Material& slot : slots) {
+        std::string* fields[] = {&slot.albedoMap, &slot.normalMap, &slot.ormMap,
+                                 &slot.roughnessMap, &slot.metallicMap, &slot.aoMap,
+                                 &slot.emissiveMap};
+        int textureCount = 0;
+        int copiedCount = 0;
+        for (std::string* field : fields) {
+            if (!field->empty()) ++textureCount;
+            if (copyTexture(*field, slot)) ++copiedCount;
+        }
+        // When every texture now lives in the project, the original .egmat
+        // location must no longer anchor relative resolution in the renderer.
+        if (textureCount > 0 && copiedCount == textureCount)
+            slot.sourceFile.clear();
+    }
+    return true;
 }
 
 std::filesystem::path RecentScenesStoragePath()
@@ -128,6 +220,7 @@ void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene
 {
     ProcessOnePendingAction(ownerWindow);
     ApplyMaterialDialogResults(scene);
+    ApplyImportMaterialResults();
 }
 
 void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
@@ -148,7 +241,9 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
 void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
 {
     while (!m_fileDialogResults.empty() &&
-           m_fileDialogResults.front().purpose != FileDialogPurpose::ImportFbx) {
+           m_fileDialogResults.front().purpose != FileDialogPurpose::ImportFbx &&
+           m_fileDialogResults.front().purpose !=
+               FileDialogPurpose::ReplaceImportMaterial) {
         const auto result = TakeFileDialogResult();
         if (!result || !result->path) continue;
         SceneObject* object = scene.FindObject(m_pendingMaterialObjectId);
@@ -227,6 +322,22 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         }
     }
     m_pendingMaterialObjectId = 0;
+}
+
+void EditorPanels::ApplyImportMaterialResults()
+{
+    while (!m_fileDialogResults.empty() &&
+           m_fileDialogResults.front().purpose == FileDialogPurpose::ReplaceImportMaterial) {
+        const auto result = TakeFileDialogResult();
+        const int slotIndex = m_pendingImportMaterialSlot;
+        m_pendingImportMaterialSlot = -1;
+        if (!result || !result->path) continue;
+        std::string error;
+        if (!m_importDialog.ApplyMaterialFile(*result->path, slotIndex, &error))
+            SetStatus("Could not replace preview material: " + error);
+        else
+            SetStatus("Material updated in the model preview");
+    }
 }
 
 std::optional<FileDialogResult> EditorPanels::TakeFileDialogResult()
@@ -318,6 +429,19 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::PopStyleVar();
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    if (!m_importDialog.IsOpen() && !m_fileDialogResults.empty() &&
+        m_fileDialogResults.front().purpose == FileDialogPurpose::ImportFbx) {
+        if (const auto result = TakeFileDialogResult(); result && result->path)
+            m_importDialog.BeginImport(*result->path);
+    }
+    m_importDialog.Draw(renderer, m_modelCache);
+    if (const auto slot = m_importDialog.TakeReplaceMaterialRequest(); slot) {
+        m_pendingImportMaterialSlot = *slot;
+        QueueFileDialog(FileDialogPurpose::ReplaceImportMaterial);
+    }
+    if (m_importDialog.ConsumeApplyRequest())
+        ApplyModelImport(scene, renderer);
 }
 
 void EditorPanels::DrawSceneToolbar(Scene& scene)
@@ -508,6 +632,7 @@ void EditorPanels::DrawObjectList(Scene& scene)
     }
     ImGui::Separator();
     if (ImGui::BeginPopupContextWindow("ObjectListContext", ImGuiPopupFlags_MouseButtonRight)) {
+        if (ImGui::BeginMenu("Add Object")) {
         if (ImGui::BeginMenu("Default Shapes")) {
             const auto addObject = [this, &scene](const ObjectType type) {
                 const SceneSnapshot before = scene.Objects();
@@ -529,6 +654,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
             if (ImGui::MenuItem("Cylinder"))
                 addObject(ObjectType::Cylinder);
             ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("3D Model...", nullptr, false,
+                            !m_runtimeSession.IsPlaying() && !m_importDialog.IsOpen()))
+            QueueFileDialog(FileDialogPurpose::ImportFbx);
+        ImGui::EndMenu();
         }
         ImGui::EndPopup();
     }
@@ -709,6 +839,90 @@ void EditorPanels::EnsureModelsUploaded(const Scene& scene,
     }
 }
 
+void EditorPanels::ApplyModelImport(Scene& scene, eg::render::IRenderer& renderer)
+{
+    ModelImportDialog& dialog = m_importDialog;
+    if (m_runtimeSession.IsPlaying()) {
+        SetStatus("Cannot apply model changes while Play is active.");
+        return;
+    }
+    const auto uniqueName = [&scene](const std::string& desired,
+                                     const std::uint64_t ignoreId) {
+        std::string base = desired.empty() ? std::string("Model") : desired;
+        std::string candidate = base;
+        int suffix = 2;
+        while (std::any_of(scene.Objects().begin(), scene.Objects().end(),
+                           [&](const SceneObject& object) {
+                               return object.id != ignoreId && object.name == candidate;
+                           })) {
+            candidate = base + " (" + std::to_string(suffix++) + ")";
+        }
+        return candidate;
+    };
+
+    if (dialog.Mode() == ModelImportMode::Edit) {
+        // P7: re-find by id (never hold the pointer across edits), preserve the
+        // scene position, and record exactly one object-edit undo step.
+        SceneObject* object = scene.FindObject(dialog.TargetObjectId());
+        if (object == nullptr) {
+            SetStatus("Edit cancelled because the object no longer exists.");
+            dialog.Close(&renderer);
+            return;
+        }
+        const SceneObject before = *object;
+        const Vec3 position = object->transform.position;
+        object->name = uniqueName(dialog.Name(), object->id);
+        object->transform.rotation = dialog.Rotation();
+        object->transform.scale = dialog.Size();
+        object->transform.position = position;
+        object->materialSlots = dialog.MaterialSlots();
+        m_history.PushObjectEdit(before, *object);
+        const std::string editedName = object->name;
+        dialog.Close(&renderer);
+        SetStatus("Updated model '" + editedName + "'");
+        return;
+    }
+
+    const std::filesystem::path sceneDirectory =
+        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    std::string relativeModelPath;
+    std::vector<Material> slots;
+    std::string error;
+    if (!CopyModelAssetsForImport(dialog, sceneDirectory, relativeModelPath, slots,
+                                  &error)) {
+        SetStatus("Could not import model: " + error);
+        return;
+    }
+
+    SceneObject prototype;
+    prototype.type = ObjectType::Model;
+    prototype.name = dialog.Name();
+    prototype.modelPath = relativeModelPath;
+    prototype.modelHash = dialog.SourceHash();
+    prototype.materialSlots = slots;
+    const std::uint64_t templateId = scene.FindOrCreateTemplate(prototype);
+
+    const SceneSnapshot before = scene.Objects();
+    const std::uint64_t instanceId = scene.Instantiate(templateId);
+    SceneObject* instance = scene.FindObject(instanceId);
+    if (instance == nullptr) {
+        SetStatus("Could not create the imported model instance.");
+        return;
+    }
+    instance->name = uniqueName(dialog.Name(), instanceId);
+    instance->modelPath = relativeModelPath;
+    instance->materialSlots = slots;
+    instance->transform.rotation = dialog.Rotation();
+    instance->transform.scale = dialog.Size();
+    instance->transform.position = {};
+    m_history.PushSceneSnapshot(before, scene.Objects());
+    m_selectedObjectId = instanceId;
+    m_selectedObjectIds = {instanceId};
+    const std::string importedName = instance->name;
+    dialog.Close(&renderer);
+    SetStatus("Imported model '" + importedName + "'");
+}
+
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 eg::render::IRenderer& renderer)
 {
@@ -878,6 +1092,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         viewport.UpdateCameraState(m_camera, size.x, size.y);
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
+        renderer.SetAssetBasePath(
+            std::filesystem::path(std::string(m_scenePath)).parent_path());
         EnsureModelsUploaded(scene, renderer);
         renderer.RenderScene(scene, m_camera);
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
@@ -1140,6 +1356,18 @@ void EditorPanels::DrawProperties(Scene& scene)
         object->name = name;
     editActivated |= ImGui::IsItemActivated();
     editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+
+    if (object->type == ObjectType::Model) {
+        ImGui::BeginDisabled(m_runtimeSession.IsPlaying() || m_importDialog.IsOpen());
+        if (ImGui::Button("Edit Object")) {
+            const SceneObject dialogObject = *object;
+            m_importDialog.BeginEdit(dialogObject, ResolveModelPath(dialogObject));
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+            m_runtimeSession.IsPlaying())
+            ImGui::SetTooltip("Cannot edit objects while playing");
+    }
 
     ImGui::SeparatorText("Transform");
     if (ImGui::BeginTable("TransformFields", 2, ImGuiTableFlags_SizingStretchProp)) {
