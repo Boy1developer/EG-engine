@@ -624,7 +624,8 @@ void TestFbxImport()
         std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
     eg::ModelData model;
     std::string error;
-    Check(eg::ImportFbx(fixture, model, &error), "cube FBX fixture imports: " + error);
+    const bool imported = eg::ImportFbx(fixture, model, &error);
+    Check(imported, "cube FBX fixture imports: " + error);
     Check(model.indices.size() == 36, "cube FBX triangulates to 12 triangles");
     Check(model.vertices.size() == 24, "flat-normal cube corners stay split after import");
     std::uint32_t indexedCount = 0;
