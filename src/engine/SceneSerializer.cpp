@@ -29,7 +29,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 4;
+constexpr std::uint64_t kSceneFormatVersion = 5;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -436,6 +436,14 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
         !ReadString(*object, "name", result.name)) return false;
     const auto [ptr, error] = std::from_chars(idText.data(), idText.data() + idText.size(), result.id);
     if (error != std::errc{} || ptr != idText.data() + idText.size() || result.id == 0) return false;
+    if (formatVersion >= 5) {
+        std::string templateIdText;
+        if (!ReadString(*object, "templateId", templateIdText)) return false;
+        const auto [templatePtr, templateError] = std::from_chars(
+            templateIdText.data(), templateIdText.data() + templateIdText.size(), result.templateId);
+        if (templateError != std::errc{} || templatePtr != templateIdText.data() + templateIdText.size())
+            return false;
+    }
     if (formatVersion >= 2) {
         std::string parentIdText;
         if (!ReadString(*object, "parentId", parentIdText)) return false;
@@ -489,15 +497,107 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
 
 } // namespace
 
+namespace {
+
+bool ValidPbrMaterial(const Material& material)
+{
+    return ValidColor(material.baseColor) && ValidEmissive(material.emissive) &&
+        std::isfinite(material.metallic) && material.metallic >= 0.0F &&
+        material.metallic <= 1.0F && std::isfinite(material.roughness) &&
+        material.roughness >= 0.0F && material.roughness <= 1.0F &&
+        std::isfinite(material.normalScale) && material.normalScale >= 0.0F &&
+        std::isfinite(material.occlusionStrength) && material.occlusionStrength >= 0.0F &&
+        material.occlusionStrength <= 1.0F;
+}
+
+// Writes one object (or a library prototype with placeholder id/link values)
+// in the current scene format. Shared so objects and prototypes cannot drift.
+bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object,
+                           const std::uint64_t id, const std::uint64_t templateId,
+                           const char* materialError, std::string* error)
+{
+    const std::string_view typeName = ObjectTypeName(object.type);
+    if (typeName.empty()) {
+        SetError(error, "Scene contains an unsupported object type.");
+        return false;
+    }
+    stream << "\n    {\"id\": \"" << id << "\", \"templateId\": \"" << templateId
+           << "\", \"type\": \"" << typeName << "\", \"name\": ";
+    WriteEscaped(stream, object.name);
+    stream << ", \"parentId\": \"" << object.parentId
+           << "\", \"transform\": {\"position\": ";
+    if (!WriteVec3(stream, object.transform.position)) {
+        SetError(error, "Scene contains a non-finite position value.");
+        return false;
+    }
+    stream << ", \"rotation\": ";
+    if (!WriteVec3(stream, object.transform.rotation)) {
+        SetError(error, "Scene contains a non-finite rotation value.");
+        return false;
+    }
+    stream << ", \"scale\": ";
+    if (!WriteVec3(stream, object.transform.scale)) {
+        SetError(error, "Scene contains a non-finite scale value.");
+        return false;
+    }
+    const Material& material = object.material;
+    if (!ValidPbrMaterial(material)) {
+        SetError(error, materialError);
+        return false;
+    }
+    stream << "}, \"material\": {\"baseColor\": ";
+    if (!WriteVec3(stream, material.baseColor)) {
+        SetError(error, "Scene contains an invalid material color.");
+        return false;
+    }
+    stream << ", \"metallic\": ";
+    if (!WriteFloat(stream, material.metallic)) return false;
+    stream << ", \"roughness\": ";
+    if (!WriteFloat(stream, material.roughness)) return false;
+    stream << ", \"emissive\": ";
+    if (!WriteVec3(stream, material.emissive)) return false;
+    stream << ", \"normalScale\": ";
+    if (!WriteFloat(stream, material.normalScale)) return false;
+    stream << ", \"occlusionStrength\": ";
+    if (!WriteFloat(stream, material.occlusionStrength)) return false;
+    stream << ", \"albedoMap\": ";
+    WriteEscaped(stream, material.albedoMap);
+    stream << ", \"normalMap\": ";
+    WriteEscaped(stream, material.normalMap);
+    stream << ", \"ormMap\": ";
+    WriteEscaped(stream, material.ormMap);
+    stream << ", \"roughnessMap\": ";
+    WriteEscaped(stream, material.roughnessMap);
+    stream << ", \"metallicMap\": ";
+    WriteEscaped(stream, material.metallicMap);
+    stream << ", \"aoMap\": ";
+    WriteEscaped(stream, material.aoMap);
+    stream << ", \"emissiveMap\": ";
+    WriteEscaped(stream, material.emissiveMap);
+    stream << ", \"sourceFile\": ";
+    WriteEscaped(stream, material.sourceFile);
+    stream << "}}";
+    return static_cast<bool>(stream);
+}
+
+} // namespace
+
 bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
 {
     Scene validatedScene;
-    if (!validatedScene.ReplaceObjects(scene.Objects())) {
-        SetError(error, "Scene contains an invalid hierarchy.");
+    if (!validatedScene.ReplaceObjects(scene.Objects()) ||
+        !validatedScene.ReplaceTemplates(scene.Templates())) {
+        SetError(error, "Scene contains an invalid hierarchy or library template.");
         return false;
     }
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.templateId != 0 && scene.FindTemplate(object.templateId) == nullptr) {
+            SetError(error, "Scene object references a missing library template.");
+            return false;
+        }
+    }
     stream << "{\n  \"format\": \"eg-engine-scene\",\n  \"version\": "
            << kSceneFormatVersion << ",\n  \"objects\": [";
     bool first = true;
@@ -508,72 +608,32 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
         }
         if (!first) stream.put(',');
         first = false;
-        const std::string_view typeName = ObjectTypeName(object.type);
-        if (typeName.empty()) {
-            SetError(error, "Scene contains an unsupported object type.");
+        if (!WriteSerializedObject(stream, object, object.id, object.templateId,
+                                   "Scene contains invalid material values.", error))
+            return false;
+    }
+    stream << "\n  ],\n  \"templates\": [";
+    first = true;
+    for (const ObjectTemplate& objectTemplate : scene.Templates()) {
+        const SceneObject& prototype = objectTemplate.prototype;
+        if (objectTemplate.id == 0 || objectTemplate.id == std::numeric_limits<std::uint64_t>::max() ||
+            objectTemplate.name.empty() || ObjectTypeName(prototype.type).empty()) {
+            SetError(error, "Scene contains an invalid library template.");
             return false;
         }
-        stream << "\n    {\"id\": \"" << object.id << "\", \"type\": \""
-               << typeName << "\", \"name\": ";
-        WriteEscaped(stream, object.name);
-        stream << ", \"parentId\": \"" << object.parentId
-               << "\", \"transform\": {\"position\": ";
-        if (!WriteVec3(stream, object.transform.position)) {
-            SetError(error, "Scene contains a non-finite position value.");
+        if (!first) stream.put(',');
+        first = false;
+        stream << "\n    {\"id\": \"" << objectTemplate.id << "\", \"name\": ";
+        WriteEscaped(stream, objectTemplate.name);
+        // Prototypes are stored with placeholder id/link/parent values (see reader).
+        SceneObject storedPrototype = prototype;
+        storedPrototype.parentId = 0;
+        stream << ", \"prototype\": ";
+        if (!WriteSerializedObject(stream, storedPrototype, 1, 0,
+                                   "Scene contains invalid library template material values.",
+                                   error))
             return false;
-        }
-        stream << ", \"rotation\": ";
-        if (!WriteVec3(stream, object.transform.rotation)) {
-            SetError(error, "Scene contains a non-finite rotation value.");
-            return false;
-        }
-        stream << ", \"scale\": ";
-        if (!WriteVec3(stream, object.transform.scale)) {
-            SetError(error, "Scene contains a non-finite scale value.");
-            return false;
-        }
-        const Material& material = object.material;
-        if (!ValidColor(material.baseColor) || !ValidEmissive(material.emissive) ||
-            !std::isfinite(material.metallic) || material.metallic < 0.0F || material.metallic > 1.0F ||
-            !std::isfinite(material.roughness) || material.roughness < 0.0F || material.roughness > 1.0F ||
-            !std::isfinite(material.normalScale) || material.normalScale < 0.0F ||
-            !std::isfinite(material.occlusionStrength) || material.occlusionStrength < 0.0F ||
-            material.occlusionStrength > 1.0F) {
-            SetError(error, "Scene contains invalid material values.");
-            return false;
-        }
-        stream << "}, \"material\": {\"baseColor\": ";
-        if (!WriteVec3(stream, material.baseColor)) {
-            SetError(error, "Scene contains an invalid material color.");
-            return false;
-        }
-        stream << ", \"metallic\": ";
-        if (!WriteFloat(stream, material.metallic)) return false;
-        stream << ", \"roughness\": ";
-        if (!WriteFloat(stream, material.roughness)) return false;
-        stream << ", \"emissive\": ";
-        if (!WriteVec3(stream, material.emissive)) return false;
-        stream << ", \"normalScale\": ";
-        if (!WriteFloat(stream, material.normalScale)) return false;
-        stream << ", \"occlusionStrength\": ";
-        if (!WriteFloat(stream, material.occlusionStrength)) return false;
-        stream << ", \"albedoMap\": ";
-        WriteEscaped(stream, material.albedoMap);
-        stream << ", \"normalMap\": ";
-        WriteEscaped(stream, material.normalMap);
-        stream << ", \"ormMap\": ";
-        WriteEscaped(stream, material.ormMap);
-        stream << ", \"roughnessMap\": ";
-        WriteEscaped(stream, material.roughnessMap);
-        stream << ", \"metallicMap\": ";
-        WriteEscaped(stream, material.metallicMap);
-        stream << ", \"aoMap\": ";
-        WriteEscaped(stream, material.aoMap);
-        stream << ", \"emissiveMap\": ";
-        WriteEscaped(stream, material.emissiveMap);
-        stream << ", \"sourceFile\": ";
-        WriteEscaped(stream, material.sourceFile);
-        stream << "}}";
+        stream.put('}');
     }
     stream << "\n  ]\n}\n";
     if (!stream) {
@@ -615,7 +675,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != static_cast<double>(kSceneFormatVersion))) {
+        *version != 4.0 && *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
@@ -635,7 +695,62 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
         }
         loaded.push_back(std::move(item));
     }
-    if (!scene.ReplaceObjects(std::move(loaded))) {
+    std::vector<ObjectTemplate> templates;
+    if (*version >= 5.0) {
+        const JsonValue* templatesValue = Find(*object, "templates");
+        const auto* templateArray = templatesValue == nullptr ? nullptr :
+            std::get_if<JsonValue::Array>(&templatesValue->value);
+        if (templateArray == nullptr) {
+            SetError(error, "Scene document is missing its templates array.");
+            return false;
+        }
+        templates.reserve(templateArray->size());
+        for (const JsonValue& value : *templateArray) {
+            const auto* entry = std::get_if<JsonValue::Object>(&value.value);
+            if (entry == nullptr) {
+                SetError(error, "Scene library template is invalid.");
+                return false;
+            }
+            ObjectTemplate item;
+            std::string idText;
+            const JsonValue* prototypeValue = Find(*entry, "prototype");
+            if (!ReadString(*entry, "id", idText) || !ReadString(*entry, "name", item.name) ||
+                prototypeValue == nullptr) {
+                SetError(error, "Scene library template is invalid.");
+                return false;
+            }
+            const auto [idPtr, idError] = std::from_chars(
+                idText.data(), idText.data() + idText.size(), item.id);
+            if (idError != std::errc{} || idPtr != idText.data() + idText.size() ||
+                !ReadObject(*prototypeValue, item.prototype, 5)) {
+                SetError(error, "Scene library template is invalid.");
+                return false;
+            }
+            item.prototype.templateId = 0;
+            item.prototype.id = 0;
+            item.prototype.parentId = 0;
+            templates.push_back(std::move(item));
+        }
+        for (const SceneObject& item : loaded) {
+            if (item.templateId != 0 && std::none_of(templates.begin(), templates.end(),
+                    [&item](const ObjectTemplate& objectTemplate) {
+                        return objectTemplate.id == item.templateId;
+                    })) {
+                SetError(error, "Scene object references a missing library template.");
+                return false;
+            }
+        }
+    }
+    // Validate on a scratch scene first so a rejected document leaves the
+    // target untouched, then apply through the target's Replace* methods so
+    // its monotonic ID/template-ID allocators are preserved across loads.
+    Scene validated;
+    if (!validated.ReplaceObjects(loaded) || !validated.ReplaceTemplates(templates)) {
+        SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
+        return false;
+    }
+    if (!scene.ReplaceObjects(std::move(loaded)) ||
+        !scene.ReplaceTemplates(std::move(templates))) {
         SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }

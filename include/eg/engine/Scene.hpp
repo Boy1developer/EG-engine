@@ -75,6 +75,7 @@ public:
     std::uint64_t Instantiate(std::uint64_t templateId);
     ObjectTemplate* FindTemplate(std::uint64_t templateId);
     const ObjectTemplate* FindTemplate(std::uint64_t templateId) const;
+    bool ReplaceTemplates(std::vector<ObjectTemplate> templates);
     std::uint64_t DuplicateObject(std::uint64_t id);
     bool RemoveObject(std::uint64_t id);
     bool SetParent(std::uint64_t id, std::uint64_t parentId);

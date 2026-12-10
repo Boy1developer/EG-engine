@@ -495,7 +495,9 @@ void TestSceneSerialization()
     cube.transform.scale = {2.0F, 0.5F, 4.0F};
     const std::uint64_t capsuleId = source.AddObject(eg::ObjectType::Capsule).id;
     Check(source.RemoveObject(cubeId), "scene serializer test permits gaps in object IDs");
-    eg::SceneObject& sphere = source.AddObject(eg::ObjectType::Sphere);
+    const std::uint64_t sphereTemplateId = source.FindOrCreateTemplate(eg::ObjectType::Sphere);
+    eg::SceneObject& sphere = *source.FindObject(source.Instantiate(sphereTemplateId));
+    source.FindTemplate(sphereTemplateId)->prototype.material.roughness = 0.35F;
     sphere.name = "Sphere\tobject";
     const std::uint64_t sphereId = sphere.id;
     sphere.material.baseColor = {0.1F, 0.4F, 0.8F};
@@ -520,8 +522,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 4") != std::string::npos,
-          "updated material data is written as scene format version 4");
+    Check(encoded.find("\"version\": 5") != std::string::npos,
+          "library masters and links are written as scene format version 5");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -530,6 +532,11 @@ void TestSceneSerialization()
           loaded.Objects()[1].name == "Sphere\tobject",
           "scene round-trip preserves escaped names");
     Check(loaded.Objects()[1].parentId == capsuleId, "scene round-trip preserves parent IDs");
+    Check(loaded.Templates().size() == 1 &&
+          loaded.Templates()[0].id == sphereTemplateId &&
+          loaded.Templates()[0].prototype.material.roughness == 0.35F &&
+          loaded.Objects()[1].templateId == sphereTemplateId,
+          "scene round-trip preserves library prototype data and object template links");
     Check(loaded.Objects()[1].material.baseColor.z == 0.8F &&
           loaded.Objects()[1].material.metallic == 0.75F &&
           loaded.Objects()[1].material.roughness == 0.25F &&
@@ -581,6 +588,59 @@ void TestSceneSerialization()
     Check(loaded.Objects().size() == originalCount, "failed load leaves the previous scene unchanged");
     Check(!eg::DeserializeScene(R"({"format":"eg-engine-scene","version":99,"objects":[]})", loaded, &error),
           "unsupported scene format versions are rejected");
+
+    eg::Scene versionFour;
+    const std::string defaultMaterial =
+        R"("material":{"baseColor":[0.28,0.62,0.92],"metallic":0,"roughness":0.5,"emissive":[0,0,0],"normalScale":1,"occlusionStrength":1,"albedoMap":"","normalMap":"","ormMap":"","roughnessMap":"","metallicMap":"","aoMap":"","emissiveMap":"","sourceFile":""})";
+    const std::string versionFourDocument =
+        R"({"format":"eg-engine-scene","version":4,"objects":[{"id":"11","type":"cube","name":"V4 Cube","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + "}]}";
+    Check(eg::DeserializeScene(versionFourDocument, versionFour, &error) &&
+          versionFour.Templates().empty() && versionFour.Objects()[0].templateId == 0,
+          "version 4 scenes load with an empty library and no template links");
+
+    const std::string spherePrototype =
+        R"({"id":"1","templateId":"0","type":"sphere","name":"Sphere","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + "}";
+    const std::string templateEntry =
+        R"({"id":"41","name":"Sphere","prototype":)" + spherePrototype + "}";
+    const std::string versionFiveDocument =
+        R"({"format":"eg-engine-scene","version":5,"objects":[{"id":"7","templateId":"41","type":"sphere","name":"Sphere 1","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + R"(}],"templates":[)" + templateEntry + "]}";
+    eg::Scene versionFive;
+    Check(eg::DeserializeScene(versionFiveDocument, versionFive, &error) &&
+          versionFive.Templates().size() == 1 && versionFive.Templates()[0].id == 41 &&
+          versionFive.Objects()[0].templateId == 41,
+          "version 5 scenes restore library masters and instance links");
+    Check(versionFive.FindOrCreateTemplate(eg::ObjectType::Sphere) == 41,
+          "loading a library reuses its default-shape master instead of duplicating it");
+    Check(versionFive.FindOrCreateTemplate(eg::ObjectType::Cube) > 41,
+          "template IDs allocated after a load never reuse loaded master IDs");
+
+    eg::Scene missingTemplateTarget;
+    missingTemplateTarget.AddObject(eg::ObjectType::Cube);
+    const std::string missingTemplateDocument =
+        R"({"format":"eg-engine-scene","version":5,"objects":[{"id":"7","templateId":"99","type":"sphere","name":"Orphan","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
+        defaultMaterial + R"(}],"templates":[]})";
+    Check(!eg::DeserializeScene(missingTemplateDocument, missingTemplateTarget, &error) &&
+          missingTemplateTarget.Objects().size() == 1 && missingTemplateTarget.Templates().empty(),
+          "objects referencing a missing library template are rejected without touching the scene");
+
+    const std::string duplicateTemplateDocument =
+        R"({"format":"eg-engine-scene","version":5,"objects":[],"templates":[)" +
+        templateEntry + "," + templateEntry + "]}";
+    Check(!eg::DeserializeScene(duplicateTemplateDocument, missingTemplateTarget, &error) &&
+          missingTemplateTarget.Objects().size() == 1,
+          "duplicate library template IDs are rejected without touching the scene");
+
+    eg::Scene monotonicTarget;
+    for (int index = 0; index < 6; ++index) monotonicTarget.AddObject(eg::ObjectType::Cube);
+    for (const eg::SceneObject& object : std::vector<eg::SceneObject>(monotonicTarget.Objects()))
+        monotonicTarget.RemoveObject(object.id);
+    Check(eg::DeserializeScene(R"({"format":"eg-engine-scene","version":1,"objects":[{"id":"3","type":"cube","name":"Small","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}}]})",
+                               monotonicTarget, &error) &&
+          monotonicTarget.AddObject(eg::ObjectType::Sphere).id > 6,
+          "object ID allocation stays monotonic across scene loads");
 
     const auto path = std::filesystem::temp_directory_path() / "eg-engine-scene-smoke.egscene";
     Check(eg::SaveScene(source, path, &error), "scene saves atomically to disk: " + error);

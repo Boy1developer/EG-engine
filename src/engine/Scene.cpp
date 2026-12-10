@@ -102,6 +102,23 @@ const ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId) const
     return found == m_templates.end() ? nullptr : &*found;
 }
 
+bool Scene::ReplaceTemplates(std::vector<ObjectTemplate> templates)
+{
+    std::unordered_set<std::uint64_t> ids;
+    std::uint64_t largestId = 0;
+    for (const ObjectTemplate& objectTemplate : templates) {
+        if (objectTemplate.id == 0 ||
+            objectTemplate.id == std::numeric_limits<std::uint64_t>::max() ||
+            !ids.insert(objectTemplate.id).second || objectTemplate.name.empty() ||
+            ObjectTypeName(objectTemplate.prototype.type).empty())
+            return false;
+        largestId = (std::max)(largestId, objectTemplate.id);
+    }
+    m_templates = std::move(templates);
+    m_nextTemplateId = (std::max)(m_nextTemplateId, largestId + 1);
+    return true;
+}
+
 std::uint64_t Scene::DuplicateObject(const std::uint64_t id)
 {
     const SceneObject* source = FindObject(id);
