@@ -229,6 +229,26 @@ void TestSceneHierarchy()
           "removing an object safely promotes its direct children to the root");
 }
 
+void TestObjectTypeNames()
+{
+    using eg::ObjectType;
+    Check(eg::ObjectTypeName(ObjectType::Cube) == "cube" &&
+          eg::ObjectTypeFromString("cube") == ObjectType::Cube,
+          "object type helpers round-trip the Cube name");
+    Check(eg::ObjectTypeName(ObjectType::Cylinder) == "cylinder" &&
+          eg::ObjectTypeFromString("cylinder") == ObjectType::Cylinder,
+          "object type helpers round-trip the Cylinder name");
+    Check(!eg::ObjectTypeFromString("not-a-shape") &&
+          eg::ObjectTypeName(ObjectType::Count).empty(),
+          "object type helpers reject unknown serialized values");
+
+    eg::Scene scene;
+    Check(scene.AddObject(ObjectType::Cube).name == "Cube 1" &&
+          scene.AddObject(ObjectType::Cube).name == "Cube 2" &&
+          scene.AddObject(ObjectType::Capsule).name == "Capsule 1",
+          "central object type indexing preserves per-type default name counters");
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -307,6 +327,7 @@ int main()
     TestEditorInputGuards();
     TestFrameTimeProfiler();
     TestSceneHierarchy();
+    TestObjectTypeNames();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

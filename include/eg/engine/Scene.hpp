@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace eg {
@@ -12,7 +14,12 @@ enum class ObjectType : std::uint8_t {
     Sphere,
     Plane,
     Cylinder,
+    Count,
 };
+
+// Stable lowercase names are shared by the scene model and scene file format.
+std::string_view ObjectTypeName(ObjectType type);
+std::optional<ObjectType> ObjectTypeFromString(std::string_view name);
 
 struct Vec3 {
     float x = 0.0F;
@@ -55,11 +62,7 @@ public:
 private:
     std::vector<SceneObject> m_objects;
     std::uint64_t m_nextId = 1;
-    std::uint32_t m_cubeCount = 0;
-    std::uint32_t m_capsuleCount = 0;
-    std::uint32_t m_sphereCount = 0;
-    std::uint32_t m_planeCount = 0;
-    std::uint32_t m_cylinderCount = 0;
+    std::uint32_t m_objectTypeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
 };
 
 } // namespace eg

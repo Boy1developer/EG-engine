@@ -8,6 +8,23 @@
 
 namespace eg {
 
+std::string_view ObjectTypeName(const ObjectType type)
+{
+    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder"};
+    const auto index = static_cast<std::size_t>(type);
+    return index < std::size(names) ? names[index] : std::string_view{};
+}
+
+std::optional<ObjectType> ObjectTypeFromString(const std::string_view name)
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectType::Count); ++index) {
+        const auto type = static_cast<ObjectType>(index);
+        if (ObjectTypeName(type) == name)
+            return type;
+    }
+    return std::nullopt;
+}
+
 SceneObject& Scene::AddObject(const ObjectType type)
 {
     SceneObject object;
@@ -15,16 +32,17 @@ SceneObject& Scene::AddObject(const ObjectType type)
     object.type = type;
     object.transform = {}; // Every new object starts at the world origin.
 
-    const char* typeName = "Cube";
-    std::uint32_t* typeCount = &m_cubeCount;
-    switch (type) {
-    case ObjectType::Cube: break;
-    case ObjectType::Capsule: typeName = "Capsule"; typeCount = &m_capsuleCount; break;
-    case ObjectType::Sphere: typeName = "Sphere"; typeCount = &m_sphereCount; break;
-    case ObjectType::Plane: typeName = "Plane"; typeCount = &m_planeCount; break;
-    case ObjectType::Cylinder: typeName = "Cylinder"; typeCount = &m_cylinderCount; break;
+    const std::string_view typeName = ObjectTypeName(type);
+    if (typeName.empty()) {
+        object.type = ObjectType::Cube;
     }
-    do { object.name = std::string(typeName) + " " + std::to_string(++(*typeCount)); }
+    const std::string_view safeTypeName = typeName.empty() ? ObjectTypeName(ObjectType::Cube) : typeName;
+    auto& typeCount = m_objectTypeCounts[static_cast<std::size_t>(object.type)];
+    do {
+        std::string displayName(safeTypeName);
+        displayName.front() = static_cast<char>(displayName.front() - ('a' - 'A'));
+        object.name = displayName + " " + std::to_string(++typeCount);
+    }
     while (std::any_of(m_objects.begin(), m_objects.end(), [&object](const SceneObject& existing) {
         return existing.name == object.name;
     }));
@@ -37,24 +55,14 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
 {
     std::unordered_set<std::uint64_t> ids;
     std::uint64_t largestId = 0;
-    std::uint32_t cubes = 0;
-    std::uint32_t capsules = 0;
-    std::uint32_t spheres = 0;
-    std::uint32_t planes = 0;
-    std::uint32_t cylinders = 0;
+    std::uint32_t typeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
     for (const SceneObject& object : objects) {
         if (object.id == 0 || !ids.insert(object.id).second ||
             object.id == std::numeric_limits<std::uint64_t>::max())
             return false;
         largestId = (std::max)(largestId, object.id);
-        switch (object.type) {
-        case ObjectType::Cube: ++cubes; break;
-        case ObjectType::Capsule: ++capsules; break;
-        case ObjectType::Sphere: ++spheres; break;
-        case ObjectType::Plane: ++planes; break;
-        case ObjectType::Cylinder: ++cylinders; break;
-        default: return false;
-        }
+        if (ObjectTypeName(object.type).empty()) return false;
+        ++typeCounts[static_cast<std::size_t>(object.type)];
     }
 
     for (const SceneObject& object : objects) {
@@ -74,11 +82,8 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
 
     m_objects = std::move(objects);
     m_nextId = (std::max)(m_nextId, largestId + 1);
-    m_cubeCount = (std::max)(m_cubeCount, cubes);
-    m_capsuleCount = (std::max)(m_capsuleCount, capsules);
-    m_sphereCount = (std::max)(m_sphereCount, spheres);
-    m_planeCount = (std::max)(m_planeCount, planes);
-    m_cylinderCount = (std::max)(m_cylinderCount, cylinders);
+    for (std::size_t index = 0; index < std::size(typeCounts); ++index)
+        m_objectTypeCounts[index] = (std::max)(m_objectTypeCounts[index], typeCounts[index]);
     return true;
 }
 

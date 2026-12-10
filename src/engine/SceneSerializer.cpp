@@ -403,12 +403,9 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
         if (parentError != std::errc{} || parentPtr != parentIdText.data() + parentIdText.size())
             return false;
     }
-    if (typeText == "cube") result.type = ObjectType::Cube;
-    else if (typeText == "capsule") result.type = ObjectType::Capsule;
-    else if (typeText == "sphere") result.type = ObjectType::Sphere;
-    else if (typeText == "plane") result.type = ObjectType::Plane;
-    else if (typeText == "cylinder") result.type = ObjectType::Cylinder;
-    else return false;
+    const auto type = ObjectTypeFromString(typeText);
+    if (!type) return false;
+    result.type = *type;
 
     const JsonValue* transformValue = Find(*object, "transform");
     if (transformValue == nullptr) return false;
@@ -458,18 +455,13 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
         }
         if (!first) stream.put(',');
         first = false;
-        stream << "\n    {\"id\": \"" << object.id << "\", \"type\": \"";
-        switch (object.type) {
-        case ObjectType::Cube: stream << "cube"; break;
-        case ObjectType::Capsule: stream << "capsule"; break;
-        case ObjectType::Sphere: stream << "sphere"; break;
-        case ObjectType::Plane: stream << "plane"; break;
-        case ObjectType::Cylinder: stream << "cylinder"; break;
-        default:
+        const std::string_view typeName = ObjectTypeName(object.type);
+        if (typeName.empty()) {
             SetError(error, "Scene contains an unsupported object type.");
             return false;
         }
-        stream << "\", \"name\": ";
+        stream << "\n    {\"id\": \"" << object.id << "\", \"type\": \""
+               << typeName << "\", \"name\": ";
         WriteEscaped(stream, object.name);
         stream << ", \"parentId\": \"" << object.parentId
                << "\", \"transform\": {\"position\": ";
