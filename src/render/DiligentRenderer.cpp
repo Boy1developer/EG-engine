@@ -50,6 +50,7 @@ using namespace Diligent;
 struct Vertex {
     XMFLOAT3 position;
     XMFLOAT3 normal;
+    XMFLOAT2 uv;
 };
 
 struct SceneConstants {
@@ -69,7 +70,10 @@ void AddFace(std::vector<Vertex>& vertices, std::vector<Uint32>& indices, XMFLOA
              XMFLOAT3 a, XMFLOAT3 b, XMFLOAT3 c, XMFLOAT3 d)
 {
     const Uint32 base = static_cast<Uint32>(vertices.size());
-    vertices.insert(vertices.end(), {{a, normal}, {b, normal}, {c, normal}, {d, normal}});
+    vertices.insert(vertices.end(), {{a, normal, {0.0F, 1.0F}},
+                                      {b, normal, {0.0F, 0.0F}},
+                                      {c, normal, {1.0F, 0.0F}},
+                                      {d, normal, {1.0F, 1.0F}}});
     indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
 }
 
@@ -106,10 +110,14 @@ void BuildCylinder(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
         const XMFLOAT3 normalB{std::cos(angleB), 0.0F, std::sin(angleB)};
         const Uint32 base = static_cast<Uint32>(vertices.size());
         vertices.insert(vertices.end(), {
-            {{radius * normalA.x, -0.5F, radius * normalA.z}, normalA},
-            {{radius * normalA.x, 0.5F, radius * normalA.z}, normalA},
-            {{radius * normalB.x, -0.5F, radius * normalB.z}, normalB},
-            {{radius * normalB.x, 0.5F, radius * normalB.z}, normalB},
+            {{radius * normalA.x, -0.5F, radius * normalA.z}, normalA,
+             {static_cast<float>(slice) / slices, 1.0F}},
+            {{radius * normalA.x, 0.5F, radius * normalA.z}, normalA,
+             {static_cast<float>(slice) / slices, 0.0F}},
+            {{radius * normalB.x, -0.5F, radius * normalB.z}, normalB,
+             {static_cast<float>(slice + 1) / slices, 1.0F}},
+            {{radius * normalB.x, 0.5F, radius * normalB.z}, normalB,
+             {static_cast<float>(slice + 1) / slices, 0.0F}},
         });
         indices.insert(indices.end(), {base, base + 1, base + 2,
                                         base + 1, base + 3, base + 2});
@@ -118,10 +126,13 @@ void BuildCylinder(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
         const float y = cap == 0 ? -0.5F : 0.5F;
         const XMFLOAT3 normal{0.0F, cap == 0 ? -1.0F : 1.0F, 0.0F};
         const Uint32 center = static_cast<Uint32>(vertices.size());
-        vertices.push_back({{0.0F, y, 0.0F}, normal});
+        vertices.push_back({{0.0F, y, 0.0F}, normal, {0.5F, 0.5F}});
         for (int slice = 0; slice <= slices; ++slice) {
             const float angle = XM_2PI * static_cast<float>(slice) / slices;
-            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal});
+            const float x = std::cos(angle);
+            const float z = std::sin(angle);
+            vertices.push_back({{radius * x, y, radius * z}, normal,
+                                {0.5F + 0.5F * x, 0.5F + 0.5F * z}});
         }
         for (int slice = 0; slice < slices; ++slice) {
             const Uint32 current = center + 1 + static_cast<Uint32>(slice);
@@ -142,7 +153,9 @@ void BuildSphere(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
             const float angle = XM_2PI * static_cast<float>(slice) / slices;
             const XMFLOAT3 normal{std::cos(latitude) * std::cos(angle), std::sin(latitude),
                                   std::cos(latitude) * std::sin(angle)};
-            vertices.push_back({{normal.x * 0.5F, normal.y * 0.5F, normal.z * 0.5F}, normal});
+            vertices.push_back({{normal.x * 0.5F, normal.y * 0.5F, normal.z * 0.5F}, normal,
+                                {static_cast<float>(slice) / slices,
+                                 1.0F - static_cast<float>(ring) / rings}});
         }
     }
     for (int ring = 0; ring < rings; ++ring) {
@@ -171,7 +184,9 @@ void BuildCapsule(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
             const float angle = XM_2PI * static_cast<float>(slice) / slices;
             const XMFLOAT3 normal{std::cos(latitude) * std::cos(angle), std::sin(latitude),
                                   std::cos(latitude) * std::sin(angle)};
-            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal});
+            vertices.push_back({{radius * std::cos(angle), y, radius * std::sin(angle)}, normal,
+                                {static_cast<float>(slice) / slices,
+                                 1.0F - static_cast<float>(ring) / (ringCount - 1)}});
         }
     }
     for (int ring = 0; ring < ringCount - 1; ++ring) {
@@ -295,6 +310,7 @@ public:
         constexpr LayoutElement layout[] = {
             {"ATTRIB", 0, 0, 3, VT_FLOAT32, False},
             {"ATTRIB", 1, 0, 3, VT_FLOAT32, False},
+            {"ATTRIB", 2, 0, 2, VT_FLOAT32, False},
         };
         GraphicsPipelineStateCreateInfo pipelineInfo;
         pipelineInfo.PSODesc.Name = "EG Diligent scene pipeline";
@@ -304,7 +320,7 @@ public:
         pipelineInfo.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         pipelineInfo.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_BACK;
         pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = layout;
-        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 2;
+        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 3;
         pipelineInfo.pVS = newVertexShader;
         pipelineInfo.pPS = newPixelShader;
         pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
