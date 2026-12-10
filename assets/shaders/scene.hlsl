@@ -127,7 +127,10 @@ float4 PSMain(VSOutput input) : SV_TARGET {
     float hemisphere = saturate(n.y * 0.5 + 0.5);
     float3 ambient = lerp(AmbientGround.rgb, AmbientSky.rgb, hemisphere);
     float3 diffuseAmbient = ambient * albedo * diffuseWeight * occlusion;
-    float3 specularAmbient = ambient * f0 * (1.0 - roughness * 0.75) * occlusion;
+    float3 ambientFresnel = FresnelSchlick(nDotV, f0);
+    float specularAmbientStrength = max(0.18, 1.0 - roughness * 0.78);
+    float3 specularAmbient = ambient * ambientFresnel * specularAmbientStrength *
+        lerp(1.0, occlusion, 0.5);
     float3 emissive = EmissiveRoughness.rgb *
         EmissiveTexture.Sample(MaterialSampler, input.UV).rgb;
     float3 color = (directLight + diffuseAmbient + specularAmbient + emissive) * Exposure.x;

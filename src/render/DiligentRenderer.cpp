@@ -836,8 +836,8 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
     frameConstants.cameraPosition = {cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F};
     frameConstants.sunDirection = {-0.45F, 0.8F, -0.6F, 0.0F};
     frameConstants.sunColorIntensity = {1.0F, 0.96F, 0.90F, 1.0F};
-    frameConstants.ambientSky = {0.20F, 0.24F, 0.34F, 1.0F};
-    frameConstants.ambientGround = {0.06F, 0.055F, 0.05F, 1.0F};
+    frameConstants.ambientSky = {0.30F, 0.36F, 0.48F, 1.0F};
+    frameConstants.ambientGround = {0.10F, 0.09F, 0.08F, 1.0F};
     frameConstants.exposure = {1.0F, 0.0F, 0.0F, 0.0F};
     m_impl->context->UpdateBuffer(m_impl->frameConstants, 0, sizeof(frameConstants), &frameConstants,
                                   RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
