@@ -11,6 +11,7 @@
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
+#include <eg/engine/assets/ModelData.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <algorithm>
@@ -484,6 +485,82 @@ void TestMaterialDocumentsAndOrmPacking()
     std::filesystem::remove(materialPath, ignored);
 }
 
+void TestFbxImport()
+{
+    const std::filesystem::path fixture =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+    eg::ModelData model;
+    std::string error;
+    Check(eg::ImportFbx(fixture, model, &error), "cube FBX fixture imports: " + error);
+    Check(model.indices.size() == 36, "cube FBX triangulates to 12 triangles");
+    Check(model.vertices.size() == 24, "flat-normal cube corners stay split after import");
+    std::uint32_t indexedCount = 0;
+    for (const eg::SubMesh& subMesh : model.subMeshes) indexedCount += subMesh.indexCount;
+    Check(!model.subMeshes.empty() && indexedCount == model.indices.size(),
+          "every cube index belongs to exactly one submesh");
+    Check(model.importedMaterials.size() == 1, "cube FBX produces one imported material");
+    Check(NearlyEqual(model.importedMaterials[0].baseColor.x, 0.1F) &&
+          NearlyEqual(model.importedMaterials[0].baseColor.y, 0.2F) &&
+          NearlyEqual(model.importedMaterials[0].baseColor.z, 0.3F),
+          "FBX diffuse color converts to the PBR base color");
+    const float sizeX = model.boundsMax.x - model.boundsMin.x;
+    const float sizeY = model.boundsMax.y - model.boundsMin.y;
+    const float sizeZ = model.boundsMax.z - model.boundsMin.z;
+    Check(sizeX > 0.0F && NearlyEqual(sizeX, sizeY) && NearlyEqual(sizeY, sizeZ),
+          "cube bounds form a positive equal-sided box");
+    Check(model.boundsMin.x < 0.0F && model.boundsMax.x > 0.0F &&
+          model.boundsMin.y < 0.0F && model.boundsMax.y > 0.0F &&
+          model.boundsMin.z < 0.0F && model.boundsMax.z > 0.0F,
+          "cube bounds straddle the origin");
+    bool unitNormals = true;
+    for (const eg::MeshVertex& vertex : model.vertices) {
+        const float length = std::sqrt(vertex.nx * vertex.nx + vertex.ny * vertex.ny +
+                                       vertex.nz * vertex.nz);
+        unitNormals = unitNormals && NearlyEqual(length, 1.0F);
+    }
+    Check(unitNormals, "imported cube normals are unit length");
+
+    eg::ModelData sentinel;
+    sentinel.vertices.push_back(eg::MeshVertex{});
+    Check(!eg::ImportFbx(fixture.parent_path() / "missing.fbx", sentinel, &error) &&
+          sentinel.vertices.size() == 1 && sentinel.indices.empty(),
+          "missing FBX files are rejected without touching the output");
+
+    const auto corruptPath = std::filesystem::temp_directory_path() / "eg-engine-corrupt.fbx";
+    {
+        std::ofstream corrupt(corruptPath, std::ios::binary | std::ios::trunc);
+        corrupt << "this is not an fbx file at all";
+    }
+    Check(!eg::ImportFbx(corruptPath, sentinel, &error) && sentinel.vertices.size() == 1,
+          "corrupt FBX input is rejected without crashing");
+
+    const auto emptyPath = std::filesystem::temp_directory_path() / "eg-engine-empty.fbx";
+    { std::ofstream empty(emptyPath, std::ios::binary | std::ios::trunc); }
+    Check(!eg::ImportFbx(emptyPath, sentinel, &error) && sentinel.vertices.size() == 1,
+          "empty FBX input is rejected without crashing");
+
+    std::string fixtureContents;
+    {
+        std::ifstream fixtureStream(fixture, std::ios::binary);
+        fixtureContents.assign(std::istreambuf_iterator<char>(fixtureStream),
+                               std::istreambuf_iterator<char>());
+    }
+    const auto truncatedPath = std::filesystem::temp_directory_path() / "eg-engine-truncated.fbx";
+    {
+        std::ofstream truncated(truncatedPath, std::ios::binary | std::ios::trunc);
+        truncated.write(fixtureContents.data(),
+                        static_cast<std::streamsize>((std::min)(std::size_t{128},
+                                                                 fixtureContents.size())));
+    }
+    Check(!eg::ImportFbx(truncatedPath, sentinel, &error) && sentinel.vertices.size() == 1,
+          "truncated FBX input is rejected without crashing");
+
+    std::error_code ignored;
+    std::filesystem::remove(corruptPath, ignored);
+    std::filesystem::remove(emptyPath, ignored);
+    std::filesystem::remove(truncatedPath, ignored);
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -670,6 +747,7 @@ int main()
     TestViewportGroundIntersection();
     TestImageLoading();
     TestMaterialDocumentsAndOrmPacking();
+    TestFbxImport();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");
