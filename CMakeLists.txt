@@ -58,6 +58,7 @@ if(BUILD_TESTING)
         tests/SceneSmokeTests.cpp
         src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
+        src/editor/SceneViewportRenderer.cpp
     )
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
     target_include_directories(eg_engine_smoke_tests PRIVATE include)
@@ -148,6 +149,10 @@ target_include_directories(eg_imgui PUBLIC ${imgui_SOURCE_DIR})
 # DiligentTools v2.5.6 expects ImTextureID to be a pointer type.
 target_compile_definitions(eg_imgui PUBLIC ImTextureID=void*)
 add_library(imgui ALIAS eg_imgui)
+if(BUILD_TESTING)
+    # SceneViewportRenderer.cpp (used by smoke tests) needs ImGui/ImGuizmo.
+    target_link_libraries(eg_engine_smoke_tests PRIVATE eg_imgui imguizmo)
+endif()
 FetchContent_MakeAvailable(DiligentEngine)
 
 add_library(eg_editor_panels STATIC

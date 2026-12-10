@@ -594,7 +594,7 @@ void TestSceneSerialization()
         R"("material":{"baseColor":[0.28,0.62,0.92],"metallic":0,"roughness":0.5,"emissive":[0,0,0],"normalScale":1,"occlusionStrength":1,"albedoMap":"","normalMap":"","ormMap":"","roughnessMap":"","metallicMap":"","aoMap":"","emissiveMap":"","sourceFile":""})";
     const std::string versionFourDocument =
         R"({"format":"eg-engine-scene","version":4,"objects":[{"id":"11","type":"cube","name":"V4 Cube","parentId":"0","transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},)" +
-        defaultMaterial + "}]}";
+        defaultMaterial + "}] }";
     Check(eg::DeserializeScene(versionFourDocument, versionFour, &error) &&
           versionFour.Templates().empty() && versionFour.Objects()[0].templateId == 0,
           "version 4 scenes load with an empty library and no template links");
