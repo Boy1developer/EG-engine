@@ -51,6 +51,57 @@ SceneObject& Scene::AddObject(const ObjectType type)
     return m_objects.back();
 }
 
+std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
+{
+    if (ObjectTypeName(type).empty()) return 0;
+    const auto found = std::find_if(m_templates.begin(), m_templates.end(),
+        [type](const ObjectTemplate& item) {
+            return item.prototype.type == type && item.prototype.material == Material{};
+        });
+    if (found != m_templates.end()) return found->id;
+
+    ObjectTemplate objectTemplate;
+    objectTemplate.id = m_nextTemplateId++;
+    objectTemplate.name.assign(ObjectTypeName(type));
+    if (!objectTemplate.name.empty())
+        objectTemplate.name.front() = static_cast<char>(objectTemplate.name.front() - ('a' - 'A'));
+    objectTemplate.prototype.type = type;
+    objectTemplate.prototype.name = objectTemplate.name;
+    m_templates.push_back(std::move(objectTemplate));
+    return m_templates.back().id;
+}
+
+std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
+{
+    const ObjectTemplate* source = FindTemplate(templateId);
+    if (source == nullptr) return 0;
+    const SceneObject prototype = source->prototype;
+    SceneObject& added = AddObject(prototype.type);
+    const std::uint64_t id = added.id;
+    SceneObject instance = prototype;
+    instance.id = id;
+    instance.templateId = templateId;
+    instance.name = added.name;
+    instance.parentId = 0;
+    instance.transform = {};
+    *FindObject(id) = std::move(instance);
+    return id;
+}
+
+ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId)
+{
+    const auto found = std::find_if(m_templates.begin(), m_templates.end(),
+        [templateId](const ObjectTemplate& item) { return item.id == templateId; });
+    return found == m_templates.end() ? nullptr : &*found;
+}
+
+const ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId) const
+{
+    const auto found = std::find_if(m_templates.begin(), m_templates.end(),
+        [templateId](const ObjectTemplate& item) { return item.id == templateId; });
+    return found == m_templates.end() ? nullptr : &*found;
+}
+
 std::uint64_t Scene::DuplicateObject(const std::uint64_t id)
 {
     const SceneObject* source = FindObject(id);

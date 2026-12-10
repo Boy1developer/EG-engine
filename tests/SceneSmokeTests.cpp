@@ -281,6 +281,32 @@ void TestSceneDuplicate()
           "duplicate receives a unique logical name and a one-unit offset");
 }
 
+void TestObjectTemplates()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeTemplate = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const std::uint64_t sameCubeTemplate = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    const std::uint64_t capsuleTemplate = scene.FindOrCreateTemplate(eg::ObjectType::Capsule);
+    Check(cubeTemplate != 0 && cubeTemplate == sameCubeTemplate &&
+          capsuleTemplate != cubeTemplate && scene.Templates().size() == 2,
+          "each default primitive type has one reusable object template");
+    const std::uint64_t first = scene.Instantiate(cubeTemplate);
+    const std::uint64_t second = scene.Instantiate(cubeTemplate);
+    const std::uint64_t third = scene.Instantiate(cubeTemplate);
+    Check(first != 0 && second != 0 && third != 0 &&
+          scene.FindObject(first)->templateId == cubeTemplate &&
+          scene.FindObject(second)->templateId == cubeTemplate &&
+          scene.FindObject(third)->templateId == cubeTemplate,
+          "repeated template instantiation creates linked independent instances");
+    Check(scene.FindObject(first)->transform.position == eg::Vec3{} &&
+          scene.FindObject(second)->transform.position == eg::Vec3{} &&
+          scene.FindObject(third)->transform.position == eg::Vec3{} &&
+          scene.FindTemplate(cubeTemplate) != nullptr,
+          "new instances begin at the origin and retain their master template");
+    Check(scene.Instantiate(9999) == 0,
+          "instantiation rejects an unknown template ID");
+}
+
 void TestWorldMatrix()
 {
     eg::Transform transform{};
@@ -559,6 +585,7 @@ int main()
     TestSceneHierarchy();
     TestObjectTypeNames();
     TestSceneDuplicate();
+    TestObjectTemplates();
     TestWorldMatrix();
     TestImageLoading();
     TestMaterialDocumentsAndOrmPacking();

@@ -54,6 +54,7 @@ struct Material {
 
 struct SceneObject {
     std::uint64_t id = 0;
+    std::uint64_t templateId = 0;
     ObjectType type = ObjectType::Cube;
     std::string name;
     std::uint64_t parentId = 0; // Hierarchy grouping; transform values remain world-space.
@@ -61,9 +62,19 @@ struct SceneObject {
     Material material{};
 };
 
+struct ObjectTemplate {
+    std::uint64_t id = 0;
+    std::string name;
+    SceneObject prototype{};
+};
+
 class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
+    std::uint64_t FindOrCreateTemplate(ObjectType type);
+    std::uint64_t Instantiate(std::uint64_t templateId);
+    ObjectTemplate* FindTemplate(std::uint64_t templateId);
+    const ObjectTemplate* FindTemplate(std::uint64_t templateId) const;
     std::uint64_t DuplicateObject(std::uint64_t id);
     bool RemoveObject(std::uint64_t id);
     bool SetParent(std::uint64_t id, std::uint64_t parentId);
@@ -73,10 +84,14 @@ public:
 
     std::vector<SceneObject>& Objects() { return m_objects; }
     const std::vector<SceneObject>& Objects() const { return m_objects; }
+    std::vector<ObjectTemplate>& Templates() { return m_templates; }
+    const std::vector<ObjectTemplate>& Templates() const { return m_templates; }
 
 private:
     std::vector<SceneObject> m_objects;
+    std::vector<ObjectTemplate> m_templates;
     std::uint64_t m_nextId = 1;
+    std::uint64_t m_nextTemplateId = 1;
     std::uint32_t m_objectTypeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
 };
 
