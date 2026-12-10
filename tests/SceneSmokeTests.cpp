@@ -3,6 +3,7 @@
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
+#include <eg/editor/SceneTransform.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
@@ -277,6 +278,27 @@ void TestSceneDuplicate()
           "duplicate receives a unique logical name and a one-unit offset");
 }
 
+void TestWorldMatrix()
+{
+    eg::Transform transform{};
+    transform.position = {4.0F, -2.0F, 7.0F};
+    transform.rotation = {30.0F, 45.0F, 60.0F};
+    transform.scale = {2.0F, 3.0F, 4.0F};
+    DirectX::XMFLOAT3 origin{};
+    DirectX::XMStoreFloat3(&origin, DirectX::XMVector3TransformCoord(
+        DirectX::XMVectorZero(), eg::editor::WorldMatrix(transform)));
+    Check(NearlyEqual(origin.x, transform.position.x) &&
+          NearlyEqual(origin.y, transform.position.y) &&
+          NearlyEqual(origin.z, transform.position.z),
+          "the shared world matrix applies translation after rotation and scale");
+    const DirectX::XMVECTOR worldX = DirectX::XMVector3TransformNormal(
+        DirectX::XMVectorSet(1.0F, 0.0F, 0.0F, 0.0F), eg::editor::WorldMatrix(transform));
+    DirectX::XMFLOAT3 transformedX{};
+    DirectX::XMStoreFloat3(&transformedX, worldX);
+    Check(!NearlyEqual(transformedX.y, 0.0F) && !NearlyEqual(transformedX.z, 0.0F),
+          "the shared world matrix consistently composes all three Euler rotations");
+}
+
 void TestSceneSerialization()
 {
     eg::Scene source;
@@ -357,6 +379,7 @@ int main()
     TestSceneHierarchy();
     TestObjectTypeNames();
     TestSceneDuplicate();
+    TestWorldMatrix();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

@@ -107,6 +107,9 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(directxmath)
+if(BUILD_TESTING)
+    target_link_libraries(eg_engine_smoke_tests PRIVATE DirectXMath)
+endif()
 
 FetchContent_Declare(
     imguizmo

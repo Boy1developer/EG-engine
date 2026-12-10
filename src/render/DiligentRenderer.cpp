@@ -1,6 +1,7 @@
 #include <eg/render/DiligentRenderer.hpp>
 
 #include <eg/editor/EditorCamera.hpp>
+#include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/Scene.hpp>
 
@@ -714,11 +715,7 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
     const Uint64 offsets[] = {0};
     for (const eg::SceneObject& object : scene.Objects()) {
         const eg::Transform& transform = object.transform;
-        const XMMATRIX world = XMMatrixScaling(transform.scale.x, transform.scale.y, transform.scale.z) *
-            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
-                                         XMConvertToRadians(transform.rotation.y),
-                                         XMConvertToRadians(transform.rotation.z)) *
-            XMMatrixTranslation(transform.position.x, transform.position.y, transform.position.z);
+        const XMMATRIX world = eg::editor::WorldMatrix(transform);
         SceneConstants objectConstants{};
         // The scene shader is compiled with PACK_MATRIX_ROW_MAJOR and uses row-vector
         // multiplication, so upload the DirectXMath row-major matrices without transposing.
@@ -730,12 +727,11 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
                 return value;
             return value < 0.0F ? -minimumMagnitude : minimumMagnitude;
         };
-        const XMMATRIX normalWorld = XMMatrixScaling(safeScale(transform.scale.x),
-                                                    safeScale(transform.scale.y),
-                                                    safeScale(transform.scale.z)) *
-            XMMatrixRotationRollPitchYaw(XMConvertToRadians(transform.rotation.x),
-                                         XMConvertToRadians(transform.rotation.y),
-                                         XMConvertToRadians(transform.rotation.z));
+        eg::Transform normalTransform{};
+        normalTransform.scale = {safeScale(transform.scale.x), safeScale(transform.scale.y),
+                                 safeScale(transform.scale.z)};
+        normalTransform.rotation = transform.rotation;
+        const XMMATRIX normalWorld = eg::editor::WorldMatrix(normalTransform);
         XMStoreFloat4x4(&objectConstants.normal,
                         XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
         objectConstants.materialColorRoughness = {object.material.color.x, object.material.color.y,
