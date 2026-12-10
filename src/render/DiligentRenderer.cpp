@@ -291,6 +291,15 @@ public:
     std::unordered_map<std::string, TextureHandle> textureKeys;
     std::unordered_map<TextureHandle, CachedTexture> textures;
     TextureHandle nextTextureHandle = 1;
+    struct CachedMesh {
+        std::string key;
+        MeshData mesh;
+        std::vector<eg::SubMesh> subMeshes;
+        std::uint32_t references = 1;
+    };
+    std::unordered_map<std::string, MeshHandle> meshKeys;
+    std::unordered_map<MeshHandle, CachedMesh> meshes;
+    MeshHandle nextMeshHandle = 1;
     struct MaterialBinding {
         RefCntAutoPtr<IShaderResourceBinding> resources;
         std::array<TextureHandle, 4> textures{};
@@ -512,6 +521,66 @@ public:
         const auto found = textures.find(handle);
         if (found == textures.end()) return nullptr;
         return found->second.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+    }
+
+    MeshHandle UploadMesh(const std::string_view cacheKey, const eg::ModelData& model)
+    {
+        if (!initialized || cacheKey.empty() || model.vertices.empty() ||
+            model.indices.empty())
+            return InvalidMeshHandle;
+        std::string key(cacheKey);
+        if (const auto found = meshKeys.find(key); found != meshKeys.end()) {
+            ++meshes.at(found->second).references;
+            return found->second;
+        }
+
+        std::vector<Vertex> vertices;
+        vertices.reserve(model.vertices.size());
+        for (const eg::MeshVertex& vertex : model.vertices) {
+            vertices.push_back(Vertex{{vertex.px, vertex.py, vertex.pz},
+                                      {vertex.nx, vertex.ny, vertex.nz},
+                                      {vertex.u, vertex.v}});
+        }
+        std::vector<Uint32> indices(model.indices.begin(), model.indices.end());
+        CachedMesh entry;
+        entry.key = key;
+        entry.subMeshes = model.subMeshes;
+        if (!CreateMesh(device, vertices, indices, entry.mesh))
+            return InvalidMeshHandle;
+
+        const MeshHandle handle = nextMeshHandle++;
+        meshKeys.emplace(entry.key, handle);
+        meshes.emplace(handle, std::move(entry));
+        return handle;
+    }
+
+    void ReleaseMesh(const MeshHandle handle)
+    {
+        const auto found = meshes.find(handle);
+        if (found == meshes.end()) return;
+        if (--found->second.references > 0) return;
+        meshKeys.erase(found->second.key);
+        meshes.erase(found);
+    }
+
+    bool HasMesh(const std::string_view cacheKey) const
+    {
+        return meshKeys.contains(std::string(cacheKey));
+    }
+
+    const CachedMesh* FindMesh(const std::string_view cacheKey) const
+    {
+        const auto found = meshKeys.find(std::string(cacheKey));
+        if (found == meshKeys.end()) return nullptr;
+        const auto mesh = meshes.find(found->second);
+        return mesh == meshes.end() ? nullptr : &mesh->second;
+    }
+
+    void ClearMeshes()
+    {
+        meshes.clear();
+        meshKeys.clear();
+        nextMeshHandle = 1;
     }
 
     std::string MaterialKey(const eg::Material& material) const
@@ -1073,35 +1142,86 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene, const eg::editor::Edi
         const XMMATRIX normalWorld = eg::editor::WorldMatrix(normalTransform);
         XMStoreFloat4x4(&objectConstants.normal,
                         XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
-        MaterialConstants materialConstants{};
-        materialConstants.baseColorMetallic = {object.material.baseColor.x,
-            object.material.baseColor.y, object.material.baseColor.z, object.material.metallic};
-        materialConstants.emissiveRoughness = {object.material.emissive.x,
-            object.material.emissive.y, object.material.emissive.z, object.material.roughness};
-        materialConstants.surfaceOptions = {object.material.normalScale,
-            object.material.occlusionStrength, 0.0F, 0.0F};
-        m_impl->context->UpdateBuffer(m_impl->materialConstants, 0, sizeof(materialConstants),
-                                      &materialConstants, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-        m_impl->context->CommitShaderResources(m_impl->MaterialResources(object.material),
-            RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
-        const MeshData& mesh = object.type == eg::ObjectType::Cube ? m_impl->cube
-            : object.type == eg::ObjectType::Sphere ? m_impl->sphere
-            : object.type == eg::ObjectType::Plane ? m_impl->plane
-            : object.type == eg::ObjectType::Cylinder ? m_impl->cylinder : m_impl->capsule;
-        IBuffer* vertexBuffer = mesh.vertices;
-        m_impl->context->SetVertexBuffers(0, 1, &vertexBuffer, offsets,
-                                         RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
-                                         SET_VERTEX_BUFFERS_FLAG_RESET);
-        m_impl->context->SetIndexBuffer(mesh.indices, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-        DrawIndexedAttribs draw;
-        draw.NumIndices = mesh.indexCount;
-        draw.IndexType = VT_UINT32;
-        draw.Flags = DRAW_FLAG_VERIFY_ALL;
-        m_impl->context->DrawIndexed(draw);
-        ++m_impl->drawCalls;
+        const auto applyMaterial = [this](const eg::Material& material) {
+            MaterialConstants materialConstants{};
+            materialConstants.baseColorMetallic = {material.baseColor.x, material.baseColor.y,
+                material.baseColor.z, material.metallic};
+            materialConstants.emissiveRoughness = {material.emissive.x, material.emissive.y,
+                material.emissive.z, material.roughness};
+            materialConstants.surfaceOptions = {material.normalScale,
+                material.occlusionStrength, 0.0F, 0.0F};
+            m_impl->context->UpdateBuffer(m_impl->materialConstants, 0,
+                                          sizeof(materialConstants), &materialConstants,
+                                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            m_impl->context->CommitShaderResources(m_impl->MaterialResources(material),
+                RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        };
+        const auto drawIndices = [this](const Uint32 firstIndex, const Uint32 indexCount) {
+            DrawIndexedAttribs draw;
+            draw.NumIndices = indexCount;
+            draw.FirstIndexLocation = firstIndex;
+            draw.IndexType = VT_UINT32;
+            draw.Flags = DRAW_FLAG_VERIFY_ALL;
+            m_impl->context->DrawIndexed(draw);
+            ++m_impl->drawCalls;
+        };
+        const auto bindMesh = [this, &offsets](const MeshData& mesh) {
+            IBuffer* vertexBuffer = mesh.vertices;
+            m_impl->context->SetVertexBuffers(0, 1, &vertexBuffer, offsets,
+                                             RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                             SET_VERTEX_BUFFERS_FLAG_RESET);
+            m_impl->context->SetIndexBuffer(mesh.indices, 0,
+                                            RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        };
+
+        if (object.type == eg::ObjectType::Model) {
+            const std::string meshKey =
+                ModelMeshKey(object.modelPath, object.modelHash);
+            const Impl::CachedMesh* cached = m_impl->FindMesh(meshKey);
+            if (cached != nullptr && cached->mesh.vertices && cached->mesh.indices) {
+                bindMesh(cached->mesh);
+                for (const eg::SubMesh& subMesh : cached->subMeshes) {
+                    if (subMesh.indexCount == 0) continue;
+                    const eg::Material& slotMaterial =
+                        subMesh.materialSlot < object.materialSlots.size()
+                            ? object.materialSlots[subMesh.materialSlot]
+                            : object.material;
+                    applyMaterial(slotMaterial);
+                    drawIndices(subMesh.firstIndex, subMesh.indexCount);
+                }
+            } else {
+                // Missing/unloaded model file: visible placeholder instead of
+                // silently dropping the object (scene data stays intact).
+                eg::Material placeholder{};
+                placeholder.baseColor = {1.0F, 0.0F, 1.0F};
+                placeholder.emissive = {0.3F, 0.0F, 0.3F};
+                if (m_impl->cube.vertices && m_impl->cube.indices) {
+                    applyMaterial(placeholder);
+                    bindMesh(m_impl->cube);
+                    drawIndices(0, m_impl->cube.indexCount);
+                }
+            }
+            continue;
+        }
+
+        const MeshData* mesh = nullptr;
+        switch (object.type) {
+        case eg::ObjectType::Cube: mesh = &m_impl->cube; break;
+        case eg::ObjectType::Capsule: mesh = &m_impl->capsule; break;
+        case eg::ObjectType::Sphere: mesh = &m_impl->sphere; break;
+        case eg::ObjectType::Plane: mesh = &m_impl->plane; break;
+        case eg::ObjectType::Cylinder: mesh = &m_impl->cylinder; break;
+        case eg::ObjectType::Model: break; // handled above
+        case eg::ObjectType::Count: break;
+        }
+        if (mesh != nullptr && mesh->vertices && mesh->indices) {
+            applyMaterial(object.material);
+            bindMesh(*mesh);
+            drawIndices(0, mesh->indexCount);
+        }
     }
     m_impl->context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
 }
@@ -1115,6 +1235,22 @@ TextureHandle DiligentRenderer::UploadTexture(const std::string_view cacheKey,
 void DiligentRenderer::ReleaseTexture(const TextureHandle texture)
 {
     m_impl->ReleaseTexture(texture);
+}
+
+MeshHandle DiligentRenderer::UploadMesh(const std::string_view cacheKey,
+                                        const eg::ModelData& model)
+{
+    return m_impl->UploadMesh(cacheKey, model);
+}
+
+void DiligentRenderer::ReleaseMesh(const MeshHandle mesh)
+{
+    m_impl->ReleaseMesh(mesh);
+}
+
+bool DiligentRenderer::HasMesh(const std::string_view cacheKey) const
+{
+    return m_impl->HasMesh(cacheKey);
 }
 
 NativeTextureViewHandle DiligentRenderer::TextureView(const TextureHandle texture) const
@@ -1171,6 +1307,7 @@ void DiligentRenderer::Shutdown()
     m_impl->initialized = false;
     m_impl->imgui.reset();
     m_impl->ClearMaterialBindings();
+    m_impl->ClearMeshes();
     m_impl->textures.clear();
     m_impl->textureKeys.clear();
     m_impl->viewportDepthView.Release();

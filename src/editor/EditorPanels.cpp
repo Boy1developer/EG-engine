@@ -40,6 +40,12 @@ std::string PathToUtf8(const std::filesystem::path& path)
     return {reinterpret_cast<const char*>(text.data()), text.size()};
 }
 
+std::filesystem::path Utf8Path(const std::string& value)
+{
+    const auto* begin = reinterpret_cast<const char8_t*>(value.data());
+    return std::filesystem::path(std::u8string(begin, begin + value.size()));
+}
+
 std::filesystem::path RecentScenesStoragePath()
 {
     const char* appData = std::getenv("APPDATA");
@@ -674,6 +680,32 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::EndChild();
 }
 
+std::filesystem::path EditorPanels::ResolveModelPath(const SceneObject& object) const
+{
+    std::filesystem::path modelPath = Utf8Path(object.modelPath);
+    if (modelPath.is_absolute()) return modelPath;
+    const std::filesystem::path sceneDirectory =
+        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    return sceneDirectory.empty() ? modelPath : sceneDirectory / modelPath;
+}
+
+void EditorPanels::EnsureModelsUploaded(const Scene& scene,
+                                        eg::render::IRenderer& renderer)
+{
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.type != ObjectType::Model) continue;
+        std::string error;
+        if (m_modelCache.EnsureUploaded(object, ResolveModelPath(object), renderer, &error))
+            continue;
+        const std::string key =
+            eg::render::ModelMeshKey(object.modelPath, object.modelHash);
+        if (m_reportedMissingModels.insert(key).second) {
+            SetStatus("Could not load model '" + object.modelPath + "': " + error +
+                      " (showing placeholder)");
+        }
+    }
+}
+
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 eg::render::IRenderer& renderer)
 {
@@ -839,6 +871,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         viewport.UpdateCameraState(m_camera, size.x, size.y);
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
+        EnsureModelsUploaded(scene, renderer);
         renderer.RenderScene(scene, m_camera);
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
         ImGui::Image(textureId, size);

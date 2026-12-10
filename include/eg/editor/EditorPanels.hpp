@@ -5,6 +5,7 @@
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
+#include <eg/editor/ModelCache.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace eg::editor {
@@ -62,6 +64,8 @@ private:
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
     void ApplyMaterialDialogResults(Scene& scene);
+    void EnsureModelsUploaded(const Scene& scene, eg::render::IRenderer& renderer);
+    std::filesystem::path ResolveModelPath(const SceneObject& object) const;
 
     std::uint64_t m_selectedObjectId = 0;
     enum class GizmoMode { Hand, Translate, Rotate, Scale, Universal };
@@ -82,6 +86,8 @@ private:
     std::deque<FileDialogPurpose> m_pendingFileDialogs;
     std::deque<FileDialogResult> m_fileDialogResults;
     std::uint64_t m_pendingMaterialObjectId = 0;
+    ModelCache m_modelCache;
+    std::unordered_set<std::string> m_reportedMissingModels;
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;

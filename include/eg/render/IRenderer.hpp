@@ -1,8 +1,10 @@
 #pragma once
 
 #include <eg/engine/assets/ImageData.hpp>
+#include <eg/engine/assets/ModelData.hpp>
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace eg {
@@ -20,6 +22,16 @@ using ViewportTextureHandle = void*;
 using TextureHandle = std::uint64_t;
 constexpr TextureHandle InvalidTextureHandle = 0;
 using NativeTextureViewHandle = void*;
+using MeshHandle = std::uint64_t;
+constexpr MeshHandle InvalidMeshHandle = 0;
+
+// Stable cache identity shared by the editor model cache and the renderer
+// mesh cache for one scene Model object (project-relative path + content hash).
+inline std::string ModelMeshKey(const std::string_view modelPath,
+                                const std::uint64_t modelHash)
+{
+    return std::string(modelPath) + "#" + std::to_string(modelHash);
+}
 
 struct RendererStats {
     std::uint32_t drawCalls = 0;
@@ -44,6 +56,12 @@ public:
                                         const eg::ImageData& image, bool srgb) = 0;
     virtual NativeTextureViewHandle TextureView(TextureHandle texture) const = 0;
     virtual void ReleaseTexture(TextureHandle texture) = 0;
+    // Uploads CPU model data under a caller-stable cache key (see ModelMeshKey).
+    // Repeated uploads of the same key return the existing GPU mesh.
+    virtual MeshHandle UploadMesh(std::string_view cacheKey,
+                                  const eg::ModelData& model) = 0;
+    virtual void ReleaseMesh(MeshHandle mesh) = 0;
+    virtual bool HasMesh(std::string_view cacheKey) const = 0;
     virtual void EndFrame() = 0;
     virtual void Shutdown() = 0;
 

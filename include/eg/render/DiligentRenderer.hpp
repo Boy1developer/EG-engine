@@ -38,6 +38,9 @@ public:
                                 const eg::ImageData& image, bool srgb) override;
     NativeTextureViewHandle TextureView(TextureHandle texture) const override;
     void ReleaseTexture(TextureHandle texture) override;
+    MeshHandle UploadMesh(std::string_view cacheKey, const eg::ModelData& model) override;
+    void ReleaseMesh(MeshHandle mesh) override;
+    bool HasMesh(std::string_view cacheKey) const override;
     void EndFrame() override;
     void Shutdown() override;
 
