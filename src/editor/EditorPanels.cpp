@@ -1778,6 +1778,18 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                         material.sourceFile, true, "Base color map (sRGB)");
             ImGui::EndDisabled();
         }
+        // Main-map UV transform directly under the albedo slot: one shared
+        // set (UvMain uniform) applied in the shader to the albedo image
+        // itself and the other basic maps (normal, ORM/metallic/roughness/
+        // AO, specular, clear-coat), so they stay registered with it.
+        numericField("Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F,
+                     "%.3f", "Repeats of the main maps (incl. albedo) horizontally");
+        numericField("Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F,
+                     "%.3f", "Repeats of the main maps (incl. albedo) vertically");
+        numericField("Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F,
+                     "%.3f", "Main map (incl. albedo) UV shift horizontally");
+        numericField("Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F,
+                     "%.3f", "Main map (incl. albedo) UV shift vertically");
         sliderTextureRow("Metallic", material.metallic, material.metallicMap,
                          FileDialogPurpose::ReplaceMetallicMap, slotIndex,
                          material.sourceFile, usingOrm,
@@ -1795,17 +1807,6 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         sliderNumeric("Strength##normal", material.normalScale, 0.0F, 2.0F,
                       "Normal map strength");
-        // Main-map UV transform for the basic textures above (albedo,
-        // normal, ORM/metallic/roughness/AO, specular, clear-coat maps);
-        // one shared set, already wired through the UvMain uniform.
-        numericField("Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F,
-                     "%.3f", "Repeats of the main maps horizontally");
-        numericField("Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F,
-                     "%.3f", "Repeats of the main maps vertically");
-        numericField("Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F,
-                     "%.3f", "Main map UV shift horizontally");
-        numericField("Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F,
-                     "%.3f", "Main map UV shift vertically");
 
         const bool surfaceActive = material.surfaceType != defaults.surfaceType ||
             material.renderFace != defaults.renderFace ||
