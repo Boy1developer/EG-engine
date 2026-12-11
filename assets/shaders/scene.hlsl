@@ -1,3 +1,12 @@
+// EG Engine scene shader: Cook-Torrance PBR (GGX) with extended material
+// features (detail maps, clear coat, anisotropy, sheen, transmission,
+// parallax, triplanar, specular workflow, surface modes). Feature use is
+// gated by PerMaterial uniform flags so disabled features cost ~nothing.
+// The environment lighting is a gradient approximation built from the
+// per-frame AmbientSky/AmbientGround colors (the engine has no skybox /
+// PMREM textures yet); reflection-based specular ambient uses the same
+// gradient blurred toward its average by roughness.
+
 cbuffer PerObject : register(b0) {
     float4x4 WorldViewProjection;
     float4x4 World;
@@ -5,9 +14,20 @@ cbuffer PerObject : register(b0) {
 };
 
 cbuffer PerMaterial : register(b1) {
-    float4 BaseColorMetallic;
-    float4 EmissiveRoughness;
-    float4 SurfaceOptions; // x: normal scale, y: occlusion strength
+    float4 BaseColorMetallic; // rgb: base color, w: metallic
+    float4 EmissiveRoughness; // rgb: emissive color, w: roughness
+    float4 SurfaceOptions;    // x: normal scale, y: occlusion strength, z: opacity, w: alpha cutoff
+    float4 UvMain;            // xy: tiling, zw: offset
+    float4 UvEmissive;        // xy: tiling, zw: offset
+    float4 UvDetail;          // xy: tiling, zw: offset
+    float4 SurfaceModes;      // x: surface type, y: workflow, z: smoothness source, w: invert smoothness
+    float4 SpecularOptions;   // x: IOR, y: specular highlights, z: environment reflections, w: height scale
+    float4 OrmChannels;       // x: AO channel, y: roughness channel, z: metallic channel, w: triplanar
+    float4 FeatureFlags;      // x: use height, y: use detail, z: clear coat mask present, w: triplanar sharpness
+    float4 ClearCoatParams;   // x: amount, y: smoothness, z: anisotropy strength, w: anisotropy rotation (degrees)
+    float4 SheenParams;       // rgb: sheen color, w: sheen roughness
+    float4 SpecularParams;    // rgb: specular F0 color, w: transmission
+    float4 MiscParams;        // x: detail normal scale, y: thickness, z: emission intensity, w: emission enabled
 };
 
 cbuffer PerFrame : register(b2) {
@@ -21,21 +41,42 @@ cbuffer PerFrame : register(b2) {
 
 Texture2D AlbedoTexture : register(t0);
 Texture2D NormalTexture : register(t1);
-Texture2D OrmTexture : register(t2); // R: AO, G: roughness, B: metallic
+Texture2D OrmTexture : register(t2); // channels selected per-material (default R: AO, G: roughness, B: metallic)
 Texture2D EmissiveTexture : register(t3);
+Texture2D HeightTexture : register(t4);
+Texture2D SpecularTexture : register(t5);
+Texture2D DetailMaskTexture : register(t6);
+Texture2D DetailAlbedoTexture : register(t7);
+Texture2D DetailNormalTexture : register(t8);
+Texture2D ClearCoatMaskTexture : register(t9);
+Texture2D ClearCoatRoughnessTexture : register(t10);
 SamplerState MaterialSampler : register(s0);
 
 struct VSInput {
     float3 Position : ATTRIB0;
     float3 Normal : ATTRIB1;
     float2 UV : ATTRIB2;
+    float3 Tangent : ATTRIB3;
+    float3 Bitangent : ATTRIB4;
 };
 
 struct VSOutput {
     float4 Position : SV_POSITION;
     float3 WorldPosition : POSITION;
     float3 Normal : NORMAL;
+    float3 Tangent : TANGENT;
+    float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+};
+
+struct PSInput {
+    float4 Position : SV_POSITION;
+    float3 WorldPosition : POSITION;
+    float3 Normal : NORMAL;
+    float3 Tangent : TANGENT;
+    float3 Bitangent : BITANGENT;
+    float2 UV : TEXCOORD0;
+    bool FrontFace : SV_IsFrontFace;
 };
 
 VSOutput VSMain(VSInput input) {
@@ -44,6 +85,8 @@ VSOutput VSMain(VSInput input) {
     output.Position = mul(float4(input.Position, 1.0), WorldViewProjection);
     output.WorldPosition = worldPosition.xyz;
     output.Normal = normalize(mul(input.Normal, (float3x3)NormalMatrix));
+    output.Tangent = normalize(mul(input.Tangent, (float3x3)NormalMatrix));
+    output.Bitangent = normalize(mul(input.Bitangent, (float3x3)NormalMatrix));
     output.UV = input.UV;
     return output;
 }
@@ -59,6 +102,15 @@ float DistributionGGX(float nDotH, float roughness) {
     float alphaSquared = alpha * alpha;
     float denominator = nDotH * nDotH * (alphaSquared - 1.0) + 1.0;
     return alphaSquared / max(PI * denominator * denominator, 1.0e-6);
+}
+
+// Walter et al. anisotropic GGX: alpha stretched along the tangent axis.
+// Reduces exactly to DistributionGGX when alphaT == alphaB.
+float DistributionGGXAniso(float3 h, float3 t, float3 b, float3 n, float alphaT, float alphaB) {
+    float3 ht = float3(dot(h, t), dot(h, b), dot(h, n));
+    float denom = (ht.x * ht.x) / (alphaT * alphaT) + (ht.y * ht.y) / (alphaB * alphaB) +
+        ht.z * ht.z;
+    return 1.0 / max(PI * alphaT * alphaB * denom * denom, 1.0e-6);
 }
 
 float GeometrySchlickGGX(float nDotDirection, float roughness) {
@@ -87,52 +139,262 @@ float3 LinearToSrgb(float3 color) {
     return lerp(high, low, useLow);
 }
 
-float3 ApplyNormalMap(float3 geometricNormal, float3 worldPosition, float2 uv) {
-    float3 mapNormal = NormalTexture.Sample(MaterialSampler, uv).xyz * 2.0 - 1.0;
-    mapNormal.xy *= SurfaceOptions.x;
-    float3 positionDx = ddx(worldPosition);
-    float3 positionDy = ddy(worldPosition);
-    float2 uvDx = ddx(uv);
-    float2 uvDy = ddy(uv);
-    float3 tangent = normalize(positionDx * uvDy.y - positionDy * uvDx.y);
-    float3 bitangent = normalize(-positionDx * uvDy.x + positionDy * uvDx.x);
-    return normalize(tangent * mapNormal.x + bitangent * mapNormal.y + geometricNormal * mapNormal.z);
+// Selects one channel (0=R, 1=G, 2=B) from a sampled ORM texel.
+float OrmChannel(float3 orm, float channel) {
+    return channel < 0.5 ? orm.r : (channel < 1.5 ? orm.g : orm.b);
 }
 
-float4 PSMain(VSOutput input) : SV_TARGET {
-    float4 albedoSample = AlbedoTexture.Sample(MaterialSampler, input.UV);
-    float3 albedo = albedoSample.rgb * BaseColorMetallic.rgb;
-    float3 orm = OrmTexture.Sample(MaterialSampler, input.UV).rgb;
-    float roughness = clamp(EmissiveRoughness.w * orm.g, 0.045, 1.0);
-    float metallic = saturate(BaseColorMetallic.w * orm.b);
-    float occlusion = lerp(1.0, orm.r, saturate(SurfaceOptions.y));
+// Parallax occlusion mapping: marches through height layers along the
+// view direction in tangent space, then refines with a binary search.
+// Only called when a height map is assigned (uniform branch).
+float2 ParallaxOcclusionMapping(float2 uv, float3 viewDirTangent, float scale) {
+    if (scale <= 0.0) return uv;
+    float3 v = normalize(viewDirTangent);
+    float2 p = v.xy / max(v.z, 0.001) * scale;
+    const int steps = 8;
+    const float stepSize = 1.0 / steps;
+    float2 deltaUv = p / steps;
+    float layer = 1.0;
+    float2 currentUv = uv;
+    float height = HeightTexture.Sample(MaterialSampler, currentUv).r;
+    [loop] for (int i = 0; i < steps; ++i) {
+        layer -= stepSize;
+        currentUv -= deltaUv;
+        height = HeightTexture.Sample(MaterialSampler, currentUv).r;
+        if (height > layer) break;
+    }
+    float2 previousUv = currentUv + deltaUv;
+    float previousLayer = layer + stepSize;
+    float previousHeight = HeightTexture.Sample(MaterialSampler, previousUv).r;
+    float weight = (previousHeight - previousLayer) /
+        max((previousHeight - layer) + (layer - previousLayer), 1.0e-5);
+    return lerp(previousUv, currentUv, saturate(weight));
+}
 
-    float3 n = ApplyNormalMap(normalize(input.Normal), input.WorldPosition, input.UV);
-    float3 v = normalize(CameraPosition.xyz - input.WorldPosition);
+float3 TriplanarWeights(float3 n, float sharpness) {
+    float3 w = pow(abs(n), sharpness);
+    return w / max(dot(w, float3(1.0, 1.0, 1.0)), 1.0e-5);
+}
+
+float4 SampleTriplanar(Texture2D tex, float3 worldPosition, float3 weights,
+                       float2 tiling, float2 offset) {
+    float4 sx = tex.Sample(MaterialSampler, worldPosition.zy * tiling + offset);
+    float4 sy = tex.Sample(MaterialSampler, worldPosition.xz * tiling + offset);
+    float4 sz = tex.Sample(MaterialSampler, worldPosition.xy * tiling + offset);
+    return sx * weights.x + sy * weights.y + sz * weights.z;
+}
+
+// Triplanar normal blend using world-axis frames per plane (approximate;
+// each plane's tangent/bitangent axes are chosen so T x B = plane normal).
+float3 SampleTriplanarNormal(float3 worldPosition, float3 n, float3 weights,
+                             float2 tiling, float2 offset, float scale) {
+    float sx = n.x < 0.0 ? -1.0 : 1.0;
+    float sy = n.y < 0.0 ? -1.0 : 1.0;
+    float sz = n.z < 0.0 ? -1.0 : 1.0;
+    float3 nx = NormalTexture.Sample(MaterialSampler, worldPosition.zy * tiling + offset).xyz * 2.0 - 1.0;
+    float3 ny = NormalTexture.Sample(MaterialSampler, worldPosition.xz * tiling + offset).xyz * 2.0 - 1.0;
+    float3 nz = NormalTexture.Sample(MaterialSampler, worldPosition.xy * tiling + offset).xyz * 2.0 - 1.0;
+    nx.xy *= scale;
+    ny.xy *= scale;
+    nz.xy *= scale;
+    float3 wx = normalize(float3(0.0, 0.0, -1.0) * nx.x + float3(0.0, 1.0, 0.0) * nx.y +
+                          float3(sx, 0.0, 0.0) * nx.z);
+    float3 wy = normalize(float3(1.0, 0.0, 0.0) * ny.x + float3(0.0, 0.0, -1.0) * ny.y +
+                          float3(0.0, sy, 0.0) * ny.z);
+    float3 wz = normalize(float3(1.0, 0.0, 0.0) * nz.x + float3(0.0, 1.0, 0.0) * nz.y +
+                          float3(0.0, 0.0, sz) * nz.z);
+    return normalize(wx * weights.x + wy * weights.y + wz * weights.z);
+}
+
+float4 PSMain(PSInput input) : SV_TARGET {
+    const int surfaceType = int(SurfaceModes.x + 0.5);
+    const int workflow = int(SurfaceModes.y + 0.5);
+    const int smoothnessSource = int(SurfaceModes.z + 0.5);
+    const bool triplanar = OrmChannels.w > 0.5;
+
+    float3 geometricNormal = normalize(input.Normal) * (input.FrontFace ? 1.0 : -1.0);
+    float3 tangent = normalize(input.Tangent);
+    float3 bitangent = normalize(input.Bitangent) * (input.FrontFace ? 1.0 : -1.0);
+    // Gram-Schmidt orthonormalization against the (possibly flipped) normal.
+    tangent = normalize(tangent - geometricNormal * dot(geometricNormal, tangent));
+    bitangent = normalize(bitangent - geometricNormal * dot(geometricNormal, bitangent) -
+                          tangent * dot(tangent, bitangent));
+
+    float3 viewDir = normalize(CameraPosition.xyz - input.WorldPosition);
+    float2 uvMain = input.UV * UvMain.xy + UvMain.zw;
+    if (FeatureFlags.x > 0.5 && !triplanar) {
+        float3 viewTangent = float3(dot(viewDir, tangent), dot(viewDir, bitangent),
+                                    dot(viewDir, geometricNormal));
+        uvMain = ParallaxOcclusionMapping(uvMain, viewTangent, SpecularOptions.w);
+    }
+    float2 uvEmissive = input.UV * UvEmissive.xy + UvEmissive.zw;
+    float2 uvDetail = input.UV * UvDetail.xy + UvDetail.zw;
+
+    float3 triWeights = triplanar ? TriplanarWeights(geometricNormal, FeatureFlags.w)
+                                  : float3(1.0, 0.0, 0.0);
+    float4 albedoSample = triplanar
+        ? SampleTriplanar(AlbedoTexture, input.WorldPosition, triWeights, UvMain.xy, UvMain.zw)
+        : AlbedoTexture.Sample(MaterialSampler, uvMain);
+    float3 albedoTexel = albedoSample.rgb;
+    float detailMask = 1.0;
+    if (FeatureFlags.y > 0.5) {
+        // Unity secondary maps: detail albedo multiplies (x2, 0.5 = neutral),
+        // masked by the detail mask.
+        detailMask = DetailMaskTexture.Sample(MaterialSampler, uvDetail).r;
+        float3 detailTexel = DetailAlbedoTexture.Sample(MaterialSampler, uvDetail).rgb * 2.0;
+        albedoTexel = lerp(albedoTexel, albedoTexel * detailTexel, detailMask);
+    }
+    float3 albedo = albedoTexel * BaseColorMetallic.rgb;
+    float opacity = saturate(SurfaceOptions.z) * saturate(albedoSample.a);
+    if (surfaceType == 1 && opacity < SurfaceOptions.w) discard; // Cutout
+
+    float4 ormSample = triplanar
+        ? SampleTriplanar(OrmTexture, input.WorldPosition, triWeights, UvMain.xy, UvMain.zw)
+        : OrmTexture.Sample(MaterialSampler, uvMain);
+    float3 orm = ormSample.rgb;
+    float occlusion = OrmChannels.x < -0.5
+        ? 1.0
+        : lerp(1.0, OrmChannel(orm, OrmChannels.x), saturate(SurfaceOptions.y));
+    float metallic = OrmChannels.z < -0.5
+        ? saturate(BaseColorMetallic.w)
+        : saturate(BaseColorMetallic.w * OrmChannel(orm, OrmChannels.z));
+    float roughnessFromMap = OrmChannels.y < -0.5
+        ? EmissiveRoughness.w
+        : EmissiveRoughness.w * OrmChannel(orm, OrmChannels.y);
+    float smoothness = smoothnessSource == 1 ? ormSample.a
+        : smoothnessSource == 2 ? albedoSample.a
+                                : 1.0 - roughnessFromMap;
+    if (SurfaceModes.w > 0.5) smoothness = 1.0 - smoothness;
+    float roughness = clamp(1.0 - smoothness, 0.045, 1.0);
+
+    // Base normal from the (CPU-generated) tangent frame; triplanar uses
+    // world-axis frames instead. Detail normal blends in tangent space
+    // approximated in world space (documented simplification).
+    float3 n;
+    if (triplanar) {
+        n = SampleTriplanarNormal(input.WorldPosition, geometricNormal, triWeights,
+                                  UvMain.xy, UvMain.zw, SurfaceOptions.x);
+    } else {
+        float3 mapNormal = NormalTexture.Sample(MaterialSampler, uvMain).xyz * 2.0 - 1.0;
+        mapNormal.xy *= SurfaceOptions.x;
+        n = normalize(tangent * mapNormal.x + bitangent * mapNormal.y +
+                      geometricNormal * mapNormal.z);
+    }
+    if (FeatureFlags.y > 0.5 && !triplanar) {
+        float3 detailNormalTexel =
+            DetailNormalTexture.Sample(MaterialSampler, uvDetail).xyz * 2.0 - 1.0;
+        detailNormalTexel.xy *= MiscParams.x;
+        float3 detailNormal = normalize(tangent * detailNormalTexel.x +
+                                        bitangent * detailNormalTexel.y +
+                                        geometricNormal * detailNormalTexel.z);
+        n = normalize(lerp(n, detailNormal, saturate(detailMask * 0.5)));
+    }
+
+    float3 v = viewDir;
     float3 l = normalize(SunDirection.xyz);
     float3 h = normalize(v + l);
     float nDotV = max(dot(n, v), 1.0e-4);
     float nDotL = max(dot(n, l), 0.0);
     float nDotH = max(dot(n, h), 0.0);
-    float3 f0 = lerp(0.04.xxx, albedo, metallic);
-    float3 fresnel = FresnelSchlick(max(dot(h, v), 0.0), f0);
-    float distribution = DistributionGGX(nDotH, roughness);
+    float vDotH = max(dot(v, h), 0.0);
+
+    // Workflow: Metallic derives dielectric F0 from IOR; Specular takes F0
+    // from the specular color/map and treats the surface as dielectric.
+    float3 f0;
+    float metallicEff = metallic;
+    if (workflow == 1) {
+        f0 = SpecularParams.rgb * SpecularTexture.Sample(MaterialSampler, uvMain).rgb;
+        metallicEff = 0.0;
+    } else {
+        float iorF0 = (SpecularOptions.x - 1.0) / (SpecularOptions.x + 1.0);
+        f0 = lerp(float3(iorF0 * iorF0, iorF0 * iorF0, iorF0 * iorF0), albedo, metallicEff);
+    }
+    float3 fresnel = FresnelSchlick(vDotH, f0);
+    float specHighlight = SpecularOptions.y;
+
+    // Anisotropic GGX when requested: rotate the T/B frame around N and
+    // stretch the distribution along the tangent axis.
+    float anisotropy = clamp(ClearCoatParams.z, -0.95, 0.95);
+    float distribution;
+    if (abs(anisotropy) > 0.001) {
+        float angle = radians(ClearCoatParams.w);
+        float ca = cos(angle);
+        float sa = sin(angle);
+        float3 t = tangent * ca + bitangent * sa;
+        float3 b = bitangent * ca - tangent * sa;
+        float alpha = max(roughness * roughness, 1.0e-4);
+        float alphaT = max(alpha * (1.0 + anisotropy), 1.0e-4);
+        float alphaB = max(alpha * (1.0 - anisotropy), 1.0e-4);
+        distribution = DistributionGGXAniso(h, t, b, n, alphaT, alphaB);
+    } else {
+        distribution = DistributionGGX(nDotH, roughness);
+    }
     float geometry = GeometrySmith(nDotV, nDotL, roughness);
     float3 specular = distribution * geometry * fresnel /
-        max(4.0 * nDotV * nDotL, 1.0e-4);
-    float3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallic);
+        max(4.0 * nDotV * nDotL, 1.0e-4) * specHighlight;
+    float3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallicEff);
     float3 radiance = SunColorIntensity.rgb * SunColorIntensity.a;
-    float3 directLight = (diffuseWeight * albedo / PI + specular) * radiance * nDotL;
 
+    // Clear coat: second GGX lobe with F0 = 0.04, masked by loadTime mask.
+    // The base specular is attenuated by the coat fresnel (approximation).
+    float3 directSpecular = specular;
+    if (ClearCoatParams.x > 0.0) {
+        float coatMask = FeatureFlags.z > 0.5
+            ? ClearCoatMaskTexture.Sample(MaterialSampler, uvMain).r
+            : 1.0;
+        float coatAmount = saturate(ClearCoatParams.x * coatMask);
+        float coatRoughness = clamp((1.0 - ClearCoatParams.y) *
+            ClearCoatRoughnessTexture.Sample(MaterialSampler, uvMain).r, 0.03, 1.0);
+        float3 coatFresnel = FresnelSchlick(vDotH, float3(0.04, 0.04, 0.04));
+        float coatSpecular = DistributionGGX(nDotH, coatRoughness) *
+            GeometrySmith(nDotV, nDotL, coatRoughness) *
+            (coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0 /
+            max(4.0 * nDotV * nDotL, 1.0e-4);
+        directSpecular *= 1.0 - coatAmount * ((coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0);
+        directSpecular += coatSpecular * coatAmount * specHighlight;
+    }
+
+    float3 directLight = (diffuseWeight * albedo / PI + directSpecular) * radiance * nDotL;
+
+    // Sheen (cloth retroreflection approximation, Charlie-style lobe).
+    float sheenStrength = max(SheenParams.r, max(SheenParams.g, SheenParams.b));
+    if (sheenStrength > 0.0) {
+        float sheenLobe = pow(saturate(1.0 - nDotH), 3.0) * (1.0 - SheenParams.w * 0.5);
+        directLight += SheenParams.rgb * sheenLobe * radiance * nDotL * 0.5 *
+            (1.0 - metallicEff);
+    }
+
+    // Thickness-based transmission approximation: sun wrap through the
+    // surface attenuated by thickness behind the fragment.
+    if (SpecularParams.w > 0.0) {
+        float3 transmissionLight = albedo * radiance *
+            pow(saturate(dot(v, -l) * 0.5 + 0.5), 2.0) *
+            exp(-MiscParams.y * 0.75) * SpecularParams.w * (1.0 - metallicEff);
+        directLight += transmissionLight * 0.5;
+    }
+
+    // Environment lighting (gradient approximation, see file header).
     float hemisphere = saturate(n.y * 0.5 + 0.5);
     float3 ambient = lerp(AmbientGround.rgb, AmbientSky.rgb, hemisphere);
     float3 diffuseAmbient = ambient * albedo * diffuseWeight * occlusion;
-    float3 ambientFresnel = FresnelSchlick(nDotV, f0);
-    float specularAmbientStrength = max(0.18, 1.0 - roughness * 0.78);
-    float3 specularAmbient = ambient * ambientFresnel * specularAmbientStrength *
+    float3 reflectDir = reflect(-v, n);
+    float3 envAtReflect = lerp(AmbientGround.rgb, AmbientSky.rgb,
+                               saturate(reflectDir.y * 0.5 + 0.5));
+    float3 envAverage = (AmbientSky.rgb + AmbientGround.rgb) * 0.5;
+    float3 envBlurred = lerp(envAtReflect, envAverage, roughness * 0.75);
+    float3 specularAmbient = envBlurred * FresnelSchlick(nDotV, f0) *
+        (1.0 - roughness * 0.6) * SpecularOptions.z * specHighlight *
         lerp(1.0, occlusion, 0.5);
-    float3 emissive = EmissiveRoughness.rgb *
-        EmissiveTexture.Sample(MaterialSampler, input.UV).rgb;
+
+    float3 emissive = MiscParams.w > 0.5
+        ? EmissiveRoughness.rgb * MiscParams.z *
+              EmissiveTexture.Sample(MaterialSampler, uvEmissive).rgb
+        : float3(0.0, 0.0, 0.0);
     float3 color = (directLight + diffuseAmbient + specularAmbient + emissive) * Exposure.x;
-    return float4(LinearToSrgb(ToneMapACES(color)), 1.0);
+    float3 tonemapped = LinearToSrgb(ToneMapACES(color));
+    if (surfaceType == 3) {
+        // Premultiplied transparent (blend ONE / ONE_MINUS_SRC_ALPHA).
+        return float4(tonemapped * opacity, opacity);
+    }
+    return float4(tonemapped, surfaceType == 2 ? opacity : 1.0);
 }

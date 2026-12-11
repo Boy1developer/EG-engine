@@ -365,8 +365,8 @@ void TestModelObjects()
     std::string encoded;
     std::string error;
     Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
-    Check(encoded.find("\"version\": 6") != std::string::npos,
-          "model data is written as scene format version 6");
+    Check(encoded.find("\"version\": 7") != std::string::npos,
+          "model data is written as scene format version 7");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
     const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
@@ -378,7 +378,7 @@ void TestModelObjects()
           loadedInstance->templateId == crateTemplate &&
           loaded.Templates().size() == 2 &&
           loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
-          "model objects, slots, masters and links round-trip through version 6");
+          "model objects, slots, masters and links round-trip through version 7");
 
     const std::filesystem::path fixture =
         std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
@@ -563,6 +563,47 @@ void TestMaterialDocumentsAndOrmPacking()
     source.metallicMap = "textures/metal.png";
     source.aoMap = "textures/ao.png";
     source.material.emissiveMap = "textures/glow.png";
+    source.material.opacity = 0.75F;
+    source.material.alphaCutoff = 0.25F;
+    source.material.surfaceType = eg::SurfaceType::Fade;
+    source.material.renderFace = eg::RenderFace::Both;
+    source.material.castShadows = false;
+    source.material.receiveShadows = false;
+    source.material.emissionIntensity = 2.5F;
+    source.material.emissionEnabled = false;
+    source.material.specularColor = {0.1F, 0.2F, 0.3F};
+    source.material.specularMap = "textures/spec.png";
+    source.material.ior = 1.33F;
+    source.material.specularHighlights = false;
+    source.material.environmentReflections = false;
+    source.material.workflow = eg::MaterialWorkflow::Specular;
+    source.material.smoothnessSource = eg::SmoothnessSource::MetallicAlpha;
+    source.material.invertSmoothness = true;
+    source.material.aoChannel = 2;
+    source.material.roughnessChannel = 0;
+    source.material.metallicChannel = 1;
+    source.material.heightMap = "textures/height.png";
+    source.material.heightScale = 0.05F;
+    source.material.mainTilingU = 2.0F;
+    source.material.mainTilingV = 3.0F;
+    source.material.mainOffsetU = 0.25F;
+    source.material.mainOffsetV = -0.5F;
+    source.material.triplanar = true;
+    source.material.triplanarSharpness = 8.0F;
+    source.material.detailMaskMap = "textures/detail-mask.png";
+    source.material.detailAlbedoMap = "textures/detail-albedo.png";
+    source.material.detailNormalMap = "textures/detail-normal.png";
+    source.material.detailNormalScale = 0.75F;
+    source.material.clearCoat = 0.6F;
+    source.material.clearCoatSmoothness = 0.4F;
+    source.material.clearCoatMaskMap = "textures/coat-mask.png";
+    source.material.clearCoatRoughnessMap = "textures/coat-rough.png";
+    source.material.anisotropy = 0.5F;
+    source.material.anisotropyRotation = 45.0F;
+    source.material.sheenColor = {0.2F, 0.3F, 0.4F};
+    source.material.sheenRoughness = 0.7F;
+    source.material.transmission = 0.3F;
+    source.material.thickness = 2.5F;
 
     std::string encoded;
     std::string error;
@@ -587,6 +628,62 @@ void TestMaterialDocumentsAndOrmPacking()
           decoded.metallicMap == source.metallicMap && decoded.aoMap == source.aoMap &&
           decoded.material.emissiveMap == source.material.emissiveMap,
           ".egmat round-trip preserves PBR values and all texture paths");
+    Check(decoded.material.opacity == source.material.opacity &&
+          decoded.material.alphaCutoff == source.material.alphaCutoff &&
+          decoded.material.surfaceType == source.material.surfaceType &&
+          decoded.material.renderFace == source.material.renderFace &&
+          decoded.material.castShadows == source.material.castShadows &&
+          decoded.material.receiveShadows == source.material.receiveShadows &&
+          decoded.material.emissionIntensity == source.material.emissionIntensity &&
+          decoded.material.emissionEnabled == source.material.emissionEnabled &&
+          decoded.material.specularColor == source.material.specularColor &&
+          decoded.material.specularMap == source.material.specularMap &&
+          decoded.material.ior == source.material.ior &&
+          decoded.material.specularHighlights == source.material.specularHighlights &&
+          decoded.material.environmentReflections == source.material.environmentReflections &&
+          decoded.material.workflow == source.material.workflow &&
+          decoded.material.smoothnessSource == source.material.smoothnessSource &&
+          decoded.material.invertSmoothness == source.material.invertSmoothness &&
+          decoded.material.aoChannel == source.material.aoChannel &&
+          decoded.material.roughnessChannel == source.material.roughnessChannel &&
+          decoded.material.metallicChannel == source.material.metallicChannel &&
+          decoded.material.heightMap == source.material.heightMap &&
+          decoded.material.heightScale == source.material.heightScale &&
+          decoded.material.mainTilingU == source.material.mainTilingU &&
+          decoded.material.mainTilingV == source.material.mainTilingV &&
+          decoded.material.mainOffsetU == source.material.mainOffsetU &&
+          decoded.material.mainOffsetV == source.material.mainOffsetV &&
+          decoded.material.triplanar == source.material.triplanar &&
+          decoded.material.triplanarSharpness == source.material.triplanarSharpness &&
+          decoded.material.detailMaskMap == source.material.detailMaskMap &&
+          decoded.material.detailAlbedoMap == source.material.detailAlbedoMap &&
+          decoded.material.detailNormalMap == source.material.detailNormalMap &&
+          decoded.material.detailNormalScale == source.material.detailNormalScale &&
+          decoded.material.clearCoat == source.material.clearCoat &&
+          decoded.material.clearCoatSmoothness == source.material.clearCoatSmoothness &&
+          decoded.material.clearCoatMaskMap == source.material.clearCoatMaskMap &&
+          decoded.material.clearCoatRoughnessMap == source.material.clearCoatRoughnessMap &&
+          decoded.material.anisotropy == source.material.anisotropy &&
+          decoded.material.anisotropyRotation == source.material.anisotropyRotation &&
+          decoded.material.sheenColor == source.material.sheenColor &&
+          decoded.material.sheenRoughness == source.material.sheenRoughness &&
+          decoded.material.transmission == source.material.transmission &&
+          decoded.material.thickness == source.material.thickness,
+          ".egmat round-trip preserves extended PBR fields");
+    eg::MaterialDocument legacyMaterial;
+    Check(eg::DeserializeMaterial(
+              R"({"format":"eg-engine-material","version":1,"name":"Legacy","baseColor":[0.5,0.5,0.5],"metallic":0.25,"roughness":0.5,"emissive":[0,0,0],"normalScale":1,"occlusionStrength":1,"textures":{"albedo":"","normal":"","orm":"","roughness":"","metallic":"","ao":"","emissive":""}})",
+              legacyMaterial, &error),
+          "version 1 .egmat documents remain loadable: " + error);
+    Check(legacyMaterial.material.opacity == 1.0F &&
+          legacyMaterial.material.surfaceType == eg::SurfaceType::Opaque &&
+          legacyMaterial.material.renderFace == eg::RenderFace::Front &&
+          legacyMaterial.material.workflow == eg::MaterialWorkflow::Metallic &&
+          legacyMaterial.material.ior == 1.5F &&
+          legacyMaterial.material.heightMap.empty() &&
+          legacyMaterial.material.mainTilingU == 1.0F &&
+          legacyMaterial.material.clearCoat == 0.0F,
+          "version 1 .egmat documents receive extended-field defaults");
 
     const auto materialPath = std::filesystem::temp_directory_path() / "eg-engine-material-smoke.egmat";
     Check(eg::SaveMaterial(source, materialPath, &error),
@@ -725,6 +822,17 @@ void TestSceneSerialization()
     sphere.material.aoMap = "assets\\textures\\ao.png";
     sphere.material.emissiveMap = "assets\\textures\\emissive.png";
     sphere.material.sourceFile = "materials\\sample.egmat";
+    sphere.material.opacity = 0.6F;
+    sphere.material.surfaceType = eg::SurfaceType::Cutout;
+    sphere.material.alphaCutoff = 0.35F;
+    sphere.material.renderFace = eg::RenderFace::Both;
+    sphere.material.workflow = eg::MaterialWorkflow::Specular;
+    sphere.material.specularColor = {0.2F, 0.2F, 0.2F};
+    sphere.material.heightMap = "assets\\textures\\height.png";
+    sphere.material.mainTilingU = 4.0F;
+    sphere.material.clearCoat = 0.8F;
+    sphere.material.anisotropy = -0.5F;
+    sphere.material.sheenColor = {0.1F, 0.2F, 0.3F};
     Check(source.SetParent(sphere.id, capsuleId), "scene serializer fixture assigns a hierarchy parent");
     const std::uint64_t planeId = source.AddObject(eg::ObjectType::Plane).id;
     const std::uint64_t cylinderId = source.AddObject(eg::ObjectType::Cylinder).id;
@@ -733,8 +841,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 6") != std::string::npos,
-          "library masters and links are written as scene format version 6");
+    Check(encoded.find("\"version\": 7") != std::string::npos,
+          "library masters and links are written as scene format version 7");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -761,7 +869,18 @@ void TestSceneSerialization()
           loaded.Objects()[1].material.metallicMap == "assets\\textures\\metallic.png" &&
           loaded.Objects()[1].material.aoMap == "assets\\textures\\ao.png" &&
           loaded.Objects()[1].material.emissiveMap == "assets\\textures\\emissive.png" &&
-          loaded.Objects()[1].material.sourceFile == "materials\\sample.egmat",
+          loaded.Objects()[1].material.sourceFile == "materials\\sample.egmat" &&
+          loaded.Objects()[1].material.opacity == 0.6F &&
+          loaded.Objects()[1].material.surfaceType == eg::SurfaceType::Cutout &&
+          loaded.Objects()[1].material.alphaCutoff == 0.35F &&
+          loaded.Objects()[1].material.renderFace == eg::RenderFace::Both &&
+          loaded.Objects()[1].material.workflow == eg::MaterialWorkflow::Specular &&
+          loaded.Objects()[1].material.specularColor == eg::Vec3{0.2F, 0.2F, 0.2F} &&
+          loaded.Objects()[1].material.heightMap == "assets\\textures\\height.png" &&
+          loaded.Objects()[1].material.mainTilingU == 4.0F &&
+          loaded.Objects()[1].material.clearCoat == 0.8F &&
+          loaded.Objects()[1].material.anisotropy == -0.5F &&
+          loaded.Objects()[1].material.sheenColor == eg::Vec3{0.1F, 0.2F, 0.3F},
           "scene round-trip preserves complete PBR material values and texture paths");
     Check(loaded.Objects()[2].type == eg::ObjectType::Plane &&
           loaded.Objects()[3].type == eg::ObjectType::Cylinder,

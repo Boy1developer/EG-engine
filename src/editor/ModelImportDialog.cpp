@@ -466,6 +466,13 @@ void ModelImportDialog::Draw(eg::render::IRenderer& renderer, ModelCache& cache)
                 slot.metallicMap.clear();
                 slot.aoMap.clear();
                 slot.emissiveMap.clear();
+                slot.heightMap.clear();
+                slot.specularMap.clear();
+                slot.detailMaskMap.clear();
+                slot.detailAlbedoMap.clear();
+                slot.detailNormalMap.clear();
+                slot.clearCoatMaskMap.clear();
+                slot.clearCoatRoughnessMap.clear();
             }
             ImGui::EndPopup();
         }

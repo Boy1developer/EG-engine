@@ -4,7 +4,7 @@
 
 # EG Engine
 
-**An early-stage 3D game engine and scene editor for Windows, built with C++20.**
+A 3D game engine and scene editor for Windows, written in C++20. Early prototype.
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 ![Status](https://img.shields.io/badge/status-early%20prototype-orange)
@@ -12,119 +12,76 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[Features](#-features) ·
-[Quick Start](#-quick-start) ·
-[Controls](#-controls) ·
-[Build](#-build-from-source) ·
-[Roadmap](#-roadmap) ·
-[Contributing](#-contributing)
-
 </div>
 
-<!-- Add an editor screenshot or GIF here, e.g.:
+<!-- TODO: add a screenshot of the editor here
 <p align="center"><img src="assets/screenshots/editor.png" alt="EG Engine editor" width="900"></p>
 -->
 
-> [!NOTE]
-> EG Engine is an early prototype. The scene editor is usable today, but **Event Sheets, C++ scripting, and physics are not implemented yet**.
+EG Engine is a hobby project I'm building to make 3D games without having to write everything in code. The long-term plan is:
 
-## 📖 Overview
+- a 3D scene editor with a viewport similar to Unity's (this part works today)
+- Event Sheets for game logic, so you don't need to write C++ (not started)
+- optional C++ scripting for when you do want full control (not started)
 
-The goal of EG Engine is to let creators build 3D scenes and game logic visually:
+Right now it's a scene editor with a renderer, PBR materials, FBX import and a basic Play mode. There is no physics, no Event Sheets and no scripting yet, so you can't make a full game with it.
 
-- **Event Sheets** as the primary way to create behavior, without writing C++.
-- **C++ scripting** as an optional path for custom behavior and deeper control.
-- A **3D scene editor** with a Unity-inspired viewport.
-
-## ✨ Features
+## What works
 
 **Scene editing**
+- Cube, Capsule, Sphere, Plane and Cylinder primitives
+- Edit position, rotation, scale, base color and roughness in the Properties panel. Numeric fields take typed values (click, type, Enter) and arrow keys step them
+- Click, Ctrl/Shift and box selection, with group transforms
+- Move, Rotate, Scale and Universal gizmos, Local/Global space, Pivot/Center, snapping; the Scale gizmo (including its Z axis) changes only the object's size — position and rotation stay untouched while dragging
+- Undo/redo, duplicate, delete
 
-- Cube, Capsule, Sphere, Plane, and Cylinder primitives
-- Position, rotation, scale, base color, and roughness editing in the Properties panel — Unity-style colored X/Y/Z axis fields whose numeric values accept direct keyboard entry (click, type a value, Enter to commit; arrow keys step)
-- Click, Ctrl/Shift, and box selection with group transforms
-- Move, Rotate, Scale, and Universal gizmos with Local/Global space, Pivot/Center, and snapping
-- Undo/redo, duplicate, and delete
-- Dear ImGui uses a navy-and-electric-blue theme, rounded controls, and blue panel outlines.
+**Models and materials**
+- Import static `.fbx` files with a live PBR preview (extended properties such as opacity, clear coat, sheen, anisotropy, transmission, specular/IOR, height, and double-sided are mapped automatically from the file). Right-click the object list, then Add Object > 3D Model. You can set the name, size and rotation, swap individual material slots, and Apply to place it at the origin
+- Reopen an imported model later with **Edit Object**, or edit its material slots straight from Properties — the compact inspector keeps the primary controls (base color, albedo, metalness/roughness slider+map, normal+strength, and the shared main-map tiling/offset directly under the albedo slot, applied to the albedo image and the other basic maps) always visible and groups the rest under collapsed Surface, Maps, Emission, UV (emissive UV + triplanar), Detail Maps, Specular, and Advanced Layers sections (active-section indicators, per-group reset, conditional controls, texture thumbnails), for primitives and models alike
+- Extended PBR shading (metallic/specular workflows, GGX Cook-Torrance, normal/detail maps, clear coat, anisotropy, sheen, parallax, triplanar, per-map UV tiling) with ACES tone mapping and mipmaps; surface types (Opaque/Cutout/Fade/Transparent premultiplied) with per-material face culling and back-to-front transparent sorting
+- `.egmat` material files, **Replace Material** for swapping in a single image, and an **X** button on each texture slot to clear it
+- Imported FBX files and textures are copied to `assets/models/` next to the scene
 
-**Models, materials, and library**
+**Viewport**
+- Fly, orbit, pan, zoom and focus camera
+- Perspective and orthographic views, view orientation gizmo, world grid
+- Overlay with FPS, frame time, draw calls and backend
+- Resizable Objects, Scene, Properties and Console panels
 
-- Import static `.fbx` models (right-click the object list → Add Object → 3D Model) with a live PBR preview; adjust name, size, and rotation, replace individual material slots (per-slot `...` actions above each material header), then Apply to place the model at the origin
-- Edit an imported model later from Properties via **Edit Object**, or adjust its material slots directly in the Properties panel (base color, metallic/roughness slider + numeric field, and texture slots)
-- Metallic-roughness PBR rendering with ACES tone mapping, normal/ORM/emissive maps, and per-texture mipmaps; `.egmat` material files and single-image replacement via **Replace Material**; any texture slot can be cleared back to None with its **X** button
-- One master per library object (built-in shapes and models); every placement creates a linked instance — see the **Library** tab, drag masters into the viewport, and duplicate instances with Ctrl+D
-- Imported FBX files and their textures are copied into `assets/models/` beside the scene
-
-**Viewport and workspace**
-
-- Fly, orbit, pan, zoom, and focus camera controls
-- Perspective and orthographic views, plus a view orientation gizmo
-- World grid and an overlay with FPS, frame time, draw calls, and backend
-- Resizable Objects, Scene, Properties, and Console/Log panels; inspector controls reflow to the panel width and screen resolution (filename text truncates and buttons stay anchored instead of overflowing)
-
-**Scenes and runtime**
-
-- Versioned `.egscene` JSON files (current format: v6, loads v1–v5)
-- Up to ten recent scenes, remembered between sessions
-- Play / Pause / Stop on a copy of the scene with a fixed 60 Hz step, so Stop restores your edit scene
+**Scenes and Play mode**
+- `.egscene` JSON files (current format is v7 with extended PBR material fields, v1 to v6 still load with defaults)
+- Recent scenes list (up to ten), remembered between sessions
+- Play / Pause / Stop runs a copy of the scene at a fixed 60 Hz, so Stop puts your edit scene back
 
 **Rendering**
+- Built on [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine)
+- Direct3D 11 is the default. Direct3D 12 builds in CI but I haven't tested it interactively yet
+- Scene shaders hot reload. If a shader fails to compile, the old pipeline stays active
 
-- Powered by [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine)
-- Direct3D 11 (default) and Direct3D 12 (builds in CI, not yet validated interactively)
-- Scene shader hot reload; a failed compile keeps the previous pipeline active
+## Known problems
 
-## ⚡ Quick Start
+- The object Library (master objects with linked instances) is half-working. Placing and duplicating instances can misbehave, so treat it as experimental.
+- D3D12 hasn't had a proper manual test pass.
+- Vulkan is a disabled stub.
 
-**Requirements:** 64-bit Windows and a Direct3D 11-capable GPU. AVX2 is not required for Release builds.
+## Getting it
 
-1. Open the [Build Windows Editor runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml) (you need to be signed in to GitHub to download artifacts).
-2. Select the latest successful run on `main`.
-3. Download `EGEngine-windows-x64-Release` (or `-Debug` for debugging) and unzip it.
-4. Run `EGEngine.exe` and pick a renderer backend. Direct3D 11 is recommended.
+You need 64-bit Windows and a Direct3D 11 capable GPU. Release builds don't need AVX2.
 
-> These are development builds, not stable releases. GitHub keeps them for 14 days.
+The easiest way is to grab a CI build:
 
-## 🎮 Controls
+1. Open the [build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml). You have to be signed in to GitHub to download artifacts.
+2. Pick the latest successful run on `main`.
+3. Download `EGEngine-windows-x64-Release` (or `-Debug`) and unzip it.
+4. Run `EGEngine.exe` and choose a renderer. Direct3D 11 is the safe choice.
 
-### Camera
+These are development builds, not releases, and GitHub deletes them after 14 days.
 
-| Input | Action |
-| --- | --- |
-| Right mouse + `W` `A` `S` `D` | Fly |
-| Right mouse + `Q` / `E` | Move down / up |
-| `Shift` / `Ctrl` or `Alt` while flying | Faster / slower |
-| Scroll while flying | Change fly speed |
-| `Alt` + left mouse | Orbit |
-| Middle mouse | Pan |
-| Scroll | Zoom |
-| `F` or double-click in the object list | Focus the selected object |
-| `P` | Toggle perspective / orthographic |
+## Building from source
 
-Horizontal mouse-look is inverted by default. You can change it in Camera Settings.
+You need 64-bit Windows, [CMake](https://cmake.org/) 3.24+ and Git. The first configure downloads the dependencies, so you need an internet connection.
 
-### Editing
-
-| Input | Action |
-| --- | --- |
-| `Q` `W` `E` `R` `T` | Hand, Move, Rotate, Scale, Universal |
-| `L` | Toggle Local / Global space |
-| `U` | Toggle Pivot / Center |
-| `Ctrl` + `Z` | Undo |
-| `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
-| `Ctrl` + `D` | Duplicate |
-| `Delete` | Delete |
-| Click a numeric field and type, `Enter` to commit | Edit numeric values by keyboard (transforms, sizes, camera/snap settings) |
-| `Ctrl` + `S` / `Ctrl` + `O` | Save / load scene |
-| Right-click object list → Add Object → 3D Model… | Import an FBX model with preview |
-
-To add an object, right-click the object list. Drag masters from the Library tab into the viewport or object list to create linked instances.
-
-## 🚀 Build from Source
-
-You need 64-bit Windows, [CMake](https://cmake.org/) 3.24+, Git, and an internet connection for the first configure, which downloads the pinned dependencies.
-
-### Option A: Visual Studio 2022 (same as CI)
+With Visual Studio 2022 (this is what CI uses):
 
 ```powershell
 git clone https://github.com/Boy1developer/EG-engine.git
@@ -135,20 +92,18 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\EGEngine.exe
 ```
 
-### Option B: Zig + Ninja (no Visual Studio)
-
-This also needs Python, available as `python`.
+Without Visual Studio, using Zig and Ninja (needs Python available as `python`):
 
 ```powershell
 python -m pip install --user ziglang ninja
 .\scripts\build.ps1
 ```
 
-Output goes to `%TEMP%\eg_engine_build`. To use another folder, set `EG_ENGINE_BUILD_DIR` before running the script.
+The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR` before running the script if you want a different folder.
 
-### Choosing a renderer
+### Picking a renderer
 
-Skip the startup picker with a command-line flag or an environment variable:
+To skip the startup picker, use a flag or an environment variable:
 
 ```powershell
 .\EGEngine.exe --renderer=d3d12
@@ -156,15 +111,48 @@ Skip the startup picker with a command-line flag or an environment variable:
 $env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
 ```
 
-Use `d3d11` / `D3D11` for Direct3D 11. Vulkan is a disabled stub for now.
+Use `d3d11` / `D3D11` for Direct3D 11.
 
-## 🩺 Troubleshooting
+## Controls
 
-If the editor fails to start, it shows the initialization stage that failed and writes a log to `%TEMP%\EGEngine-startup.log`. Please attach that file when you [report the problem](https://github.com/Boy1developer/EG-engine/issues).
+### Camera
 
-## 🧰 Technology
+| Input | Action |
+| --- | --- |
+| Right mouse + `W` `A` `S` `D` | Fly |
+| Right mouse + `Q` / `E` | Down / up |
+| `Shift` / `Ctrl` or `Alt` while flying | Faster / slower |
+| Scroll while flying | Change fly speed |
+| `Alt` + left mouse | Orbit |
+| Middle mouse | Pan |
+| Scroll | Zoom |
+| `F` or double-click in the object list | Focus selected object |
+| `P` | Perspective / orthographic |
 
-| Area | Choice |
+Horizontal mouse-look is inverted by default. You can change that in Camera Settings.
+
+### Editing
+
+| Input | Action |
+| --- | --- |
+| `Q` `W` `E` `R` `T` | Hand, Move, Rotate, Scale, Universal (when not flying) |
+| `L` | Local / Global space |
+| `U` | Pivot / Center |
+| `Ctrl` + `Z` | Undo |
+| `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
+| `Ctrl` + `D` | Duplicate |
+| `Delete` | Delete |
+| `Ctrl` + `S` / `Ctrl` + `O` | Save / load scene |
+
+To add an object, right-click the object list. You can also drag masters from the Library tab into the viewport or the object list.
+
+## If it won't start
+
+The editor shows which initialization step failed and writes a log to `%TEMP%\EGEngine-startup.log`. Attach that file if you [open an issue](https://github.com/Boy1developer/EG-engine/issues).
+
+## Tech
+
+| | |
 | --- | --- |
 | Language | C++20 |
 | Windowing | Win32 |
@@ -176,56 +164,62 @@ If the editor fails to start, it shows the initialization stage that failed and 
 | Image decoding | stb_image |
 | Physics (planned) | Jolt Physics |
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency licenses.
+Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## 🗂️ Project Structure
+## Layout
 
 ```text
 EG-engine/
-├── include/eg/     # Public headers: engine, editor, render
+├── include/eg/     public headers (engine, editor, render)
 ├── src/
-│   ├── engine/     # Scene and serialization
-│   ├── editor/     # Camera, history, panels, viewport, Win32 host
-│   └── render/     # Diligent renderer
-├── assets/         # Icons and shaders
-├── resources/      # Windows icon resource template
-├── scripts/        # Local build helper
-├── tests/          # Smoke tests and renderer guard
+│   ├── engine/     scene and serialization
+│   ├── editor/     camera, history, panels, viewport, Win32 host
+│   └── render/     Diligent renderer
+├── assets/         icons and shaders
+├── resources/      Windows icon resource template
+├── scripts/        local build helper
+├── tests/          smoke tests and renderer guard
 └── CMakeLists.txt
 ```
 
-## 🛣️ Roadmap
+## Roadmap
 
-**Done**
+Done:
 
-- [x] Scene editor with primitives, materials, selection, gizmos, and undo/redo
-- [x] Editor camera and resizable workspace
+- [x] Scene editor with primitives, materials, selection, gizmos, undo/redo
+- [x] Editor camera and resizable panels
 - [x] Scene save/load and an isolated Play mode
 - [x] Diligent renderer with D3D11 and D3D12 backends
 - [x] Windows CI with tests and Debug/Release artifacts
-- [x] Metallic-roughness PBR materials (`.egmat`, texture slots, ORM packing)
-- [x] Master/instance object library for shapes and models
-- [x] FBX model import with live preview and Edit Object
+- [x] PBR materials (`.egmat`, texture slots, ORM packing)
+- [x] Extended Unity-style PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
+- [x] FBX import with live preview and Edit Object
 
-**Next**
+Next:
 
-- [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
-- [ ] Jolt Physics integration
-- [ ] Event Sheet editing
+- [ ] Fix the master/instance library
+- [ ] Test D3D12 properly and harden the renderer (model import/Apply/Edit has only had a partial manual pass on D3D11)
+- [ ] PBR follow-ups: PMREM image-based lighting (skybox/environment textures) and shadow mapping behind the Cast/Receive Shadows toggles
+- [ ] Behavior system (reusable per-object behaviors, editable in the inspector)
+- [ ] Jolt Physics
+
+Later:
+
+- [ ] Event Sheets
 - [ ] Optional C++ scripting
 - [ ] Mesh and texture hot reload
-- [ ] Image-based lighting and library thumbnails
+- [ ] Library thumbnails
 - [ ] Custom gizmo axis highlights
 - [ ] More object types and editor tools
 
-## 🤝 Contributing
+## Contributing
 
-Contributions and feedback are welcome. For larger changes, please open an issue first. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Feedback and contributions are welcome. For bigger changes, please open an issue first. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 👤 Author
+## Author
 
-**Mostafa Fathy (EG dev)**, independent developer.
+Mostafa Fathy (EG dev), independent developer.
 
-## 📄 License
+## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)

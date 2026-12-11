@@ -35,6 +35,13 @@ struct Transform {
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
 
+// Unity Lit-style material modes. Numeric values are serialized, so their
+// order must stay stable across format versions.
+enum class SurfaceType : std::uint8_t { Opaque = 0, Cutout = 1, Fade = 2, Transparent = 3 };
+enum class RenderFace : std::uint8_t { Front = 0, Back = 1, Both = 2 };
+enum class MaterialWorkflow : std::uint8_t { Metallic = 0, Specular = 1 };
+enum class SmoothnessSource : std::uint8_t { Roughness = 0, MetallicAlpha = 1, AlbedoAlpha = 2 };
+
 struct Material {
     Vec3 baseColor{0.28F, 0.62F, 0.92F};
     float metallic = 0.0F;
@@ -50,6 +57,57 @@ struct Material {
     std::string aoMap;
     std::string emissiveMap;
     std::string sourceFile;
+    // --- Extended PBR (defaults preserve the pre-extension look) ---
+    float opacity = 1.0F;
+    float alphaCutoff = 0.5F;
+    SurfaceType surfaceType = SurfaceType::Opaque;
+    RenderFace renderFace = RenderFace::Front;
+    bool castShadows = true;
+    bool receiveShadows = true;
+    float emissionIntensity = 1.0F;
+    bool emissionEnabled = true;
+    Vec3 specularColor{0.5F, 0.5F, 0.5F}; // linear F0 in Specular workflow
+    std::string specularMap;
+    float ior = 1.5F;
+    bool specularHighlights = true;
+    bool environmentReflections = true;
+    MaterialWorkflow workflow = MaterialWorkflow::Metallic;
+    SmoothnessSource smoothnessSource = SmoothnessSource::Roughness;
+    bool invertSmoothness = false;
+    // ORM channel assignment (-1 = unused, 0=R, 1=G, 2=B); glTF packing default.
+    std::int8_t aoChannel = 0;
+    std::int8_t roughnessChannel = 1;
+    std::int8_t metallicChannel = 2;
+    std::string heightMap;
+    float heightScale = 0.02F;
+    float mainTilingU = 1.0F;
+    float mainTilingV = 1.0F;
+    float mainOffsetU = 0.0F;
+    float mainOffsetV = 0.0F;
+    float emissiveTilingU = 1.0F;
+    float emissiveTilingV = 1.0F;
+    float emissiveOffsetU = 0.0F;
+    float emissiveOffsetV = 0.0F;
+    float detailTilingU = 1.0F;
+    float detailTilingV = 1.0F;
+    float detailOffsetU = 0.0F;
+    float detailOffsetV = 0.0F;
+    bool triplanar = false;
+    float triplanarSharpness = 4.0F;
+    std::string detailMaskMap;
+    std::string detailAlbedoMap;
+    std::string detailNormalMap;
+    float detailNormalScale = 1.0F;
+    float clearCoat = 0.0F;
+    float clearCoatSmoothness = 0.9F;
+    std::string clearCoatMaskMap;
+    std::string clearCoatRoughnessMap;
+    float anisotropy = 0.0F;
+    float anisotropyRotation = 0.0F;
+    Vec3 sheenColor{};
+    float sheenRoughness = 0.5F;
+    float transmission = 0.0F;
+    float thickness = 1.0F;
     bool operator==(const Material&) const = default;
 };
 
