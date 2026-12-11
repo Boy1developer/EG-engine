@@ -1,5 +1,8 @@
 #pragma once
 
+#include <eg/engine/Light.hpp>
+#include <eg/engine/Vec3.hpp>
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,27 +26,11 @@ enum class ObjectType : std::uint8_t {
 std::string_view ObjectTypeName(ObjectType type);
 std::optional<ObjectType> ObjectTypeFromString(std::string_view name);
 
-struct Vec3 {
-    float x = 0.0F;
-    float y = 0.0F;
-    float z = 0.0F;
-    bool operator==(const Vec3&) const = default;
-};
-
 struct Transform {
     Vec3 position{};
     Vec3 rotation{};
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
-
-} // namespace eg
-
-// Light structs and helpers (included here, after Vec3, because SceneObject
-// stores DirectionalLight by value). Inside its own namespace block so the
-// include does not nest eg::eg when reached from this header.
-#include <eg/engine/Light.hpp>
-
-namespace eg {
 
 // Unity Lit-style material modes. Numeric values are serialized, so their
 // order must stay stable across format versions.

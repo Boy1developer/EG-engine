@@ -1,14 +1,15 @@
 #pragma once
 
 // Light data and the pure math helpers shared by the scene model, the
-// renderer and the editor. This header is included by Scene.hpp after Vec3
-// is defined (SceneObject stores DirectionalLight by value); including it
-// directly pulls in Scene.hpp first, so both orders work.
+// renderer and the editor. Depends only on Vec3.hpp (Scene is forward
+// declared) so Scene.hpp can include it at the top without a cycle.
 
-#include <eg/engine/Scene.hpp>
+#include <eg/engine/Vec3.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace eg {

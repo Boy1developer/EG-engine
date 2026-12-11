@@ -1,4 +1,5 @@
 #include <eg/engine/Light.hpp>
+#include <eg/engine/Scene.hpp>
 
 #include <algorithm>
 #include <cmath>
