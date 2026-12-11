@@ -201,6 +201,10 @@ ShadowCameraFit FitShadowCamera(const Vec3& boundsMin, const Vec3& boundsMax,
             const float snapped = std::round(coordinate / texelY) * texelY;
             fit.center = Add(fit.center, ScaleBy(fit.up, snapped - coordinate));
         }
+        // Padding by one texel absorbs the snap shift (at most half a
+        // texel per axis) so every bound corner stays inside the box.
+        fit.halfWidth += texelX;
+        fit.halfHeight += texelY;
     }
 
     fit.eyeDistance = halfDepth + 0.55F;
