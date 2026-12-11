@@ -2,10 +2,12 @@
 // features (detail maps, clear coat, anisotropy, sheen, transmission,
 // parallax, triplanar, specular workflow, surface modes). Feature use is
 // gated by PerMaterial uniform flags so disabled features cost ~nothing.
-// The environment lighting is a gradient approximation built from the
-// per-frame AmbientSky/AmbientGround colors (the engine has no skybox /
-// PMREM textures yet); reflection-based specular ambient uses the same
-// gradient blurred toward its average by roughness.
+// The environment lighting is a gradient approximation: the CPU combines
+// every hemisphere light into one ambient term (A + columns * direction),
+// uploaded per frame, so its cost does not grow with the light count (the
+// engine has no skybox / PMREM textures yet); reflection-based specular
+// ambient uses the same term blurred toward its average by roughness.
+// Directional lights arrive as a fixed-size array (up to 8 slots).
 
 cbuffer PerObject : register(b0) {
     float4x4 WorldViewProjection;
@@ -32,10 +34,13 @@ cbuffer PerMaterial : register(b1) {
 
 cbuffer PerFrame : register(b2) {
     float4 CameraPosition;
-    float4 SunDirection;
-    float4 SunColorIntensity;
-    float4 AmbientSky;
-    float4 AmbientGround;
+    float4 AmbientTermA;      // combined hemisphere ambient offset term
+    float4 AmbientColumnX;    // ambient = A + colX*n.x + colY*n.y + colZ*n.z
+    float4 AmbientColumnY;
+    float4 AmbientColumnZ;
+    float4 DirectionalDirection[8]; // xyz: toward the light, w: intensity (0 = off)
+    float4 DirectionalColor[8];     // rgb: light color, w: shadow strength
+    float4 LightCounts;             // x: directional slots in use
     float4 Exposure;
 };
 
@@ -291,12 +296,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
     }
 
     float3 v = viewDir;
-    float3 l = normalize(SunDirection.xyz);
-    float3 h = normalize(v + l);
     float nDotV = max(dot(n, v), 1.0e-4);
-    float nDotL = max(dot(n, l), 0.0);
-    float nDotH = max(dot(n, h), 0.0);
-    float vDotH = max(dot(v, h), 0.0);
 
     // Workflow: Metallic derives dielectric F0 from IOR; Specular takes F0
     // from the specular color/map and treats the surface as dielectric.
@@ -309,78 +309,115 @@ float4 PSMain(PSInput input) : SV_TARGET {
         float iorF0 = (SpecularOptions.x - 1.0) / (SpecularOptions.x + 1.0);
         f0 = lerp(float3(iorF0 * iorF0, iorF0 * iorF0, iorF0 * iorF0), albedo, metallicEff);
     }
-    float3 fresnel = FresnelSchlick(vDotH, f0);
     float specHighlight = SpecularOptions.y;
 
     // Anisotropic GGX when requested: rotate the T/B frame around N and
-    // stretch the distribution along the tangent axis.
+    // stretch the distribution along the tangent axis (light-independent).
     float anisotropy = clamp(ClearCoatParams.z, -0.95, 0.95);
-    float distribution;
+    float3 anisoT = tangent;
+    float3 anisoB = bitangent;
+    float alphaAnisoT = 0.0;
+    float alphaAnisoB = 0.0;
     if (abs(anisotropy) > 0.001) {
         float angle = radians(ClearCoatParams.w);
         float ca = cos(angle);
         float sa = sin(angle);
-        float3 t = tangent * ca + bitangent * sa;
-        float3 b = bitangent * ca - tangent * sa;
+        anisoT = tangent * ca + bitangent * sa;
+        anisoB = bitangent * ca - tangent * sa;
         float alpha = max(roughness * roughness, 1.0e-4);
-        float alphaT = max(alpha * (1.0 + anisotropy), 1.0e-4);
-        float alphaB = max(alpha * (1.0 - anisotropy), 1.0e-4);
-        distribution = DistributionGGXAniso(h, t, b, n, alphaT, alphaB);
-    } else {
-        distribution = DistributionGGX(nDotH, roughness);
+        alphaAnisoT = max(alpha * (1.0 + anisotropy), 1.0e-4);
+        alphaAnisoB = max(alpha * (1.0 - anisotropy), 1.0e-4);
     }
-    float geometry = GeometrySmith(nDotV, nDotL, roughness);
-    float3 specular = distribution * geometry * fresnel /
-        max(4.0 * nDotV * nDotL, 1.0e-4) * specHighlight;
-    float3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallicEff);
-    float3 radiance = SunColorIntensity.rgb * SunColorIntensity.a;
 
-    // Clear coat: second GGX lobe with F0 = 0.04, masked by loadTime mask.
-    // The base specular is attenuated by the coat fresnel (approximation).
-    float3 directSpecular = specular;
+    // Clear coat coverage is light-independent: sample its mask once.
+    float coatAmount = 0.0;
+    float coatRoughness = 1.0;
     if (ClearCoatParams.x > 0.0) {
         float coatMask = FeatureFlags.z > 0.5
             ? ClearCoatMaskTexture.Sample(MaterialSampler, uvMain).r
             : 1.0;
-        float coatAmount = saturate(ClearCoatParams.x * coatMask);
-        float coatRoughness = clamp((1.0 - ClearCoatParams.y) *
+        coatAmount = saturate(ClearCoatParams.x * coatMask);
+        coatRoughness = clamp((1.0 - ClearCoatParams.y) *
             ClearCoatRoughnessTexture.Sample(MaterialSampler, uvMain).r, 0.03, 1.0);
-        float3 coatFresnel = FresnelSchlick(vDotH, float3(0.04, 0.04, 0.04));
-        float coatSpecular = DistributionGGX(nDotH, coatRoughness) *
-            GeometrySmith(nDotV, nDotL, coatRoughness) *
-            (coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0 /
-            max(4.0 * nDotV * nDotL, 1.0e-4);
-        directSpecular *= 1.0 - coatAmount * ((coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0);
-        directSpecular += coatSpecular * coatAmount * specHighlight;
     }
 
-    float3 directLight = (diffuseWeight * albedo / PI + directSpecular) * radiance * nDotL;
-
-    // Sheen (cloth retroreflection approximation, Charlie-style lobe).
     float sheenStrength = max(SheenParams.r, max(SheenParams.g, SheenParams.b));
-    if (sheenStrength > 0.0) {
-        float sheenLobe = pow(saturate(1.0 - nDotH), 3.0) * (1.0 - SheenParams.w * 0.5);
-        directLight += SheenParams.rgb * sheenLobe * radiance * nDotL * 0.5 *
-            (1.0 - metallicEff);
+
+    // Direct lighting: one Cook-Torrance term per directional light slot.
+    float3 directLight = float3(0.0, 0.0, 0.0);
+    const int directionalCount = (int)LightCounts.x;
+    for (int lightIndex = 0; lightIndex < 8; ++lightIndex) {
+        if (lightIndex >= directionalCount)
+            break;
+        float intensity = DirectionalDirection[lightIndex].w;
+        if (intensity <= 0.0)
+            continue;
+        float3 l = normalize(DirectionalDirection[lightIndex].xyz);
+        float nDotL = max(dot(n, l), 0.0);
+        if (nDotL <= 0.0)
+            continue;
+        float3 h = normalize(v + l);
+        float nDotH = max(dot(n, h), 0.0);
+        float vDotH = max(dot(v, h), 0.0);
+        float3 fresnel = FresnelSchlick(vDotH, f0);
+        float distribution;
+        if (abs(anisotropy) > 0.001) {
+            distribution = DistributionGGXAniso(h, anisoT, anisoB, n,
+                                                 alphaAnisoT, alphaAnisoB);
+        } else {
+            distribution = DistributionGGX(nDotH, roughness);
+        }
+        float geometry = GeometrySmith(nDotV, nDotL, roughness);
+        float3 specular = distribution * geometry * fresnel /
+            max(4.0 * nDotV * nDotL, 1.0e-4) * specHighlight;
+        float3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallicEff);
+        float3 radiance = DirectionalColor[lightIndex].rgb * intensity;
+
+        // Clear coat: second GGX lobe with F0 = 0.04, masked by coat mask.
+        // The base specular is attenuated by the coat fresnel (approximation).
+        float3 directSpecular = specular;
+        if (coatAmount > 0.0) {
+            float3 coatFresnel = FresnelSchlick(vDotH, float3(0.04, 0.04, 0.04));
+            float coatSpecular = DistributionGGX(nDotH, coatRoughness) *
+                GeometrySmith(nDotV, nDotL, coatRoughness) *
+                (coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0 /
+                max(4.0 * nDotV * nDotL, 1.0e-4);
+            directSpecular *= 1.0 - coatAmount * ((coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0);
+            directSpecular += coatSpecular * coatAmount * specHighlight;
+        }
+
+        float3 lightContribution =
+            (diffuseWeight * albedo / PI + directSpecular) * radiance * nDotL;
+
+        // Sheen (cloth retroreflection approximation, Charlie-style lobe).
+        if (sheenStrength > 0.0) {
+            float sheenLobe = pow(saturate(1.0 - nDotH), 3.0) * (1.0 - SheenParams.w * 0.5);
+            lightContribution += SheenParams.rgb * sheenLobe * radiance * nDotL * 0.5 *
+                (1.0 - metallicEff);
+        }
+
+        // Thickness-based transmission approximation: sun wrap through the
+        // surface attenuated by thickness behind the fragment.
+        if (SpecularParams.w > 0.0) {
+            float3 transmissionLight = albedo * radiance *
+                pow(saturate(dot(v, -l) * 0.5 + 0.5), 2.0) *
+                exp(-MiscParams.y * 0.75) * SpecularParams.w * (1.0 - metallicEff);
+            lightContribution += transmissionLight * 0.5;
+        }
+
+        directLight += lightContribution;
     }
 
-    // Thickness-based transmission approximation: sun wrap through the
-    // surface attenuated by thickness behind the fragment.
-    if (SpecularParams.w > 0.0) {
-        float3 transmissionLight = albedo * radiance *
-            pow(saturate(dot(v, -l) * 0.5 + 0.5), 2.0) *
-            exp(-MiscParams.y * 0.75) * SpecularParams.w * (1.0 - metallicEff);
-        directLight += transmissionLight * 0.5;
-    }
-
-    // Environment lighting (gradient approximation, see file header).
-    float hemisphere = saturate(n.y * 0.5 + 0.5);
-    float3 ambient = lerp(AmbientGround.rgb, AmbientSky.rgb, hemisphere);
-    float3 diffuseAmbient = ambient * albedo * diffuseWeight * occlusion;
+    // Environment lighting (combined hemisphere term, see file header).
+    float3 ambientDiffuseWeight =
+        (1.0 - FresnelSchlick(nDotV, f0)) * (1.0 - metallicEff);
+    float3 ambient = AmbientTermA.rgb + AmbientColumnX.rgb * n.x +
+        AmbientColumnY.rgb * n.y + AmbientColumnZ.rgb * n.z;
+    float3 diffuseAmbient = ambient * albedo * ambientDiffuseWeight * occlusion;
     float3 reflectDir = reflect(-v, n);
-    float3 envAtReflect = lerp(AmbientGround.rgb, AmbientSky.rgb,
-                               saturate(reflectDir.y * 0.5 + 0.5));
-    float3 envAverage = (AmbientSky.rgb + AmbientGround.rgb) * 0.5;
+    float3 envAtReflect = AmbientTermA.rgb + AmbientColumnX.rgb * reflectDir.x +
+        AmbientColumnY.rgb * reflectDir.y + AmbientColumnZ.rgb * reflectDir.z;
+    float3 envAverage = AmbientTermA.rgb;
     float3 envBlurred = lerp(envAtReflect, envAverage, roughness * 0.75);
     float3 specularAmbient = envBlurred * FresnelSchlick(nDotV, f0) *
         (1.0 - roughness * 0.6) * SpecularOptions.z * specHighlight *

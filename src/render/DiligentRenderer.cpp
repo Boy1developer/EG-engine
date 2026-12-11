@@ -90,10 +90,13 @@ struct MaterialConstants {
 
 struct FrameConstants {
     XMFLOAT4 cameraPosition;
-    XMFLOAT4 sunDirection;
-    XMFLOAT4 sunColorIntensity;
-    XMFLOAT4 ambientSky;
-    XMFLOAT4 ambientGround;
+    XMFLOAT4 ambientA;
+    XMFLOAT4 ambientColumnX;
+    XMFLOAT4 ambientColumnY;
+    XMFLOAT4 ambientColumnZ;
+    XMFLOAT4 directionalDirection[8];
+    XMFLOAT4 directionalColor[8];
+    XMFLOAT4 lightCounts;
     XMFLOAT4 exposure;
 };
 
@@ -478,6 +481,69 @@ public:
     };
     std::unordered_map<RenderTargetHandle, RenderTargetEntry> renderTargets;
     RenderTargetHandle nextRenderTargetHandle = 1;
+    // Light state prepared from the scene for the current frame.
+    eg::HemisphereAmbient ambientTerm{};
+    std::array<XMFLOAT4, 8> lightDirections{};
+    std::array<XMFLOAT4, 8> lightColors{};
+    std::uint32_t directionalLightCount = 0;
+    std::vector<eg::HemisphereLight> cachedHemisphereLights;
+    eg::HemisphereAmbient cachedAmbient{};
+    bool hemisphereCacheValid = false;
+
+    void PrepareLights(const eg::Scene& scene)
+    {
+        // The hemisphere combine is cached and recomputed only when the
+        // light list changes; the per-frame upload stays a single buffer.
+        if (!hemisphereCacheValid ||
+            !(cachedHemisphereLights == scene.HemisphereLights())) {
+            cachedHemisphereLights = scene.HemisphereLights();
+            cachedAmbient = eg::CombineHemisphereLights(cachedHemisphereLights);
+            hemisphereCacheValid = true;
+        }
+        if (scene.HemisphereLights().empty()) {
+            // No hemisphere light in the scene: keep the previous default
+            // gradient (sky 0.30/0.36/0.48 over ground 0.10/0.09/0.08).
+            ambientTerm = {};
+            ambientTerm.termA = {0.20F, 0.225F, 0.28F};
+            ambientTerm.columnY = {0.10F, 0.135F, 0.20F};
+        } else {
+            ambientTerm = cachedAmbient;
+        }
+
+        lightDirections.fill({});
+        lightColors.fill({});
+        directionalLightCount = 0;
+        bool anyDirectional = false;
+        for (const eg::SceneObject& object : scene.Objects()) {
+            if (object.type != eg::ObjectType::DirectionalLight)
+                continue;
+            anyDirectional = true;
+            if (directionalLightCount >=
+                static_cast<std::uint32_t>(eg::kMaxDirectionalLights))
+                break;
+            // The light travels along the object's rotated +Z axis; the
+            // shader wants the direction toward the light.
+            const eg::Vec3 travel =
+                eg::DirectionFromEulerDegrees(object.transform.rotation);
+            const eg::DirectionalLight& light = object.directionalLight;
+            lightDirections[directionalLightCount] = {
+                -travel.x, -travel.y, -travel.z,
+                light.enabled ? light.intensity : 0.0F};
+            lightColors[directionalLightCount] = {light.color.x, light.color.y,
+                                                  light.color.z, 0.0F};
+            ++directionalLightCount;
+        }
+        if (!anyDirectional) {
+            // No directional light in the scene: keep the previous default
+            // sun so existing scenes look exactly as before.
+            XMFLOAT3 toward{};
+            XMStoreFloat3(&toward, XMVector3Normalize(
+                                       XMVectorSet(-0.45F, 0.8F, -0.6F, 0.0F)));
+            lightDirections[0] = {toward.x, toward.y, toward.z, 1.0F};
+            lightColors[0] = {1.0F, 0.96F, 0.90F, 0.0F};
+            directionalLightCount = 1;
+        }
+    }
     std::unique_ptr<Diligent::ImGuiImplWin32> imgui;
     MeshData cube;
     MeshData capsule;
@@ -1472,12 +1538,26 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
     const float blend = camera.ProjectionBlend();
     const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
 
+    m_impl->PrepareLights(scene);
     FrameConstants frameConstants{};
     frameConstants.cameraPosition = {cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F};
-    frameConstants.sunDirection = {-0.45F, 0.8F, -0.6F, 0.0F};
-    frameConstants.sunColorIntensity = {1.0F, 0.96F, 0.90F, 1.0F};
-    frameConstants.ambientSky = {0.30F, 0.36F, 0.48F, 1.0F};
-    frameConstants.ambientGround = {0.10F, 0.09F, 0.08F, 1.0F};
+    frameConstants.ambientA = {m_impl->ambientTerm.termA.x, m_impl->ambientTerm.termA.y,
+                               m_impl->ambientTerm.termA.z, 1.0F};
+    frameConstants.ambientColumnX = {m_impl->ambientTerm.columnX.x,
+                                     m_impl->ambientTerm.columnX.y,
+                                     m_impl->ambientTerm.columnX.z, 0.0F};
+    frameConstants.ambientColumnY = {m_impl->ambientTerm.columnY.x,
+                                     m_impl->ambientTerm.columnY.y,
+                                     m_impl->ambientTerm.columnY.z, 0.0F};
+    frameConstants.ambientColumnZ = {m_impl->ambientTerm.columnZ.x,
+                                     m_impl->ambientTerm.columnZ.y,
+                                     m_impl->ambientTerm.columnZ.z, 0.0F};
+    for (std::size_t index = 0; index < m_impl->lightDirections.size(); ++index) {
+        frameConstants.directionalDirection[index] = m_impl->lightDirections[index];
+        frameConstants.directionalColor[index] = m_impl->lightColors[index];
+    }
+    frameConstants.lightCounts = {static_cast<float>(m_impl->directionalLightCount),
+                                  0.0F, 0.0F, 0.0F};
     frameConstants.exposure = {1.0F, 0.0F, 0.0F, 0.0F};
     m_impl->context->UpdateBuffer(m_impl->frameConstants, 0, sizeof(frameConstants), &frameConstants,
                                   RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -1632,6 +1712,7 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         case eg::ObjectType::Plane: mesh = &m_impl->plane; break;
         case eg::ObjectType::Cylinder: mesh = &m_impl->cylinder; break;
         case eg::ObjectType::Model: break; // handled above
+        case eg::ObjectType::DirectionalLight: break; // icon only, no mesh
         case eg::ObjectType::Count: break;
         }
         if (mesh != nullptr)
