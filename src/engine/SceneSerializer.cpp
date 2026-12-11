@@ -29,7 +29,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 7;
+constexpr std::uint64_t kSceneFormatVersion = 8;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -638,6 +638,65 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
             result.materialSlots.push_back(std::move(slot));
         }
     }
+    if (formatVersion >= 8) {
+        // Per-object shadow flags and directional light settings (v8);
+        // older files simply keep the defaults (flags on, default light).
+        if (!ReadOptionalBool(*object, "castShadow", result.castShadow) ||
+            !ReadOptionalBool(*object, "receiveShadow", result.receiveShadow))
+            return false;
+        if (result.type == ObjectType::DirectionalLight) {
+            const JsonValue* lightValue = Find(*object, "directionalLight");
+            if (lightValue != nullptr) {
+                const auto* lightObject =
+                    std::get_if<JsonValue::Object>(&lightValue->value);
+                if (lightObject == nullptr) return false;
+                DirectionalLight light = result.directionalLight;
+                if (Find(*lightObject, "shadowQuality") != nullptr) {
+                    std::string qualityName;
+                    if (!ReadString(*lightObject, "shadowQuality", qualityName) ||
+                        !ShadowQualityFromName(qualityName, light.shadowQuality))
+                        return false;
+                }
+                if (!ReadOptionalBool(*lightObject, "enabled", light.enabled) ||
+                    !ReadOptionalVec3(*lightObject, "color", light.color) ||
+                    !ReadOptionalFloat(*lightObject, "intensity", light.intensity, 0.0F,
+                                        16.0F) ||
+                    !ReadOptionalBool(*lightObject, "shadowsEnabled",
+                                       light.shadowsEnabled) ||
+                    !ReadOptionalFloat(*lightObject, "shadowStrength",
+                                        light.shadowStrength, 0.0F, 1.0F) ||
+                    !ReadOptionalFloat(*lightObject, "shadowBias", light.shadowBias,
+                                        0.0F, 0.1F) ||
+                    !ValidColor(light.color))
+                    return false;
+                result.directionalLight = light;
+            }
+        }
+    }
+    return true;
+}
+
+bool ReadHemisphereLight(const JsonValue& value, HemisphereLight& result)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) return false;
+    std::string idText;
+    if (!ReadString(*object, "id", idText) || !ReadString(*object, "name", result.name))
+        return false;
+    const auto [ptr, error] = std::from_chars(idText.data(),
+                                              idText.data() + idText.size(), result.id);
+    if (error != std::errc{} || ptr != idText.data() + idText.size() || result.id == 0 ||
+        result.id == std::numeric_limits<std::uint64_t>::max())
+        return false;
+    if (!ReadOptionalBool(*object, "enabled", result.enabled) ||
+        !ReadOptionalVec3(*object, "skyColor", result.skyColor) ||
+        !ReadOptionalVec3(*object, "groundColor", result.groundColor) ||
+        !ReadOptionalVec3(*object, "up", result.up) ||
+        !ReadOptionalFloat(*object, "intensity", result.intensity, 0.0F, 8.0F) ||
+        !ValidColor(result.skyColor) || !ValidColor(result.groundColor) ||
+        !std::isfinite(result.up.x) || !std::isfinite(result.up.y) ||
+        !std::isfinite(result.up.z))
+        return false;
     return true;
 }
 
@@ -848,7 +907,38 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
         firstSlot = false;
         if (!WriteMaterialObject(stream, slot, materialError, error)) return false;
     }
-    stream << "]}";
+    stream << "], \"castShadow\": " << (object.castShadow ? "true" : "false")
+           << ", \"receiveShadow\": " << (object.receiveShadow ? "true" : "false");
+    if (object.type == ObjectType::DirectionalLight) {
+        const DirectionalLight& light = object.directionalLight;
+        const auto finiteInRange = [](const float value, const float minimum,
+                                      const float maximum) {
+            return std::isfinite(value) && value >= minimum && value <= maximum;
+        };
+        if (!ValidColor(light.color) ||
+            !finiteInRange(light.intensity, 0.0F, 16.0F) ||
+            !finiteInRange(light.shadowStrength, 0.0F, 1.0F) ||
+            !finiteInRange(light.shadowBias, 0.0F, 0.1F)) {
+            SetError(error, "Scene contains invalid directional light values.");
+            return false;
+        }
+        stream << ", \"directionalLight\": {\"enabled\": "
+               << (light.enabled ? "true" : "false") << ", \"color\": ";
+        if (!WriteVec3(stream, light.color)) {
+            SetError(error, "Scene contains invalid directional light values.");
+            return false;
+        }
+        stream << ", \"intensity\": ";
+        if (!WriteFloat(stream, light.intensity)) return false;
+        stream << ", \"shadowsEnabled\": " << (light.shadowsEnabled ? "true" : "false")
+               << ", \"shadowQuality\": \"" << ShadowQualityName(light.shadowQuality)
+               << "\", \"shadowStrength\": ";
+        if (!WriteFloat(stream, light.shadowStrength)) return false;
+        stream << ", \"shadowBias\": ";
+        if (!WriteFloat(stream, light.shadowBias)) return false;
+        stream << "}";
+    }
+    stream << "}";
     return static_cast<bool>(stream);
 }
 
@@ -858,7 +948,8 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
 {
     Scene validatedScene;
     if (!validatedScene.ReplaceObjects(scene.Objects()) ||
-        !validatedScene.ReplaceTemplates(scene.Templates())) {
+        !validatedScene.ReplaceTemplates(scene.Templates()) ||
+        !validatedScene.ReplaceHemisphereLights(scene.HemisphereLights())) {
         SetError(error, "Scene contains an invalid hierarchy or library template.");
         return false;
     }
@@ -907,6 +998,45 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
             return false;
         stream.put('}');
     }
+    stream << ",\n  \"hemisphereLights\": [";
+    first = true;
+    for (const HemisphereLight& light : scene.HemisphereLights()) {
+        const auto finiteInRange = [](const float value, const float minimum,
+                                      const float maximum) {
+            return std::isfinite(value) && value >= minimum && value <= maximum;
+        };
+        if (light.id == 0 || light.id == std::numeric_limits<std::uint64_t>::max() ||
+            !ValidColor(light.skyColor) || !ValidColor(light.groundColor) ||
+            !std::isfinite(light.up.x) || !std::isfinite(light.up.y) ||
+            !std::isfinite(light.up.z) ||
+            !finiteInRange(light.intensity, 0.0F, 8.0F)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        if (!first) stream.put(',');
+        first = false;
+        stream << "\n    {\"id\": \"" << light.id << "\", \"name\": ";
+        WriteEscaped(stream, light.name);
+        stream << ", \"enabled\": " << (light.enabled ? "true" : "false")
+               << ", \"skyColor\": ";
+        if (!WriteVec3(stream, light.skyColor)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        stream << ", \"groundColor\": ";
+        if (!WriteVec3(stream, light.groundColor)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        stream << ", \"intensity\": ";
+        if (!WriteFloat(stream, light.intensity)) return false;
+        stream << ", \"up\": ";
+        if (!WriteVec3(stream, light.up)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        stream.put('}');
+    }
     stream << "\n  ]\n}\n";
     if (!stream) {
         SetError(error, "Failed while creating the scene document.");
@@ -947,7 +1077,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != 4.0 && *version != 5.0 && *version != 6.0 &&
+        *version != 4.0 && *version != 5.0 && *version != 6.0 && *version != 7.0 &&
         *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
@@ -1003,6 +1133,12 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
             item.prototype.templateId = 0;
             item.prototype.id = 0;
             item.prototype.parentId = 0;
+            // Directional lights are never library templates; skip any
+            // stored prototype of that type instead of rejecting the file
+            // (objects referencing it then fail the missing-template check
+            // below, which is the correct outcome for such a file).
+            if (item.prototype.type == ObjectType::DirectionalLight)
+                continue;
             templates.push_back(std::move(item));
         }
         for (const SceneObject& item : loaded) {
@@ -1015,16 +1151,38 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
             }
         }
     }
+    std::vector<HemisphereLight> hemisphereLights;
+    if (*version >= 8.0) {
+        if (const JsonValue* lightsValue = Find(*object, "hemisphereLights")) {
+            const auto* lightArray =
+                std::get_if<JsonValue::Array>(&lightsValue->value);
+            if (lightArray == nullptr) {
+                SetError(error, "Scene hemisphereLights must be an array.");
+                return false;
+            }
+            hemisphereLights.reserve(lightArray->size());
+            for (const JsonValue& value : *lightArray) {
+                HemisphereLight light;
+                if (!ReadHemisphereLight(value, light)) {
+                    SetError(error, "Scene hemisphere light is invalid.");
+                    return false;
+                }
+                hemisphereLights.push_back(std::move(light));
+            }
+        }
+    }
     // Validate on a scratch scene first so a rejected document leaves the
     // target untouched, then apply through the target's Replace* methods so
     // its monotonic ID/template-ID allocators are preserved across loads.
     Scene validated;
-    if (!validated.ReplaceObjects(loaded) || !validated.ReplaceTemplates(templates)) {
+    if (!validated.ReplaceObjects(loaded) || !validated.ReplaceTemplates(templates) ||
+        !validated.ReplaceHemisphereLights(hemisphereLights)) {
         SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }
     if (!scene.ReplaceObjects(std::move(loaded)) ||
-        !scene.ReplaceTemplates(std::move(templates))) {
+        !scene.ReplaceTemplates(std::move(templates)) ||
+        !scene.ReplaceHemisphereLights(std::move(hemisphereLights))) {
         SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }
