@@ -31,6 +31,14 @@ constexpr FileDialogFilter kMaterialFilters[] = {
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
 
+// Whether directional light objects appear in the Objects list. Flip to
+// hide their rows (lights stay editable from the Add Light window and the
+// viewport icon either way).
+constexpr bool kShowDirectionalLightsInObjectList = true;
+
+// Screen-space picking radius for directional light icons in the viewport.
+constexpr float kDirectionalLightIconPickRadius = 14.0F;
+
 bool IsTextureSlot(const FileDialogPurpose purpose)
 {
     return purpose >= FileDialogPurpose::ReplaceAlbedoMap &&
@@ -763,6 +771,12 @@ void EditorPanels::DrawObjectList(Scene& scene)
                     continue;
                 }
             }
+            if (object.type == ObjectType::DirectionalLight &&
+                !kShowDirectionalLightsInObjectList) {
+                // Hidden by the toggle above; keep any children visible.
+                self(self, object.id, depth, visited);
+                continue;
+            }
             ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
             ImGui::Indent(14.0F * static_cast<float>(depth));
             if (ImGui::Selectable(object.name.c_str(), selected)) {
@@ -1091,6 +1105,23 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
 {
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
+    // Directional lights have no meaningful scale: while any light object
+    // is in the selection, Scale/Universal are unavailable everywhere
+    // (toolbar buttons, R/T shortcuts, gizmo operation, Properties).
+    const bool selectionHasDirectionalLight = [&]() {
+        const auto isDirectional = [&scene](const std::uint64_t id) {
+            const SceneObject* object = scene.FindObject(id);
+            return object != nullptr &&
+                object->type == ObjectType::DirectionalLight;
+        };
+        if (isDirectional(m_selectedObjectId))
+            return true;
+        return std::any_of(m_selectedObjectIds.begin(), m_selectedObjectIds.end(),
+                           isDirectional);
+    }();
+    if (selectionHasDirectionalLight &&
+        (m_gizmoMode == GizmoMode::Scale || m_gizmoMode == GizmoMode::Universal))
+        m_gizmoMode = GizmoMode::Translate;
     ToolbarFlow tools;
     const auto toolButton = [this, &tools](const char* label, const GizmoMode mode) {
         const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
@@ -1103,8 +1134,13 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     toolButton("Q Hand", GizmoMode::Hand);
     toolButton("W Move", GizmoMode::Translate);
     toolButton("E Rotate", GizmoMode::Rotate);
+    ImGui::BeginDisabled(selectionHasDirectionalLight);
     toolButton("R Scale", GizmoMode::Scale);
     toolButton("T Universal", GizmoMode::Universal);
+    ImGui::EndDisabled();
+    if (selectionHasDirectionalLight &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Scale is unavailable while a directional light is selected");
     tools.Place(128.0F);
     if (ImGui::Button("Add 1000 Cubes")) {
         const SceneSnapshot before = scene.Objects();
@@ -1320,6 +1356,59 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 IM_COL32(12, 14, 18, 190), 3.0F);
             drawList->AddText(textPosition, IM_COL32(235, 240, 245, 255), overlay);
         }
+        // Directional light markers: a disc with short rays plus a whisker
+        // along the travel direction, drawn in screen space only (no scene
+        // geometry, no depth test). Disabled lights render dimmed.
+        for (const SceneObject& object : scene.Objects()) {
+            if (object.type != ObjectType::DirectionalLight)
+                continue;
+            Vec3 screen{};
+            if (!viewport.ProjectToScreen(object.transform.position, viewportPosition.x,
+                                          viewportPosition.y, size.x, size.y, screen))
+                continue;
+            const ImVec2 center{screen.x, screen.y};
+            const bool lightEnabled = object.directionalLight.enabled;
+            const ImU32 discColor = lightEnabled ? IM_COL32(255, 214, 64, 255)
+                                                 : IM_COL32(140, 140, 140, 255);
+            const ImU32 rayColor = lightEnabled ? IM_COL32(255, 214, 64, 220)
+                                                : IM_COL32(140, 140, 140, 200);
+            constexpr float discRadius = 7.0F;
+            constexpr float rayInner = 10.0F;
+            constexpr float rayOuter = 14.0F;
+            for (int ray = 0; ray < 8; ++ray) {
+                const float angle = static_cast<float>(ray) * 0.78539816F;
+                const ImVec2 direction{std::cos(angle), std::sin(angle)};
+                drawList->AddLine({center.x + direction.x * rayInner,
+                                   center.y + direction.y * rayInner},
+                                  {center.x + direction.x * rayOuter,
+                                   center.y + direction.y * rayOuter},
+                                  rayColor, 1.5F);
+            }
+            drawList->AddCircleFilled(center, discRadius, discColor);
+            drawList->AddCircle(center, discRadius, IM_COL32(40, 32, 8, 255), 0, 1.5F);
+            // Direction whisker: project a point one unit along the travel
+            // direction and draw a short pointer from the disc edge.
+            const Vec3& position = object.transform.position;
+            const Vec3 travel = DirectionFromEulerDegrees(object.transform.rotation);
+            Vec3 endScreen{};
+            const Vec3 endWorld{position.x + travel.x, position.y + travel.y,
+                                position.z + travel.z};
+            if (viewport.ProjectToScreen(endWorld, viewportPosition.x, viewportPosition.y,
+                                         size.x, size.y, endScreen)) {
+                const float dx = endScreen.x - center.x;
+                const float dy = endScreen.y - center.y;
+                const float length = std::sqrt(dx * dx + dy * dy);
+                if (length > 1.0e-3F) {
+                    const float ux = dx / length;
+                    const float uy = dy / length;
+                    drawList->AddLine({center.x + ux * (discRadius + 2.0F),
+                                       center.y + uy * (discRadius + 2.0F)},
+                                      {center.x + ux * (rayOuter + 8.0F),
+                                       center.y + uy * (rayOuter + 8.0F)},
+                                      rayColor, 1.5F);
+                }
+            }
+        }
         drawList->PopClipRect();
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
@@ -1329,8 +1418,12 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
             if (ImGui::IsKeyPressed(ImGuiKey_W)) m_gizmoMode = GizmoMode::Translate;
             if (ImGui::IsKeyPressed(ImGuiKey_E)) m_gizmoMode = GizmoMode::Rotate;
-            if (ImGui::IsKeyPressed(ImGuiKey_R)) m_gizmoMode = GizmoMode::Scale;
-            if (ImGui::IsKeyPressed(ImGuiKey_T)) m_gizmoMode = GizmoMode::Universal;
+            if (ImGui::IsKeyPressed(ImGuiKey_R))
+                m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
+                                                           : GizmoMode::Scale;
+            if (ImGui::IsKeyPressed(ImGuiKey_T))
+                m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
+                                                           : GizmoMode::Universal;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_L)) m_localSpace = !m_localSpace;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
         }
@@ -1338,8 +1431,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (m_gizmoMode != GizmoMode::Hand) {
                 int operation = ImGuizmo::TRANSLATE;
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
-                if (m_gizmoMode == GizmoMode::Scale) operation = ImGuizmo::SCALE;
-                if (m_gizmoMode == GizmoMode::Universal) operation = ImGuizmo::UNIVERSAL;
+                if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
+                    operation = ImGuizmo::SCALE;
+                if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Universal)
+                    operation = ImGuizmo::UNIVERSAL;
                 ImGuizmo::SetGizmoSizeClipSpace(m_gizmoSettings.screenSize);
                 const bool usingGizmo = ImGuizmo::IsUsing();
                 const bool startingGizmo = ImGuizmo::IsOver() && io.MouseClicked[ImGuiMouseButton_Left];
@@ -1457,12 +1552,47 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                             m_selectedObjectIds.end())
                             m_selectedObjectIds.push_back(id);
                     }
+                    // Directional lights have no mesh to ray-test: box
+                    // selection takes them when their icon center is inside.
+                    for (const SceneObject& object : scene.Objects()) {
+                        if (object.type != ObjectType::DirectionalLight)
+                            continue;
+                        Vec3 screen{};
+                        if (!viewport.ProjectToScreen(object.transform.position,
+                                                      viewportPosition.x,
+                                                      viewportPosition.y, size.x, size.y,
+                                                      screen))
+                            continue;
+                        if (screen.x >= boxMin.x && screen.x <= boxMax.x &&
+                            screen.y >= boxMin.y && screen.y <= boxMax.y &&
+                            std::find(m_selectedObjectIds.begin(),
+                                      m_selectedObjectIds.end(), object.id) ==
+                                m_selectedObjectIds.end())
+                            m_selectedObjectIds.push_back(object.id);
+                    }
                     if (!m_selectedObjectIds.empty())
                         m_selectedObjectId = m_selectedObjectIds.back();
                 } else {
-                    const std::uint64_t hit = viewport.Pick(scene, current.x, current.y,
-                        viewportPosition.x, viewportPosition.y, size.x, size.y,
-                        MakeBoundsProvider());
+                    // Icon picking wins over mesh picking inside its radius.
+                    std::uint64_t hit = 0;
+                    for (const SceneObject& object : scene.Objects()) {
+                        if (object.type != ObjectType::DirectionalLight)
+                            continue;
+                        Vec3 screen{};
+                        if (viewport.ProjectToScreen(object.transform.position,
+                                                      viewportPosition.x,
+                                                      viewportPosition.y, size.x, size.y,
+                                                      screen) &&
+                            std::hypot(current.x - screen.x, current.y - screen.y) <=
+                                kDirectionalLightIconPickRadius) {
+                            hit = object.id;
+                            break;
+                        }
+                    }
+                    if (hit == 0)
+                        hit = viewport.Pick(scene, current.x, current.y,
+                                            viewportPosition.x, viewportPosition.y, size.x,
+                                            size.y, MakeBoundsProvider());
                     if (m_boxSelectionAdditive) {
                         const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
                         if (hit != 0 && it == m_selectedObjectIds.end()) {
@@ -1540,7 +1670,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
     // the master's settings, so save this object's edited settings back
     // to its master (or create a master from this object) for future
     // copies to match the original.
-    if (!m_runtimeSession.IsPlaying()) {
+    if (!m_runtimeSession.IsPlaying() &&
+        object->type != ObjectType::DirectionalLight) {
         if (object->templateId != 0 &&
             scene.FindTemplate(object->templateId) != nullptr) {
             if (ImGui::Button("Update Library Master")) {
@@ -1586,15 +1717,18 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         if (DrawVec3("Rotation", rotation, editActivated, editCommitted))
             object->transform.rotation = {rotation[0], rotation[1], rotation[2]};
 
-        float scale[] = {object->transform.scale.x, object->transform.scale.y,
-                         object->transform.scale.z};
-        if (DrawVec3("Size", scale, editActivated, editCommitted))
-            object->transform.scale = {scale[0], scale[1], scale[2]};
+        if (object->type != ObjectType::DirectionalLight) {
+            float scale[] = {object->transform.scale.x, object->transform.scale.y,
+                             object->transform.scale.z};
+            if (DrawVec3("Size", scale, editActivated, editCommitted))
+                object->transform.scale = {scale[0], scale[1], scale[2]};
+        }
         ImGui::EndTable();
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                         ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0F));
-    ImGui::SeparatorText("Material");
+    if (object->type != ObjectType::DirectionalLight)
+        ImGui::SeparatorText("Material");
     bool clearedTexture = false;
     // Place controls after a fixed label column measured from the row's own
     // start (including the TreeNode indent inside open groups). A fixed
@@ -2275,7 +2409,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                              static_cast<int>(slotIndex));
             ImGui::PopID();
         }
-    } else {
+    } else if (object->type != ObjectType::DirectionalLight) {
         drawMaterial(object->material, -1);
     }
     ImGui::PopStyleVar();

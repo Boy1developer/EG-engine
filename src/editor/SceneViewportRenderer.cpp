@@ -143,6 +143,8 @@ bool LocalBounds(const SceneObject& object, const ModelBoundsProvider& boundsPro
         boundsMin = {-0.5F, -0.5F, -0.5F};
         boundsMax = {0.5F, 0.5F, 0.5F};
         return true;
+    case ObjectType::DirectionalLight:
+        return false; // screen-space icon only, no world bounds
     case ObjectType::Count:
         return false;
     }
@@ -324,6 +326,9 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
             break;
         case ObjectType::Capsule:
             hit = RayCapsule(localOrigin, localDirection, localHit);
+            break;
+        case ObjectType::DirectionalLight:
+            hit = false; // picked via its screen-space icon instead
             break;
         case ObjectType::Count:
             hit = false;
