@@ -36,9 +36,14 @@ struct Transform {
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
 
+} // namespace eg
+
 // Light structs and helpers (included here, after Vec3, because SceneObject
-// stores DirectionalLight by value).
+// stores DirectionalLight by value). Inside its own namespace block so the
+// include does not nest eg::eg when reached from this header.
 #include <eg/engine/Light.hpp>
+
+namespace eg {
 
 // Unity Lit-style material modes. Numeric values are serialized, so their
 // order must stay stable across format versions.
