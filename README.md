@@ -49,7 +49,7 @@ Right now it's a scene editor with a renderer, PBR materials, FBX import and a b
 - Resizable Objects, Scene, Properties and Console panels
 
 **Scenes and Play mode**
-- `.egscene` JSON files (current format is v6, v1 to v5 still load)
+- `.egscene` JSON files (current format is v7 with extended PBR material fields, v1 to v6 still load with defaults)
 - Recent scenes list (up to ten), remembered between sessions
 - Play / Pause / Stop runs a copy of the scene at a fixed 60 Hz, so Stop puts your edit scene back
 

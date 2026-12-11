@@ -29,7 +29,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 6;
+constexpr std::uint64_t kSceneFormatVersion = 7;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -426,6 +426,47 @@ bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3&
     return true;
 }
 
+// Optional variants for fields added in newer format versions: a missing
+// key keeps the caller's default value (backward compatibility with files
+// written before the field existed).
+bool ReadOptionalFloat(const JsonValue::Object& object, const std::string_view key,
+                       float& result, const float minimum, const float maximum)
+{
+    if (Find(object, key) == nullptr) return true;
+    return ReadFloat(object, key, result, minimum, maximum);
+}
+
+bool ReadOptionalBool(const JsonValue::Object& object, const std::string_view key,
+                      bool& result)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr) return true;
+    const auto* boolean = std::get_if<bool>(&value->value);
+    if (boolean == nullptr) return false;
+    result = *boolean;
+    return true;
+}
+
+bool ReadOptionalInt(const JsonValue::Object& object, const std::string_view key,
+                     int& result, const int minimum, const int maximum)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr) return true;
+    const auto* number = std::get_if<double>(&value->value);
+    if (number == nullptr || !std::isfinite(*number) || *number < minimum ||
+        *number > maximum || *number != std::floor(*number))
+        return false;
+    result = static_cast<int>(*number);
+    return true;
+}
+
+bool ReadOptionalVec3(const JsonValue::Object& object, const std::string_view key,
+                      Vec3& result)
+{
+    if (Find(object, key) == nullptr) return true;
+    return ReadVec3(object, key, result);
+}
+
 bool ReadMaterialObject(const JsonValue::Object& material, Material& result,
                         const std::uint64_t formatVersion)
 {
@@ -450,6 +491,83 @@ bool ReadMaterialObject(const JsonValue::Object& material, Material& result,
                !ReadString(material, "emissiveMap", result.emissiveMap) ||
                !ReadString(material, "sourceFile", result.sourceFile)) {
         return false;
+    }
+    if (formatVersion >= 7) {
+        // Extended PBR fields (surface/workflow/UV/detail/advanced layers).
+        // All optional so v7 files missing a key still load with defaults.
+        int surfaceType = static_cast<int>(result.surfaceType);
+        int renderFace = static_cast<int>(result.renderFace);
+        int workflow = static_cast<int>(result.workflow);
+        int smoothnessSource = static_cast<int>(result.smoothnessSource);
+        int aoChannel = result.aoChannel;
+        int roughnessChannel = result.roughnessChannel;
+        int metallicChannel = result.metallicChannel;
+        const float floatMax = std::numeric_limits<float>::max();
+        if (!ReadOptionalFloat(material, "opacity", result.opacity, 0.0F, 1.0F) ||
+            !ReadOptionalFloat(material, "alphaCutoff", result.alphaCutoff, 0.0F, 1.0F) ||
+            !ReadOptionalInt(material, "surfaceType", surfaceType, 0, 3) ||
+            !ReadOptionalInt(material, "renderFace", renderFace, 0, 2) ||
+            !ReadOptionalBool(material, "castShadows", result.castShadows) ||
+            !ReadOptionalBool(material, "receiveShadows", result.receiveShadows) ||
+            !ReadOptionalFloat(material, "emissionIntensity", result.emissionIntensity,
+                               0.0F, floatMax) ||
+            !ReadOptionalBool(material, "emissionEnabled", result.emissionEnabled) ||
+            !ReadOptionalVec3(material, "specularColor", result.specularColor) ||
+            !ReadOptionalString(material, "specularMap", result.specularMap) ||
+            !ReadOptionalFloat(material, "ior", result.ior, 1.0F, 4.0F) ||
+            !ReadOptionalBool(material, "specularHighlights", result.specularHighlights) ||
+            !ReadOptionalBool(material, "environmentReflections",
+                              result.environmentReflections) ||
+            !ReadOptionalInt(material, "workflow", workflow, 0, 1) ||
+            !ReadOptionalInt(material, "smoothnessSource", smoothnessSource, 0, 2) ||
+            !ReadOptionalBool(material, "invertSmoothness", result.invertSmoothness) ||
+            !ReadOptionalInt(material, "aoChannel", aoChannel, -1, 2) ||
+            !ReadOptionalInt(material, "roughnessChannel", roughnessChannel, -1, 2) ||
+            !ReadOptionalInt(material, "metallicChannel", metallicChannel, -1, 2) ||
+            !ReadOptionalString(material, "heightMap", result.heightMap) ||
+            !ReadOptionalFloat(material, "heightScale", result.heightScale, 0.0F, 10.0F) ||
+            !ReadOptionalFloat(material, "mainTilingU", result.mainTilingU, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "mainTilingV", result.mainTilingV, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "mainOffsetU", result.mainOffsetU, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "mainOffsetV", result.mainOffsetV, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "emissiveTilingU", result.emissiveTilingU, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "emissiveTilingV", result.emissiveTilingV, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "emissiveOffsetU", result.emissiveOffsetU, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "emissiveOffsetV", result.emissiveOffsetV, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "detailTilingU", result.detailTilingU, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "detailTilingV", result.detailTilingV, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "detailOffsetU", result.detailOffsetU, -10000.0F, 10000.0F) ||
+            !ReadOptionalFloat(material, "detailOffsetV", result.detailOffsetV, -10000.0F, 10000.0F) ||
+            !ReadOptionalBool(material, "triplanar", result.triplanar) ||
+            !ReadOptionalFloat(material, "triplanarSharpness", result.triplanarSharpness,
+                               0.0F, 64.0F) ||
+            !ReadOptionalString(material, "detailMaskMap", result.detailMaskMap) ||
+            !ReadOptionalString(material, "detailAlbedoMap", result.detailAlbedoMap) ||
+            !ReadOptionalString(material, "detailNormalMap", result.detailNormalMap) ||
+            !ReadOptionalFloat(material, "detailNormalScale", result.detailNormalScale,
+                               0.0F, floatMax) ||
+            !ReadOptionalFloat(material, "clearCoat", result.clearCoat, 0.0F, 1.0F) ||
+            !ReadOptionalFloat(material, "clearCoatSmoothness", result.clearCoatSmoothness,
+                               0.0F, 1.0F) ||
+            !ReadOptionalString(material, "clearCoatMaskMap", result.clearCoatMaskMap) ||
+            !ReadOptionalString(material, "clearCoatRoughnessMap",
+                                result.clearCoatRoughnessMap) ||
+            !ReadOptionalFloat(material, "anisotropy", result.anisotropy, -1.0F, 1.0F) ||
+            !ReadOptionalFloat(material, "anisotropyRotation", result.anisotropyRotation,
+                               -3600.0F, 3600.0F) ||
+            !ReadOptionalVec3(material, "sheenColor", result.sheenColor) ||
+            !ReadOptionalFloat(material, "sheenRoughness", result.sheenRoughness, 0.0F, 1.0F) ||
+            !ReadOptionalFloat(material, "transmission", result.transmission, 0.0F, 1.0F) ||
+            !ReadOptionalFloat(material, "thickness", result.thickness, 0.0F, 1000.0F)) {
+            return false;
+        }
+        result.surfaceType = static_cast<SurfaceType>(surfaceType);
+        result.renderFace = static_cast<RenderFace>(renderFace);
+        result.workflow = static_cast<MaterialWorkflow>(workflow);
+        result.smoothnessSource = static_cast<SmoothnessSource>(smoothnessSource);
+        result.aoChannel = static_cast<std::int8_t>(aoChannel);
+        result.roughnessChannel = static_cast<std::int8_t>(roughnessChannel);
+        result.metallicChannel = static_cast<std::int8_t>(metallicChannel);
     }
     return ValidColor(result.baseColor) && ValidEmissive(result.emissive);
 }
@@ -529,13 +647,47 @@ namespace {
 
 bool ValidPbrMaterial(const Material& material)
 {
+    const auto inRange = [](const float value, const float minimum, const float maximum) {
+        return std::isfinite(value) && value >= minimum && value <= maximum;
+    };
+    const auto validChannel = [](const std::int8_t channel) {
+        return channel >= -1 && channel <= 2;
+    };
     return ValidColor(material.baseColor) && ValidEmissive(material.emissive) &&
-        std::isfinite(material.metallic) && material.metallic >= 0.0F &&
-        material.metallic <= 1.0F && std::isfinite(material.roughness) &&
-        material.roughness >= 0.0F && material.roughness <= 1.0F &&
+        ValidColor(material.specularColor) && ValidColor(material.sheenColor) &&
+        inRange(material.metallic, 0.0F, 1.0F) && inRange(material.roughness, 0.0F, 1.0F) &&
         std::isfinite(material.normalScale) && material.normalScale >= 0.0F &&
-        std::isfinite(material.occlusionStrength) && material.occlusionStrength >= 0.0F &&
-        material.occlusionStrength <= 1.0F;
+        inRange(material.occlusionStrength, 0.0F, 1.0F) &&
+        inRange(material.opacity, 0.0F, 1.0F) && inRange(material.alphaCutoff, 0.0F, 1.0F) &&
+        std::isfinite(material.emissionIntensity) && material.emissionIntensity >= 0.0F &&
+        inRange(material.ior, 1.0F, 4.0F) &&
+        static_cast<int>(material.surfaceType) >= 0 && static_cast<int>(material.surfaceType) <= 3 &&
+        static_cast<int>(material.renderFace) >= 0 && static_cast<int>(material.renderFace) <= 2 &&
+        static_cast<int>(material.workflow) >= 0 && static_cast<int>(material.workflow) <= 1 &&
+        static_cast<int>(material.smoothnessSource) >= 0 &&
+        static_cast<int>(material.smoothnessSource) <= 2 &&
+        validChannel(material.aoChannel) && validChannel(material.roughnessChannel) &&
+        validChannel(material.metallicChannel) && inRange(material.heightScale, 0.0F, 10.0F) &&
+        inRange(material.mainTilingU, -10000.0F, 10000.0F) &&
+        inRange(material.mainTilingV, -10000.0F, 10000.0F) &&
+        inRange(material.mainOffsetU, -10000.0F, 10000.0F) &&
+        inRange(material.mainOffsetV, -10000.0F, 10000.0F) &&
+        inRange(material.emissiveTilingU, -10000.0F, 10000.0F) &&
+        inRange(material.emissiveTilingV, -10000.0F, 10000.0F) &&
+        inRange(material.emissiveOffsetU, -10000.0F, 10000.0F) &&
+        inRange(material.emissiveOffsetV, -10000.0F, 10000.0F) &&
+        inRange(material.detailTilingU, -10000.0F, 10000.0F) &&
+        inRange(material.detailTilingV, -10000.0F, 10000.0F) &&
+        inRange(material.detailOffsetU, -10000.0F, 10000.0F) &&
+        inRange(material.detailOffsetV, -10000.0F, 10000.0F) &&
+        inRange(material.triplanarSharpness, 0.0F, 64.0F) &&
+        std::isfinite(material.detailNormalScale) && material.detailNormalScale >= 0.0F &&
+        inRange(material.clearCoat, 0.0F, 1.0F) &&
+        inRange(material.clearCoatSmoothness, 0.0F, 1.0F) &&
+        inRange(material.anisotropy, -1.0F, 1.0F) &&
+        inRange(material.anisotropyRotation, -3600.0F, 3600.0F) &&
+        inRange(material.sheenRoughness, 0.0F, 1.0F) &&
+        inRange(material.transmission, 0.0F, 1.0F) && inRange(material.thickness, 0.0F, 1000.0F);
 }
 
 bool WriteMaterialObject(std::ostringstream& stream, const Material& material,
@@ -576,6 +728,81 @@ bool WriteMaterialObject(std::ostringstream& stream, const Material& material,
     WriteEscaped(stream, material.emissiveMap);
     stream << ", \"sourceFile\": ";
     WriteEscaped(stream, material.sourceFile);
+    // Extended PBR fields (scene format v7); readers for older versions use
+    // the Material defaults above.
+    const auto writeFloatField = [&stream](const char* key, const float value) {
+        stream << ", \"" << key << "\": ";
+        return WriteFloat(stream, value);
+    };
+    const auto writeBoolField = [&stream](const char* key, const bool value) {
+        stream << ", \"" << key << "\": " << (value ? "true" : "false");
+        return static_cast<bool>(stream);
+    };
+    const auto writeIntField = [&stream](const char* key, const int value) {
+        stream << ", \"" << key << "\": " << value;
+        return static_cast<bool>(stream);
+    };
+    const auto writeStringField = [&stream](const char* key, const std::string& value) {
+        stream << ", \"" << key << "\": ";
+        WriteEscaped(stream, value);
+        return static_cast<bool>(stream);
+    };
+    const auto writeVec3Field = [&stream](const char* key, const Vec3& value) {
+        stream << ", \"" << key << "\": ";
+        return WriteVec3(stream, value);
+    };
+    if (!writeFloatField("opacity", material.opacity) ||
+        !writeFloatField("alphaCutoff", material.alphaCutoff) ||
+        !writeIntField("surfaceType", static_cast<int>(material.surfaceType)) ||
+        !writeIntField("renderFace", static_cast<int>(material.renderFace)) ||
+        !writeBoolField("castShadows", material.castShadows) ||
+        !writeBoolField("receiveShadows", material.receiveShadows) ||
+        !writeFloatField("emissionIntensity", material.emissionIntensity) ||
+        !writeBoolField("emissionEnabled", material.emissionEnabled) ||
+        !writeVec3Field("specularColor", material.specularColor) ||
+        !writeStringField("specularMap", material.specularMap) ||
+        !writeFloatField("ior", material.ior) ||
+        !writeBoolField("specularHighlights", material.specularHighlights) ||
+        !writeBoolField("environmentReflections", material.environmentReflections) ||
+        !writeIntField("workflow", static_cast<int>(material.workflow)) ||
+        !writeIntField("smoothnessSource", static_cast<int>(material.smoothnessSource)) ||
+        !writeBoolField("invertSmoothness", material.invertSmoothness) ||
+        !writeIntField("aoChannel", material.aoChannel) ||
+        !writeIntField("roughnessChannel", material.roughnessChannel) ||
+        !writeIntField("metallicChannel", material.metallicChannel) ||
+        !writeStringField("heightMap", material.heightMap) ||
+        !writeFloatField("heightScale", material.heightScale) ||
+        !writeFloatField("mainTilingU", material.mainTilingU) ||
+        !writeFloatField("mainTilingV", material.mainTilingV) ||
+        !writeFloatField("mainOffsetU", material.mainOffsetU) ||
+        !writeFloatField("mainOffsetV", material.mainOffsetV) ||
+        !writeFloatField("emissiveTilingU", material.emissiveTilingU) ||
+        !writeFloatField("emissiveTilingV", material.emissiveTilingV) ||
+        !writeFloatField("emissiveOffsetU", material.emissiveOffsetU) ||
+        !writeFloatField("emissiveOffsetV", material.emissiveOffsetV) ||
+        !writeFloatField("detailTilingU", material.detailTilingU) ||
+        !writeFloatField("detailTilingV", material.detailTilingV) ||
+        !writeFloatField("detailOffsetU", material.detailOffsetU) ||
+        !writeFloatField("detailOffsetV", material.detailOffsetV) ||
+        !writeBoolField("triplanar", material.triplanar) ||
+        !writeFloatField("triplanarSharpness", material.triplanarSharpness) ||
+        !writeStringField("detailMaskMap", material.detailMaskMap) ||
+        !writeStringField("detailAlbedoMap", material.detailAlbedoMap) ||
+        !writeStringField("detailNormalMap", material.detailNormalMap) ||
+        !writeFloatField("detailNormalScale", material.detailNormalScale) ||
+        !writeFloatField("clearCoat", material.clearCoat) ||
+        !writeFloatField("clearCoatSmoothness", material.clearCoatSmoothness) ||
+        !writeStringField("clearCoatMaskMap", material.clearCoatMaskMap) ||
+        !writeStringField("clearCoatRoughnessMap", material.clearCoatRoughnessMap) ||
+        !writeFloatField("anisotropy", material.anisotropy) ||
+        !writeFloatField("anisotropyRotation", material.anisotropyRotation) ||
+        !writeVec3Field("sheenColor", material.sheenColor) ||
+        !writeFloatField("sheenRoughness", material.sheenRoughness) ||
+        !writeFloatField("transmission", material.transmission) ||
+        !writeFloatField("thickness", material.thickness)) {
+        SetError(error, "Scene contains an invalid extended PBR value.");
+        return false;
+    }
     stream.put('}');
     return static_cast<bool>(stream);
 }
@@ -720,7 +947,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != 4.0 && *version != 5.0 &&
+        *version != 4.0 && *version != 5.0 && *version != 6.0 &&
         *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
@@ -809,19 +1036,13 @@ bool SerializeMaterial(const MaterialDocument& document, std::string& output,
                        std::string* error)
 {
     const Material& material = document.material;
-    if (document.name.empty() || !ValidColor(material.baseColor) ||
-        !ValidEmissive(material.emissive) || !std::isfinite(material.metallic) ||
-        material.metallic < 0.0F || material.metallic > 1.0F ||
-        !std::isfinite(material.roughness) || material.roughness < 0.0F ||
-        material.roughness > 1.0F || !std::isfinite(material.normalScale) ||
-        material.normalScale < 0.0F || !std::isfinite(material.occlusionStrength) ||
-        material.occlusionStrength < 0.0F || material.occlusionStrength > 1.0F) {
+    if (document.name.empty() || !ValidPbrMaterial(material)) {
         SetError(error, "Material document contains an invalid name or PBR value.");
         return false;
     }
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
-    stream << "{\n  \"format\": \"eg-engine-material\",\n  \"version\": 1,\n  \"name\": ";
+    stream << "{\n  \"format\": \"eg-engine-material\",\n  \"version\": 2,\n  \"name\": ";
     WriteEscaped(stream, document.name);
     stream << ",\n  \"baseColor\": ";
     if (!WriteVec3(stream, material.baseColor)) return false;
@@ -851,6 +1072,88 @@ bool SerializeMaterial(const MaterialDocument& document, std::string& output,
     WriteEscaped(stream, document.aoMap.empty() ? material.aoMap : document.aoMap);
     stream << ",\n    \"emissive\": ";
     WriteEscaped(stream, material.emissiveMap);
+    stream << ",\n    \"height\": ";
+    WriteEscaped(stream, material.heightMap);
+    stream << ",\n    \"specular\": ";
+    WriteEscaped(stream, material.specularMap);
+    stream << ",\n    \"detailMask\": ";
+    WriteEscaped(stream, material.detailMaskMap);
+    stream << ",\n    \"detailAlbedo\": ";
+    WriteEscaped(stream, material.detailAlbedoMap);
+    stream << ",\n    \"detailNormal\": ";
+    WriteEscaped(stream, material.detailNormalMap);
+    stream << ",\n    \"clearCoatMask\": ";
+    WriteEscaped(stream, material.clearCoatMaskMap);
+    stream << ",\n    \"clearCoatRoughness\": ";
+    WriteEscaped(stream, material.clearCoatRoughnessMap);
+    stream << "\n  },\n  \"extended\": {";
+    bool firstExtended = true;
+    const auto writeFloatField = [&](const char* key, const float value) {
+        stream << (firstExtended ? "\n    \"" : ",\n    \"") << key << "\": ";
+        firstExtended = false;
+        return WriteFloat(stream, value);
+    };
+    const auto writeBoolField = [&](const char* key, const bool value) {
+        stream << (firstExtended ? "\n    \"" : ",\n    \"") << key << "\": "
+               << (value ? "true" : "false");
+        firstExtended = false;
+        return static_cast<bool>(stream);
+    };
+    const auto writeIntField = [&](const char* key, const int value) {
+        stream << (firstExtended ? "\n    \"" : ",\n    \"") << key << "\": " << value;
+        firstExtended = false;
+        return static_cast<bool>(stream);
+    };
+    const auto writeVec3Field = [&](const char* key, const Vec3& value) {
+        stream << (firstExtended ? "\n    \"" : ",\n    \"") << key << "\": ";
+        firstExtended = false;
+        return WriteVec3(stream, value);
+    };
+    if (!writeFloatField("opacity", material.opacity) ||
+        !writeFloatField("alphaCutoff", material.alphaCutoff) ||
+        !writeIntField("surfaceType", static_cast<int>(material.surfaceType)) ||
+        !writeIntField("renderFace", static_cast<int>(material.renderFace)) ||
+        !writeBoolField("castShadows", material.castShadows) ||
+        !writeBoolField("receiveShadows", material.receiveShadows) ||
+        !writeFloatField("emissionIntensity", material.emissionIntensity) ||
+        !writeBoolField("emissionEnabled", material.emissionEnabled) ||
+        !writeVec3Field("specularColor", material.specularColor) ||
+        !writeFloatField("ior", material.ior) ||
+        !writeBoolField("specularHighlights", material.specularHighlights) ||
+        !writeBoolField("environmentReflections", material.environmentReflections) ||
+        !writeIntField("workflow", static_cast<int>(material.workflow)) ||
+        !writeIntField("smoothnessSource", static_cast<int>(material.smoothnessSource)) ||
+        !writeBoolField("invertSmoothness", material.invertSmoothness) ||
+        !writeIntField("aoChannel", material.aoChannel) ||
+        !writeIntField("roughnessChannel", material.roughnessChannel) ||
+        !writeIntField("metallicChannel", material.metallicChannel) ||
+        !writeFloatField("heightScale", material.heightScale) ||
+        !writeFloatField("mainTilingU", material.mainTilingU) ||
+        !writeFloatField("mainTilingV", material.mainTilingV) ||
+        !writeFloatField("mainOffsetU", material.mainOffsetU) ||
+        !writeFloatField("mainOffsetV", material.mainOffsetV) ||
+        !writeFloatField("emissiveTilingU", material.emissiveTilingU) ||
+        !writeFloatField("emissiveTilingV", material.emissiveTilingV) ||
+        !writeFloatField("emissiveOffsetU", material.emissiveOffsetU) ||
+        !writeFloatField("emissiveOffsetV", material.emissiveOffsetV) ||
+        !writeFloatField("detailTilingU", material.detailTilingU) ||
+        !writeFloatField("detailTilingV", material.detailTilingV) ||
+        !writeFloatField("detailOffsetU", material.detailOffsetU) ||
+        !writeFloatField("detailOffsetV", material.detailOffsetV) ||
+        !writeBoolField("triplanar", material.triplanar) ||
+        !writeFloatField("triplanarSharpness", material.triplanarSharpness) ||
+        !writeFloatField("detailNormalScale", material.detailNormalScale) ||
+        !writeFloatField("clearCoat", material.clearCoat) ||
+        !writeFloatField("clearCoatSmoothness", material.clearCoatSmoothness) ||
+        !writeFloatField("anisotropy", material.anisotropy) ||
+        !writeFloatField("anisotropyRotation", material.anisotropyRotation) ||
+        !writeVec3Field("sheenColor", material.sheenColor) ||
+        !writeFloatField("sheenRoughness", material.sheenRoughness) ||
+        !writeFloatField("transmission", material.transmission) ||
+        !writeFloatField("thickness", material.thickness)) {
+        SetError(error, "Material document contains an invalid extended PBR value.");
+        return false;
+    }
     stream << "\n  }\n}\n";
     if (!stream || stream.str().size() > kMaximumDocumentBytes) {
         SetError(error, "Material document exceeds the 64 MiB size limit.");
@@ -888,7 +1191,7 @@ bool DeserializeMaterial(const std::string_view input, MaterialDocument& documen
     }
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
-    if (version == nullptr || *version != 1.0) {
+    if (version == nullptr || (*version != 1.0 && *version != 2.0)) {
         SetError(error, "Unsupported material document version.");
         return false;
     }
@@ -922,6 +1225,91 @@ bool DeserializeMaterial(const std::string_view input, MaterialDocument& documen
     result.material.roughnessMap = result.roughnessMap;
     result.material.metallicMap = result.metallicMap;
     result.material.aoMap = result.aoMap;
+    // Extended fields (v2): all optional so v1 documents load with defaults.
+    if (!ReadOptionalString(*textures, "height", result.material.heightMap) ||
+        !ReadOptionalString(*textures, "specular", result.material.specularMap) ||
+        !ReadOptionalString(*textures, "detailMask", result.material.detailMaskMap) ||
+        !ReadOptionalString(*textures, "detailAlbedo", result.material.detailAlbedoMap) ||
+        !ReadOptionalString(*textures, "detailNormal", result.material.detailNormalMap) ||
+        !ReadOptionalString(*textures, "clearCoatMask", result.material.clearCoatMaskMap) ||
+        !ReadOptionalString(*textures, "clearCoatRoughness",
+                            result.material.clearCoatRoughnessMap)) {
+        SetError(error, "Material document contains an invalid extended texture path.");
+        return false;
+    }
+    const JsonValue* extendedValue = Find(*object, "extended");
+    if (extendedValue != nullptr) {
+        const auto* extended = std::get_if<JsonValue::Object>(&extendedValue->value);
+        int surfaceType = static_cast<int>(result.material.surfaceType);
+        int renderFace = static_cast<int>(result.material.renderFace);
+        int workflow = static_cast<int>(result.material.workflow);
+        int smoothnessSource = static_cast<int>(result.material.smoothnessSource);
+        int aoChannel = result.material.aoChannel;
+        int roughnessChannel = result.material.roughnessChannel;
+        int metallicChannel = result.material.metallicChannel;
+        const float floatMax = std::numeric_limits<float>::max();
+        bool extendedOk = extended != nullptr &&
+            ReadOptionalFloat(*extended, "opacity", result.material.opacity, 0.0F, 1.0F) &&
+            ReadOptionalFloat(*extended, "alphaCutoff", result.material.alphaCutoff, 0.0F, 1.0F) &&
+            ReadOptionalInt(*extended, "surfaceType", surfaceType, 0, 3) &&
+            ReadOptionalInt(*extended, "renderFace", renderFace, 0, 2) &&
+            ReadOptionalBool(*extended, "castShadows", result.material.castShadows) &&
+            ReadOptionalBool(*extended, "receiveShadows", result.material.receiveShadows) &&
+            ReadOptionalFloat(*extended, "emissionIntensity",
+                              result.material.emissionIntensity, 0.0F, floatMax) &&
+            ReadOptionalBool(*extended, "emissionEnabled", result.material.emissionEnabled) &&
+            ReadOptionalVec3(*extended, "specularColor", result.material.specularColor) &&
+            ReadOptionalFloat(*extended, "ior", result.material.ior, 1.0F, 4.0F) &&
+            ReadOptionalBool(*extended, "specularHighlights",
+                             result.material.specularHighlights) &&
+            ReadOptionalBool(*extended, "environmentReflections",
+                             result.material.environmentReflections) &&
+            ReadOptionalInt(*extended, "workflow", workflow, 0, 1) &&
+            ReadOptionalInt(*extended, "smoothnessSource", smoothnessSource, 0, 2) &&
+            ReadOptionalBool(*extended, "invertSmoothness", result.material.invertSmoothness) &&
+            ReadOptionalInt(*extended, "aoChannel", aoChannel, -1, 2) &&
+            ReadOptionalInt(*extended, "roughnessChannel", roughnessChannel, -1, 2) &&
+            ReadOptionalInt(*extended, "metallicChannel", metallicChannel, -1, 2) &&
+            ReadOptionalFloat(*extended, "heightScale", result.material.heightScale, 0.0F, 10.0F) &&
+            ReadOptionalFloat(*extended, "mainTilingU", result.material.mainTilingU, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "mainTilingV", result.material.mainTilingV, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "mainOffsetU", result.material.mainOffsetU, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "mainOffsetV", result.material.mainOffsetV, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "emissiveTilingU", result.material.emissiveTilingU, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "emissiveTilingV", result.material.emissiveTilingV, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "emissiveOffsetU", result.material.emissiveOffsetU, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "emissiveOffsetV", result.material.emissiveOffsetV, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "detailTilingU", result.material.detailTilingU, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "detailTilingV", result.material.detailTilingV, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "detailOffsetU", result.material.detailOffsetU, -10000.0F, 10000.0F) &&
+            ReadOptionalFloat(*extended, "detailOffsetV", result.material.detailOffsetV, -10000.0F, 10000.0F) &&
+            ReadOptionalBool(*extended, "triplanar", result.material.triplanar) &&
+            ReadOptionalFloat(*extended, "triplanarSharpness",
+                              result.material.triplanarSharpness, 0.0F, 64.0F) &&
+            ReadOptionalFloat(*extended, "detailNormalScale",
+                              result.material.detailNormalScale, 0.0F, floatMax) &&
+            ReadOptionalFloat(*extended, "clearCoat", result.material.clearCoat, 0.0F, 1.0F) &&
+            ReadOptionalFloat(*extended, "clearCoatSmoothness",
+                              result.material.clearCoatSmoothness, 0.0F, 1.0F) &&
+            ReadOptionalFloat(*extended, "anisotropy", result.material.anisotropy, -1.0F, 1.0F) &&
+            ReadOptionalFloat(*extended, "anisotropyRotation",
+                              result.material.anisotropyRotation, -3600.0F, 3600.0F) &&
+            ReadOptionalVec3(*extended, "sheenColor", result.material.sheenColor) &&
+            ReadOptionalFloat(*extended, "sheenRoughness", result.material.sheenRoughness, 0.0F, 1.0F) &&
+            ReadOptionalFloat(*extended, "transmission", result.material.transmission, 0.0F, 1.0F) &&
+            ReadOptionalFloat(*extended, "thickness", result.material.thickness, 0.0F, 1000.0F);
+        if (!extendedOk || !ValidPbrMaterial(result.material)) {
+            SetError(error, "Material document contains invalid extended PBR values.");
+            return false;
+        }
+        result.material.surfaceType = static_cast<SurfaceType>(surfaceType);
+        result.material.renderFace = static_cast<RenderFace>(renderFace);
+        result.material.workflow = static_cast<MaterialWorkflow>(workflow);
+        result.material.smoothnessSource = static_cast<SmoothnessSource>(smoothnessSource);
+        result.material.aoChannel = static_cast<std::int8_t>(aoChannel);
+        result.material.roughnessChannel = static_cast<std::int8_t>(roughnessChannel);
+        result.material.metallicChannel = static_cast<std::int8_t>(metallicChannel);
+    }
     document = std::move(result);
     if (error != nullptr) error->clear();
     return true;
