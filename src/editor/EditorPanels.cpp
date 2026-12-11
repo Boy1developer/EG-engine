@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1697,6 +1698,85 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                       {center.x + ux * (rayOuter + 8.0F),
                                        center.y + uy * (rayOuter + 8.0F)},
                                       rayColor, 1.5F);
+                }
+            }
+            // Shadow-volume box: the fitted ortho box this light covers,
+            // drawn as a wireframe plus an axis line from the icon through
+            // the box center, so the aim direction reads at a glance.
+            {
+                eg::Vec3 boundsMin{(std::numeric_limits<float>::max)(),
+                                   (std::numeric_limits<float>::max)(),
+                                   (std::numeric_limits<float>::max)()};
+                eg::Vec3 boundsMax{-(std::numeric_limits<float>::max)(),
+                                   -(std::numeric_limits<float>::max)(),
+                                   -(std::numeric_limits<float>::max)()};
+                bool haveBounds = false;
+                for (const SceneObject& entry : scene.Objects()) {
+                    if (entry.type == ObjectType::DirectionalLight)
+                        continue;
+                    Vec3 boundsCenter{};
+                    float boundsRadius = 0.0F;
+                    if (!WorldBounds(entry, MakeBoundsProvider(), boundsCenter,
+                                     boundsRadius))
+                        continue;
+                    haveBounds = true;
+                    boundsMin.x = (std::min)(boundsMin.x, boundsCenter.x - boundsRadius);
+                    boundsMin.y = (std::min)(boundsMin.y, boundsCenter.y - boundsRadius);
+                    boundsMin.z = (std::min)(boundsMin.z, boundsCenter.z - boundsRadius);
+                    boundsMax.x = (std::max)(boundsMax.x, boundsCenter.x + boundsRadius);
+                    boundsMax.y = (std::max)(boundsMax.y, boundsCenter.y + boundsRadius);
+                    boundsMax.z = (std::max)(boundsMax.z, boundsCenter.z + boundsRadius);
+                }
+                if (!haveBounds) {
+                    boundsMin = {-1.0F, -1.0F, -1.0F};
+                    boundsMax = {1.0F, 1.0F, 1.0F};
+                }
+                const ShadowCameraFit fit = FitShadowCamera(
+                    boundsMin, boundsMax, travel,
+                    ShadowMapSize(object.directionalLight.shadowQuality));
+                const auto toByte = [](const float component) {
+                    return static_cast<int>(std::clamp(component, 0.0F, 1.0F) * 255.0F);
+                };
+                const ImU32 boxColor =
+                    lightEnabled
+                        ? IM_COL32(toByte(object.directionalLight.color.x),
+                                   toByte(object.directionalLight.color.y),
+                                   toByte(object.directionalLight.color.z), 150)
+                        : IM_COL32(140, 140, 140, 90);
+                Vec3 boxCenterScreen{};
+                if (viewport.ProjectToScreen(fit.center, viewportPosition.x,
+                                             viewportPosition.y, size.x, size.y,
+                                             boxCenterScreen))
+                    drawList->AddLine(center, {boxCenterScreen.x, boxCenterScreen.y},
+                                      boxColor, 1.0F);
+                const float halfDepth = (fit.farZ - fit.nearZ) * 0.5F;
+                ImVec2 projected[8]{};
+                bool allVisible = true;
+                for (int mask = 0; mask < 8; ++mask) {
+                    const float sx = (mask & 1) != 0 ? fit.halfWidth : -fit.halfWidth;
+                    const float sy = (mask & 2) != 0 ? fit.halfHeight : -fit.halfHeight;
+                    const float sz = (mask & 4) != 0 ? halfDepth : -halfDepth;
+                    const Vec3 corner{
+                        fit.center.x + fit.right.x * sx + fit.up.x * sy +
+                            fit.travelDirection.x * sz,
+                        fit.center.y + fit.right.y * sx + fit.up.y * sy +
+                            fit.travelDirection.y * sz,
+                        fit.center.z + fit.right.z * sx + fit.up.z * sy +
+                            fit.travelDirection.z * sz};
+                    Vec3 screenPoint{};
+                    if (!viewport.ProjectToScreen(corner, viewportPosition.x,
+                                                  viewportPosition.y, size.x, size.y,
+                                                  screenPoint))
+                        allVisible = false;
+                    projected[mask] = {screenPoint.x, screenPoint.y};
+                }
+                if (allVisible) {
+                    static constexpr int edges[][2] = {
+                        {0, 1}, {0, 2}, {0, 4}, {1, 3}, {1, 5}, {2, 3},
+                        {2, 6}, {3, 7}, {4, 5}, {4, 6}, {5, 7}, {6, 7}};
+                    for (const auto& edge : edges)
+                        drawList->AddLine(projected[edge[0]], projected[edge[1]],
+                                          boxColor, 1.0F);
                 }
             }
         }
