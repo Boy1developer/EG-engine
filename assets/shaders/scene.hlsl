@@ -13,6 +13,7 @@ cbuffer PerObject : register(b0) {
     float4x4 WorldViewProjection;
     float4x4 World;
     float4x4 NormalMatrix;
+    float4 ObjectFlags; // x: receiveShadow (1/0)
 };
 
 cbuffer PerMaterial : register(b1) {
@@ -40,8 +41,10 @@ cbuffer PerFrame : register(b2) {
     float4 AmbientColumnZ;
     float4 DirectionalDirection[8]; // xyz: toward the light, w: intensity (0 = off)
     float4 DirectionalColor[8];     // rgb: light color, w: shadow strength
+    float4 DirectionalShadow[8];    // x: depth bias, y/z: world texel size
     float4 LightCounts;             // x: directional slots in use
     float4 Exposure;
+    float4x4 LightViewProjection[8];
 };
 
 Texture2D AlbedoTexture : register(t0);
@@ -55,7 +58,16 @@ Texture2D DetailAlbedoTexture : register(t7);
 Texture2D DetailNormalTexture : register(t8);
 Texture2D ClearCoatMaskTexture : register(t9);
 Texture2D ClearCoatRoughnessTexture : register(t10);
+Texture2D<float> ShadowMap0 : register(t11);
+Texture2D<float> ShadowMap1 : register(t12);
+Texture2D<float> ShadowMap2 : register(t13);
+Texture2D<float> ShadowMap3 : register(t14);
+Texture2D<float> ShadowMap4 : register(t15);
+Texture2D<float> ShadowMap5 : register(t16);
+Texture2D<float> ShadowMap6 : register(t17);
+Texture2D<float> ShadowMap7 : register(t18);
 SamplerState MaterialSampler : register(s0);
+SamplerComparisonState ShadowSampler : register(s1);
 
 struct VSInput {
     float3 Position : ATTRIB0;
@@ -72,6 +84,7 @@ struct VSOutput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+    float ReceiveShadow : TEXCOORD1;
 };
 
 struct PSInput {
@@ -81,6 +94,7 @@ struct PSInput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+    float ReceiveShadow : TEXCOORD1;
     bool FrontFace : SV_IsFrontFace;
 };
 
@@ -93,6 +107,7 @@ VSOutput VSMain(VSInput input) {
     output.Tangent = normalize(mul(input.Tangent, (float3x3)NormalMatrix));
     output.Bitangent = normalize(mul(input.Bitangent, (float3x3)NormalMatrix));
     output.UV = input.UV;
+    output.ReceiveShadow = ObjectFlags.x;
     return output;
 }
 
@@ -209,6 +224,44 @@ float3 SampleTriplanarNormal(float3 worldPosition, float3 n, float3 weights,
     float3 wz = normalize(float3(1.0, 0.0, 0.0) * nz.x + float3(0.0, 1.0, 0.0) * nz.y +
                           float3(0.0, 0.0, sz) * nz.z);
     return normalize(wx * weights.x + wy * weights.y + wz * weights.z);
+}
+
+// One hardware comparison sample against a directional light's shadow map.
+// Slots without a live shadow map are bound to a dummy depth texture and
+// their strength is 0, so they never reach the sample.
+float SampleShadowMap(const int index, const float2 uv, const float compareZ)
+{
+    switch (index) {
+    case 0: return ShadowMap0.SampleCmp(ShadowSampler, uv, compareZ);
+    case 1: return ShadowMap1.SampleCmp(ShadowSampler, uv, compareZ);
+    case 2: return ShadowMap2.SampleCmp(ShadowSampler, uv, compareZ);
+    case 3: return ShadowMap3.SampleCmp(ShadowSampler, uv, compareZ);
+    case 4: return ShadowMap4.SampleCmp(ShadowSampler, uv, compareZ);
+    case 5: return ShadowMap5.SampleCmp(ShadowSampler, uv, compareZ);
+    case 6: return ShadowMap6.SampleCmp(ShadowSampler, uv, compareZ);
+    case 7: return ShadowMap7.SampleCmp(ShadowSampler, uv, compareZ);
+    }
+    return 1.0;
+}
+
+// Shadow factor (1 = fully lit) for one directional light: the sampling
+// position is pushed slightly along the surface normal (texel-scaled) to
+// avoid self-shadowing acne, then compared with the configured bias.
+// Anything outside the light's ortho volume counts as fully lit.
+float ShadowFactorForLight(const int index, const float3 worldPosition, const float3 normal)
+{
+    float strength = saturate(DirectionalColor[index].w);
+    if (strength <= 0.0)
+        return 1.0;
+    float3 samplePosition = worldPosition + normal * (DirectionalShadow[index].y * 2.0);
+    float4 lightSpace = mul(float4(samplePosition, 1.0), LightViewProjection[index]);
+    float3 projected = lightSpace.xyz / max(lightSpace.w, 1.0e-6);
+    float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ||
+        projected.z < 0.0 || projected.z > 1.0)
+        return 1.0;
+    float shadow = SampleShadowMap(index, uv, projected.z - DirectionalShadow[index].x);
+    return lerp(1.0, shadow, strength);
 }
 
 float4 PSMain(PSInput input) : SV_TARGET {
@@ -405,7 +458,10 @@ float4 PSMain(PSInput input) : SV_TARGET {
             lightContribution += transmissionLight * 0.5;
         }
 
-        directLight += lightContribution;
+        float shadowFactor = input.ReceiveShadow > 0.5
+            ? ShadowFactorForLight(lightIndex, input.WorldPosition, n)
+            : 1.0;
+        directLight += lightContribution * shadowFactor;
     }
 
     // Environment lighting (combined hemisphere term, see file header).

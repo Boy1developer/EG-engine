@@ -126,6 +126,9 @@ struct ShadowCameraFit {
     float halfHeight = 0.5F;
     float nearZ = 0.1F;
     float farZ = 1.0F;
+    // Distance from center back toward the light where the shadow camera
+    // sits (eye = center - travelDirection * eyeDistance).
+    float eyeDistance = 1.0F;
 };
 
 // Fits an ortho box covering boundsMin..boundsMax for a light travelling

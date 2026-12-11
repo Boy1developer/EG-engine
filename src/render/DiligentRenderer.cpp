@@ -50,6 +50,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace eg::render {
@@ -69,6 +70,7 @@ struct SceneConstants {
     XMFLOAT4X4 worldViewProjection;
     XMFLOAT4X4 world;
     XMFLOAT4X4 normal;
+    XMFLOAT4 objectFlags;
 };
 
 struct MaterialConstants {
@@ -96,14 +98,18 @@ struct FrameConstants {
     XMFLOAT4 ambientColumnZ;
     XMFLOAT4 directionalDirection[8];
     XMFLOAT4 directionalColor[8];
+    XMFLOAT4 directionalShadow[8];
     XMFLOAT4 lightCounts;
     XMFLOAT4 exposure;
+    XMFLOAT4X4 lightViewProjection[8];
 };
 
 struct MeshData {
     RefCntAutoPtr<IBuffer> vertices;
     RefCntAutoPtr<IBuffer> indices;
     Uint32 indexCount = 0;
+    XMFLOAT3 boundsMin{};
+    XMFLOAT3 boundsMax{};
 };
 
 std::filesystem::path Utf8Path(const std::string& value)
@@ -377,6 +383,16 @@ bool CreateMesh(IRenderDevice* device, const std::vector<Vertex>& vertices,
         return false;
 
     mesh.indexCount = static_cast<Uint32>(indices.size());
+    mesh.boundsMin = vertices.front().position;
+    mesh.boundsMax = vertices.front().position;
+    for (const Vertex& vertex : vertices) {
+        mesh.boundsMin.x = (std::min)(mesh.boundsMin.x, vertex.position.x);
+        mesh.boundsMin.y = (std::min)(mesh.boundsMin.y, vertex.position.y);
+        mesh.boundsMin.z = (std::min)(mesh.boundsMin.z, vertex.position.z);
+        mesh.boundsMax.x = (std::max)(mesh.boundsMax.x, vertex.position.x);
+        mesh.boundsMax.y = (std::max)(mesh.boundsMax.y, vertex.position.y);
+        mesh.boundsMax.z = (std::max)(mesh.boundsMax.z, vertex.position.z);
+    }
     return true;
 }
 
@@ -512,6 +528,8 @@ public:
 
         lightDirections.fill({});
         lightColors.fill({});
+        lightSlotObjectIds.fill(0);
+        lightShadowBias.fill(0.0F);
         directionalLightCount = 0;
         bool anyDirectional = false;
         for (const eg::SceneObject& object : scene.Objects()) {
@@ -529,8 +547,11 @@ public:
             lightDirections[directionalLightCount] = {
                 -travel.x, -travel.y, -travel.z,
                 light.enabled ? light.intensity : 0.0F};
-            lightColors[directionalLightCount] = {light.color.x, light.color.y,
-                                                  light.color.z, 0.0F};
+            lightColors[directionalLightCount] = {
+                light.color.x, light.color.y, light.color.z,
+                light.enabled && light.shadowsEnabled ? light.shadowStrength : 0.0F};
+            lightSlotObjectIds[directionalLightCount] = object.id;
+            lightShadowBias[directionalLightCount] = light.shadowBias;
             ++directionalLightCount;
         }
         if (!anyDirectional) {
@@ -544,6 +565,388 @@ public:
             directionalLightCount = 1;
         }
     }
+
+    // --- Directional shadow maps (one cached depth map per light) ---
+    struct ShadowMapEntry {
+        RefCntAutoPtr<ITexture> texture;
+        RefCntAutoPtr<ITextureView> depthView;
+        RefCntAutoPtr<ITextureView> shaderView;
+        Uint32 size = 0;
+        eg::DirectionalShadowKey key{};
+        bool hasKey = false;
+    };
+    std::unordered_map<std::uint64_t, ShadowMapEntry> shadowMaps;
+    std::array<ITextureView*, 8> currentShadowViews{};
+    std::array<ITextureView*, 8> previousShadowViews{};
+    RefCntAutoPtr<ITexture> dummyShadowTexture;
+    RefCntAutoPtr<ITextureView> dummyShadowView;
+    RefCntAutoPtr<ISampler> shadowSampler;
+    RefCntAutoPtr<IPipelineState> shadowPipeline;
+    RefCntAutoPtr<IBuffer> shadowObjectConstants;
+    std::array<std::uint64_t, 8> lightSlotObjectIds{};
+    std::array<float, 8> lightShadowBias{};
+    std::array<float, 8> lightShadowTexelX{};
+    std::array<float, 8> lightShadowTexelY{};
+    std::array<XMFLOAT4X4, 8> lightViewProjections{};
+    static constexpr const char* kShadowTextureNames[8] = {
+        "ShadowMap0", "ShadowMap1", "ShadowMap2", "ShadowMap3",
+        "ShadowMap4", "ShadowMap5", "ShadowMap6", "ShadowMap7"};
+
+    bool BindShadowViews(IShaderResourceBinding* resources)
+    {
+        if (resources == nullptr)
+            return false;
+        for (std::size_t index = 0; index < currentShadowViews.size(); ++index) {
+            IShaderResourceVariable* variable = resources->GetVariableByName(
+                SHADER_TYPE_PIXEL, kShadowTextureNames[index]);
+            ITextureView* view = currentShadowViews[index] != nullptr
+                ? currentShadowViews[index]
+                : dummyShadowView;
+            if (variable == nullptr || view == nullptr)
+                return false;
+            variable->Set(view);
+        }
+        return true;
+    }
+
+    void RefreshShadowViewBindings()
+    {
+        // Cached per-material bindings keep the shadow views they were
+        // created with, so drop them and let draws recreate bindings
+        // against the current views; pipeline defaults rebind in place.
+        ClearMaterialBindings();
+        for (PipelineVariant& variant : pipelineVariants) {
+            if (variant.defaultResources != nullptr)
+                BindShadowViews(variant.defaultResources);
+        }
+    }
+
+    bool CreateShadowResources()
+    {
+        // Dummy 1x1 depth texture bound in slots without a live shadow map
+        // (their shadow strength is 0, so the dummy is never sampled).
+        TextureDesc dummyDesc;
+        dummyDesc.Name = "EG dummy shadow depth";
+        dummyDesc.Type = RESOURCE_DIM_TEX_2D;
+        dummyDesc.Width = 1;
+        dummyDesc.Height = 1;
+        dummyDesc.MipLevels = 1;
+        dummyDesc.Format = TEX_FORMAT_D32_FLOAT;
+        dummyDesc.Usage = USAGE_DEFAULT;
+        dummyDesc.BindFlags = BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE;
+        device->CreateTexture(dummyDesc, nullptr, &dummyShadowTexture);
+        if (!dummyShadowTexture)
+            return false;
+        dummyShadowView =
+            dummyShadowTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        if (dummyShadowView == nullptr)
+            return false;
+        currentShadowViews.fill(dummyShadowView);
+        previousShadowViews.fill(dummyShadowView);
+
+        SamplerDesc samplerDesc;
+        samplerDesc.MinFilter = FILTER_TYPE_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        samplerDesc.MagFilter = FILTER_TYPE_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        samplerDesc.MipFilter = FILTER_TYPE_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        samplerDesc.AddressU = TEXTURE_ADDRESS_CLAMP;
+        samplerDesc.AddressV = TEXTURE_ADDRESS_CLAMP;
+        samplerDesc.AddressW = TEXTURE_ADDRESS_CLAMP;
+        samplerDesc.ComparisonFunc = COMPARISON_FUNC_LESS_EQUAL;
+        device->CreateSampler(samplerDesc, &shadowSampler);
+        if (!shadowSampler)
+            return false;
+
+        BufferDesc bufferDesc;
+        bufferDesc.Name = "EG shadow object constants";
+        bufferDesc.Size = sizeof(XMFLOAT4X4);
+        bufferDesc.BindFlags = BIND_UNIFORM_BUFFER;
+        bufferDesc.Usage = USAGE_DEFAULT;
+        device->CreateBuffer(bufferDesc, nullptr, &shadowObjectConstants);
+        if (!shadowObjectConstants)
+            return false;
+
+        // Depth-only vertex shader: positions through the light-space
+        // matrix, no pixel shader, front faces culled (depth from the back
+        // faces that remain limits acne on thin geometry).
+        const char* shadowVertexSource =
+            "struct ShadowVSInput { float3 Position : ATTRIB0; };\n"
+            "cbuffer ShadowPerObject : register(b0) { float4x4 WorldViewProjection; };\n"
+            "float4 ShadowVSMain(ShadowVSInput input) : SV_POSITION\n"
+            "{ return mul(float4(input.Position, 1.0), WorldViewProjection); }\n";
+        ShaderCreateInfo shaderInfo;
+        shaderInfo.SourceLanguage = SHADER_SOURCE_LANGUAGE_HLSL;
+        shaderInfo.CompileFlags = SHADER_COMPILE_FLAG_PACK_MATRIX_ROW_MAJOR;
+        shaderInfo.Desc = ShaderDesc{"EG shadow depth vertex shader", SHADER_TYPE_VERTEX};
+        shaderInfo.EntryPoint = "ShadowVSMain";
+        shaderInfo.Source = shadowVertexSource;
+        RefCntAutoPtr<IShader> shadowVertexShader;
+        device->CreateShader(shaderInfo, &shadowVertexShader);
+        if (!shadowVertexShader)
+            return false;
+
+        constexpr LayoutElement shadowLayout[] = {
+            {"ATTRIB", 0, 0, 3, VT_FLOAT32, False}};
+        GraphicsPipelineStateCreateInfo pipelineInfo;
+        pipelineInfo.PSODesc.Name = "EG shadow depth pipeline";
+        pipelineInfo.GraphicsPipeline.NumRenderTargets = 0;
+        pipelineInfo.GraphicsPipeline.DSVFormat = TEX_FORMAT_D32_FLOAT;
+        pipelineInfo.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        pipelineInfo.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_FRONT;
+        pipelineInfo.GraphicsPipeline.DepthStencilDesc.DepthWriteEnable = True;
+        pipelineInfo.GraphicsPipeline.DepthStencilDesc.DepthFunc = COMPARISON_FUNC_LESS;
+        pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = shadowLayout;
+        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 1;
+        pipelineInfo.pVS = shadowVertexShader;
+        pipelineInfo.pPS = nullptr;
+        device->CreateGraphicsPipelineState(pipelineInfo, &shadowPipeline);
+        if (!shadowPipeline)
+            return false;
+        IShaderResourceVariable* constantsVariable =
+            shadowPipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "ShadowPerObject");
+        if (constantsVariable == nullptr)
+            return false;
+        constantsVariable->Set(shadowObjectConstants);
+        return true;
+    }
+
+    bool CreateShadowMapTexture(ShadowMapEntry& entry, const Uint32 size)
+    {
+        TextureDesc desc;
+        desc.Name = "EG directional shadow map";
+        desc.Type = RESOURCE_DIM_TEX_2D;
+        desc.Width = size;
+        desc.Height = size;
+        desc.MipLevels = 1;
+        desc.Format = TEX_FORMAT_D32_FLOAT;
+        desc.Usage = USAGE_DEFAULT;
+        desc.BindFlags = BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE;
+        entry.texture.Release();
+        entry.depthView.Release();
+        entry.shaderView.Release();
+        device->CreateTexture(desc, nullptr, &entry.texture);
+        if (!entry.texture)
+            return false;
+        entry.depthView = entry.texture->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+        entry.shaderView = entry.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        entry.size = size;
+        entry.hasKey = false;
+        return entry.depthView != nullptr && entry.shaderView != nullptr;
+    }
+
+    const MeshData* ResolveMesh(const eg::SceneObject& object) const
+    {
+        switch (object.type) {
+        case eg::ObjectType::Cube: return &cube;
+        case eg::ObjectType::Capsule: return &capsule;
+        case eg::ObjectType::Sphere: return &sphere;
+        case eg::ObjectType::Plane: return &plane;
+        case eg::ObjectType::Cylinder: return &cylinder;
+        case eg::ObjectType::Model: {
+            const CachedMesh* cached =
+                FindMesh(ModelMeshKey(object.modelPath, object.modelHash));
+            if (cached != nullptr && cached->mesh.vertices && cached->mesh.indices)
+                return &cached->mesh;
+            return &cube;
+        }
+        case eg::ObjectType::DirectionalLight:
+        case eg::ObjectType::Count:
+            return nullptr;
+        }
+        return nullptr;
+    }
+
+    bool ObjectWorldBounds(const eg::SceneObject& object, const MeshData& mesh,
+                           eg::Vec3& boundsMin, eg::Vec3& boundsMax) const
+    {
+        const XMMATRIX world = eg::editor::WorldMatrix(object.transform);
+        boundsMin = {(std::numeric_limits<float>::max)(),
+                     (std::numeric_limits<float>::max)(),
+                     (std::numeric_limits<float>::max)()};
+        boundsMax = {-(std::numeric_limits<float>::max)(),
+                     -(std::numeric_limits<float>::max)(),
+                     -(std::numeric_limits<float>::max)()};
+        for (int corner = 0; corner < 8; ++corner) {
+            const XMVECTOR local = XMVectorSet(
+                (corner & 1) != 0 ? mesh.boundsMax.x : mesh.boundsMin.x,
+                (corner & 2) != 0 ? mesh.boundsMax.y : mesh.boundsMin.y,
+                (corner & 4) != 0 ? mesh.boundsMax.z : mesh.boundsMin.z, 1.0F);
+            XMFLOAT3 point{};
+            XMStoreFloat3(&point, XMVector3TransformCoord(local, world));
+            boundsMin.x = (std::min)(boundsMin.x, point.x);
+            boundsMin.y = (std::min)(boundsMin.y, point.y);
+            boundsMin.z = (std::min)(boundsMin.z, point.z);
+            boundsMax.x = (std::max)(boundsMax.x, point.x);
+            boundsMax.y = (std::max)(boundsMax.y, point.y);
+            boundsMax.z = (std::max)(boundsMax.z, point.z);
+        }
+        return std::isfinite(boundsMin.x) && std::isfinite(boundsMin.y) &&
+            std::isfinite(boundsMin.z) && std::isfinite(boundsMax.x) &&
+            std::isfinite(boundsMax.y) && std::isfinite(boundsMax.z);
+    }
+
+    void RenderShadowMap(ShadowMapEntry& entry, const eg::Scene& scene,
+                         const XMMATRIX& lightViewProjection)
+    {
+        if (!shadowPipeline || !entry.depthView)
+            return;
+        context->SetPipelineState(shadowPipeline);
+        context->SetRenderTargets(0, nullptr, entry.depthView,
+                                  RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        const Viewport viewport{entry.size, entry.size};
+        context->SetViewports(1, &viewport, entry.size, entry.size);
+        context->ClearDepthStencil(entry.depthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
+                                   RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        const Uint64 offsets[] = {0};
+        XMFLOAT4X4 shadowConstants{};
+        for (const eg::SceneObject& object : scene.Objects()) {
+            if (!object.castShadow ||
+                object.type == eg::ObjectType::DirectionalLight)
+                continue;
+            const MeshData* mesh = ResolveMesh(object);
+            if (mesh == nullptr || !mesh->vertices || !mesh->indices ||
+                mesh->indexCount == 0)
+                continue;
+            const XMMATRIX world = eg::editor::WorldMatrix(object.transform);
+            XMStoreFloat4x4(&shadowConstants, world * lightViewProjection);
+            context->UpdateBuffer(shadowObjectConstants, 0, sizeof(shadowConstants),
+                                  &shadowConstants,
+                                  RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            IBuffer* vertexBuffer = mesh->vertices;
+            context->SetVertexBuffers(0, 1, &vertexBuffer, offsets,
+                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                      SET_VERTEX_BUFFERS_FLAG_RESET);
+            context->SetIndexBuffer(mesh->indices, 0,
+                                    RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            DrawIndexedAttribs draw;
+            draw.NumIndices = mesh->indexCount;
+            draw.IndexType = VT_UINT32;
+            draw.Flags = DRAW_FLAG_VERIFY_ALL;
+            context->DrawIndexed(draw);
+            ++drawCalls;
+        }
+    }
+
+    // Ensures every shadow-casting light (first 8 slots) has a live depth
+    // map, re-rendering only the maps whose cached key no longer matches
+    // the scene. Also computes each slot's light-space matrix and texel
+    // sizes for the frame constants. Camera state never feeds the keys,
+    // so orbiting a static scene costs no shadow pass at all.
+    void EnsureShadowMaps(const eg::Scene& scene)
+    {
+        for (XMFLOAT4X4& matrix : lightViewProjections)
+            XMStoreFloat4x4(&matrix, XMMatrixIdentity());
+        lightShadowTexelX.fill(0.0F);
+        lightShadowTexelY.fill(0.0F);
+
+        // Slot index per directional light object (scene order, capped),
+        // matching PrepareLights. Light-slot ids are taken from the
+        // prepared state so slots always line up with the constants.
+        std::unordered_map<std::uint64_t, std::size_t> slots;
+        for (std::size_t slot = 0; slot < lightSlotObjectIds.size(); ++slot) {
+            if (lightSlotObjectIds[slot] != 0)
+                slots.emplace(lightSlotObjectIds[slot], slot);
+        }
+
+        // Union of caster world bounds: the ortho fit covers every caster
+        // by construction, so no per-caster light-volume culling is needed.
+        eg::Vec3 boundsMin{(std::numeric_limits<float>::max)(),
+                           (std::numeric_limits<float>::max)(),
+                           (std::numeric_limits<float>::max)()};
+        eg::Vec3 boundsMax{-(std::numeric_limits<float>::max)(),
+                           -(std::numeric_limits<float>::max)(),
+                           -(std::numeric_limits<float>::max)()};
+        bool haveBounds = false;
+        for (const eg::SceneObject& object : scene.Objects()) {
+            if (!object.castShadow ||
+                object.type == eg::ObjectType::DirectionalLight)
+                continue;
+            const MeshData* mesh = ResolveMesh(object);
+            if (mesh == nullptr || !mesh->vertices)
+                continue;
+            eg::Vec3 objectMin{};
+            eg::Vec3 objectMax{};
+            if (!ObjectWorldBounds(object, *mesh, objectMin, objectMax))
+                continue;
+            haveBounds = true;
+            boundsMin.x = (std::min)(boundsMin.x, objectMin.x);
+            boundsMin.y = (std::min)(boundsMin.y, objectMin.y);
+            boundsMin.z = (std::min)(boundsMin.z, objectMin.z);
+            boundsMax.x = (std::max)(boundsMax.x, objectMax.x);
+            boundsMax.y = (std::max)(boundsMax.y, objectMax.y);
+            boundsMax.z = (std::max)(boundsMax.z, objectMax.z);
+        }
+        if (!haveBounds) {
+            boundsMin = {-1.0F, -1.0F, -1.0F};
+            boundsMax = {1.0F, 1.0F, 1.0F};
+        }
+
+        const std::vector<eg::DirectionalShadowKey> keys =
+            eg::BuildDirectionalShadowKeys(scene);
+        std::unordered_set<std::uint64_t> wanted;
+        for (const eg::DirectionalShadowKey& key : keys) {
+            if (slots.contains(key.lightObjectId))
+                wanted.insert(key.lightObjectId);
+        }
+        for (auto it = shadowMaps.begin(); it != shadowMaps.end();) {
+            if (wanted.contains(it->first))
+                ++it;
+            else
+                it = shadowMaps.erase(it);
+        }
+
+        currentShadowViews.fill(dummyShadowView);
+        for (const eg::DirectionalShadowKey& key : keys) {
+            const auto slotFound = slots.find(key.lightObjectId);
+            if (slotFound == slots.end())
+                continue;
+            const std::size_t slot = slotFound->second;
+            const eg::SceneObject* lightObject = scene.FindObject(key.lightObjectId);
+            if (lightObject == nullptr)
+                continue;
+            const eg::Vec3 travel =
+                eg::DirectionFromEulerDegrees(lightObject->transform.rotation);
+            const Uint32 mapSize = eg::ShadowMapSize(key.quality);
+            const eg::ShadowCameraFit fit =
+                eg::FitShadowCamera(boundsMin, boundsMax, travel, mapSize);
+            const XMVECTOR center =
+                XMVectorSet(fit.center.x, fit.center.y, fit.center.z, 1.0F);
+            const XMVECTOR travelVector = XMVectorSet(
+                fit.travelDirection.x, fit.travelDirection.y, fit.travelDirection.z, 0.0F);
+            const XMVECTOR eye =
+                XMVectorSubtract(center, XMVectorScale(travelVector, fit.eyeDistance));
+            const XMMATRIX view = XMMatrixLookAtLH(
+                eye, center, XMVectorSet(fit.up.x, fit.up.y, fit.up.z, 0.0F));
+            const XMMATRIX projection = XMMatrixOrthographicLH(
+                2.0F * fit.halfWidth, 2.0F * fit.halfHeight, fit.nearZ, fit.farZ);
+            const XMMATRIX lightViewProjection = view * projection;
+            XMStoreFloat4x4(&lightViewProjections[slot], lightViewProjection);
+            lightShadowTexelX[slot] =
+                2.0F * fit.halfWidth / static_cast<float>(mapSize);
+            lightShadowTexelY[slot] =
+                2.0F * fit.halfHeight / static_cast<float>(mapSize);
+
+            ShadowMapEntry& entry = shadowMaps[key.lightObjectId];
+            if (entry.size != mapSize && !CreateShadowMapTexture(entry, mapSize))
+                continue;
+            if (!entry.hasKey || !(entry.key == key)) {
+                RenderShadowMap(entry, scene, lightViewProjection);
+                entry.key = key;
+                entry.hasKey = true;
+            }
+            currentShadowViews[slot] = entry.shaderView;
+        }
+
+        bool viewsChanged = false;
+        for (std::size_t index = 0; index < currentShadowViews.size(); ++index) {
+            if (currentShadowViews[index] != previousShadowViews[index])
+                viewsChanged = true;
+        }
+        if (viewsChanged) {
+            previousShadowViews = currentShadowViews;
+            RefreshShadowViewBindings();
+        }
+    }
+
     std::unique_ptr<Diligent::ImGuiImplWin32> imgui;
     MeshData cube;
     MeshData capsule;
@@ -618,6 +1021,14 @@ public:
             {SHADER_TYPE_PIXEL, "DetailNormalTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
             {SHADER_TYPE_PIXEL, "ClearCoatMaskTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
             {SHADER_TYPE_PIXEL, "ClearCoatRoughnessTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap0", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap1", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap2", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap3", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap4", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap5", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap6", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ShadowMap7", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
         };
         constexpr const char* textureNames[] = {
             "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture",
@@ -696,14 +1107,17 @@ public:
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "PerFrame");
                 IShaderResourceVariable* samplerVariable =
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "MaterialSampler");
+                IShaderResourceVariable* shadowSamplerVariable =
+                    variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "ShadowSampler");
                 if (materialConstantsVariable == nullptr || frameConstantsVariable == nullptr ||
-                    samplerVariable == nullptr) {
+                    samplerVariable == nullptr || shadowSamplerVariable == nullptr) {
                     initializationError = L"The scene pipeline is missing a PBR constant or sampler binding.";
                     return false;
                 }
                 materialConstantsVariable->Set(materialConstants);
                 frameConstantsVariable->Set(frameConstants);
                 samplerVariable->Set(materialSampler);
+                shadowSamplerVariable->Set(shadowSampler);
                 variant.pipeline->CreateShaderResourceBinding(&variant.defaultResources, true);
                 if (!variant.defaultResources) {
                     initializationError = L"Diligent could not bind the PBR scene resources.";
@@ -718,6 +1132,10 @@ public:
                         return false;
                     }
                     textureVariable->Set(defaultViews[index]);
+                }
+                if (!BindShadowViews(variant.defaultResources)) {
+                    initializationError = L"The scene pipeline is missing a shadow map binding.";
+                    return false;
                 }
             }
         }
@@ -1015,6 +1433,11 @@ public:
             }
             variable->Set(views[index]);
         }
+        if (!BindShadowViews(binding.resources)) {
+            for (const TextureHandle handle : binding.textures)
+                if (handle != InvalidTextureHandle) ReleaseTexture(handle);
+            return variant.defaultResources;
+        }
         const auto [iterator, inserted] = materialBindings.emplace(key, std::move(binding));
         (void)inserted;
         return iterator->second.resources;
@@ -1062,6 +1485,10 @@ public:
             !CreateDefaultTexture("EG default black", {0, 0, 0, 255},
                                   TEX_FORMAT_RGBA8_UNORM, defaultBlackTexture)) {
             initializationError = L"Diligent could not create default PBR material resources.";
+            return false;
+        }
+        if (!CreateShadowResources()) {
+            initializationError = L"Diligent could not create the shadow resources.";
             return false;
         }
 
@@ -1511,6 +1938,11 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         targetWidth == 0 || targetHeight == 0)
         return;
 
+    // Shadow maps render before the scene targets are bound; PrepareLights
+    // assigns the directional slots EnsureShadowMaps relies on.
+    m_impl->PrepareLights(scene);
+    m_impl->EnsureShadowMaps(scene);
+
     ITextureView* renderTargets[] = {target};
     m_impl->context->SetRenderTargets(1, renderTargets, depthView,
                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -1538,7 +1970,6 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
     const float blend = camera.ProjectionBlend();
     const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
 
-    m_impl->PrepareLights(scene);
     FrameConstants frameConstants{};
     frameConstants.cameraPosition = {cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F};
     frameConstants.ambientA = {m_impl->ambientTerm.termA.x, m_impl->ambientTerm.termA.y,
@@ -1555,6 +1986,10 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
     for (std::size_t index = 0; index < m_impl->lightDirections.size(); ++index) {
         frameConstants.directionalDirection[index] = m_impl->lightDirections[index];
         frameConstants.directionalColor[index] = m_impl->lightColors[index];
+        frameConstants.directionalShadow[index] = {m_impl->lightShadowBias[index],
+                                                   m_impl->lightShadowTexelX[index],
+                                                   m_impl->lightShadowTexelY[index], 0.0F};
+        frameConstants.lightViewProjection[index] = m_impl->lightViewProjections[index];
     }
     frameConstants.lightCounts = {static_cast<float>(m_impl->directionalLightCount),
                                   0.0F, 0.0F, 0.0F};
@@ -1583,6 +2018,7 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         const XMMATRIX normalWorld = eg::editor::WorldMatrix(normalTransform);
         XMStoreFloat4x4(&objectConstants.normal,
                         XMMatrixTranspose(XMMatrixInverse(nullptr, normalWorld)));
+        objectConstants.objectFlags = {object.receiveShadow ? 1.0F : 0.0F, 0.0F, 0.0F, 0.0F};
         m_impl->context->UpdateBuffer(m_impl->constants, 0, sizeof(objectConstants), &objectConstants,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     };
@@ -1842,6 +2278,14 @@ void DiligentRenderer::Shutdown()
     m_impl->initialized = false;
     m_impl->imgui.reset();
     m_impl->ClearMaterialBindings();
+    m_impl->shadowMaps.clear();
+    m_impl->currentShadowViews.fill(nullptr);
+    m_impl->previousShadowViews.fill(nullptr);
+    m_impl->dummyShadowView.Release();
+    m_impl->dummyShadowTexture.Release();
+    m_impl->shadowSampler.Release();
+    m_impl->shadowPipeline.Release();
+    m_impl->shadowObjectConstants.Release();
     m_impl->ClearMeshes();
     m_impl->renderTargets.clear();
     m_impl->nextRenderTargetHandle = 1;

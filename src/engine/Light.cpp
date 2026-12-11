@@ -203,6 +203,7 @@ ShadowCameraFit FitShadowCamera(const Vec3& boundsMin, const Vec3& boundsMax,
         }
     }
 
+    fit.eyeDistance = halfDepth + 0.55F;
     fit.nearZ = 0.1F;
     fit.farZ = 2.0F * halfDepth + 1.0F;
     return fit;
