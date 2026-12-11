@@ -645,9 +645,9 @@ public:
         previousShadowViews.fill(dummyShadowView);
 
         SamplerDesc samplerDesc;
-        samplerDesc.MinFilter = FILTER_TYPE_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
-        samplerDesc.MagFilter = FILTER_TYPE_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
-        samplerDesc.MipFilter = FILTER_TYPE_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        samplerDesc.MinFilter = FILTER_TYPE_COMPARISON_LINEAR;
+        samplerDesc.MagFilter = FILTER_TYPE_COMPARISON_LINEAR;
+        samplerDesc.MipFilter = FILTER_TYPE_POINT;
         samplerDesc.AddressU = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressV = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressW = TEXTURE_ADDRESS_CLAMP;
