@@ -1088,7 +1088,8 @@ void TestInstanceTransformIndependence()
     Check(scene.FindTemplate(templateId)->prototype.transform.rotation ==
               eg::Vec3{10.0F, 20.0F, 30.0F},
           "material sync leaves the master rotation alone");
-    Check(!scene.SyncTemplateMaterialFromObject(originalId),
+    const std::uint64_t unlinkedId = scene.AddObject(eg::ObjectType::Cube).id;
+    Check(!scene.SyncTemplateMaterialFromObject(unlinkedId),
           "material sync refuses unlinked objects");
 
     // The explicit full sync (Update Library Master) still publishes
