@@ -317,6 +317,25 @@ void TestObjectTemplates()
           "new instances begin at the origin and retain their master template");
     Check(scene.Instantiate(9999) == 0,
           "instantiation rejects an unknown template ID");
+
+    eg::SceneObject customCube;
+    customCube.type = eg::ObjectType::Cube;
+    customCube.name = "Custom Cube";
+    customCube.material = eg::Material{eg::Vec3{0.2F, 0.4F, 0.6F}, 0.3F, 0.7F};
+    customCube.transform.rotation = {10.0F, 20.0F, 30.0F};
+    customCube.transform.scale = {2.0F, 3.0F, 4.0F};
+    const std::uint64_t customTemplate = scene.FindOrCreateTemplate(customCube);
+    Check(customTemplate != 0 && customTemplate != cubeTemplate &&
+              scene.FindOrCreateTemplate(customCube) == customTemplate,
+          "a customized primitive gets its own master instead of reusing the default");
+    const eg::SceneObject* customInstance =
+        scene.FindObject(scene.Instantiate(customTemplate));
+    Check(customInstance != nullptr && customInstance->templateId == customTemplate &&
+              customInstance->material == customCube.material &&
+              customInstance->transform.rotation == customCube.transform.rotation &&
+              customInstance->transform.scale == customCube.transform.scale &&
+              customInstance->transform.position == eg::Vec3{},
+          "library copies preserve the original material, rotation and scale");
 }
 
 void TestModelObjects()
@@ -351,6 +370,22 @@ void TestModelObjects()
           instance->materialSlots[0].baseColor.x == 0.9F,
           "instantiating a model master copies path, hash and material slots");
 
+    eg::SceneObject sizedModel = prototype;
+    sizedModel.transform.rotation = {0.0F, -90.0F, 0.0F};
+    sizedModel.transform.scale = {2.0F, 2.0F, 2.0F};
+    sizedModel.materialSlots = {eg::Material{eg::Vec3{0.5F, 0.5F, 0.5F}, 0.0F, 0.4F}};
+    const std::uint64_t sizedTemplate = scene.FindOrCreateTemplate(sizedModel);
+    Check(sizedTemplate != 0 && sizedTemplate != crateTemplate,
+          "same model hash with different slots/settings creates a different master");
+    const eg::SceneObject* sizedInstance =
+        scene.FindObject(scene.Instantiate(sizedTemplate));
+    Check(sizedInstance != nullptr && sizedInstance->templateId == sizedTemplate &&
+              sizedInstance->materialSlots == sizedModel.materialSlots &&
+              sizedInstance->transform.rotation == sizedModel.transform.rotation &&
+              sizedInstance->transform.scale == sizedModel.transform.scale &&
+              sizedInstance->transform.position == eg::Vec3{},
+          "model library copies preserve slots, rotation and scale from the original");
+
     const std::uint64_t duplicateId = scene.DuplicateObject(instanceId);
     const eg::SceneObject* duplicate = scene.FindObject(duplicateId);
     // AddObject inside DuplicateObject may reallocate, so re-find the source.
@@ -376,7 +411,7 @@ void TestModelObjects()
           loadedInstance->materialSlots.size() == 2 &&
           loadedInstance->materialSlots[1].baseColor.z == 0.9F &&
           loadedInstance->templateId == crateTemplate &&
-          loaded.Templates().size() == 2 &&
+          loaded.Templates().size() == 3 &&
           loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
           "model objects, slots, masters and links round-trip through version 7");
 

@@ -967,6 +967,11 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     prototype.modelPath = relativeModelPath;
     prototype.modelHash = dialog.SourceHash();
     prototype.materialSlots = slots;
+    // Record the dialog size/rotation on the master itself, so library
+    // instances created later carry the same settings as the original
+    // import instead of falling back to unit scale / zero rotation.
+    prototype.transform.rotation = dialog.Rotation();
+    prototype.transform.scale = dialog.Size();
     const std::uint64_t templateId = scene.FindOrCreateTemplate(prototype);
 
     const SceneSnapshot before = scene.Objects();

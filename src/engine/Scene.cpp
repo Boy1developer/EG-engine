@@ -66,10 +66,19 @@ std::uint64_t Scene::FindOrCreateTemplate(const SceneObject& prototype)
     const auto found = std::find_if(m_templates.begin(), m_templates.end(),
         [&prototype, isModel](const ObjectTemplate& item) {
             if (item.prototype.type != prototype.type) return false;
-            if (isModel && prototype.modelHash != 0)
-                return item.prototype.modelHash == prototype.modelHash;
-            return item.prototype.material == Material{} &&
-                item.prototype.materialSlots == prototype.materialSlots;
+            if (isModel && prototype.modelHash != 0 &&
+                item.prototype.modelHash != prototype.modelHash)
+                return false;
+            // A master is identified by its settings, not just its type:
+            // same type/hash with different material, slots, rotation or
+            // scale is a different master. (Previously the material check
+            // compared against a default Material, so any customized
+            // prototype silently reused the first default master and its
+            // instances lost the custom material.)
+            return item.prototype.material == prototype.material &&
+                item.prototype.materialSlots == prototype.materialSlots &&
+                item.prototype.transform.rotation == prototype.transform.rotation &&
+                item.prototype.transform.scale == prototype.transform.scale;
         });
     if (found != m_templates.end()) return found->id;
 
@@ -103,7 +112,10 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
     instance.templateId = templateId;
     instance.name = added.name;
     instance.parentId = 0;
-    instance.transform = {};
+    // Spawn at the origin, but keep the master's rotation and scale:
+    // copies must carry the original's settings (previously the whole
+    // transform was reset, so library instances lost size/rotation).
+    instance.transform.position = {};
     *FindObject(id) = std::move(instance);
     return id;
 }
