@@ -1051,6 +1051,8 @@ void TestInstanceTransformIndependence()
     original->transform.position = {1.0F, 0.0F, 0.0F};
     const std::uint64_t templateId = scene.FindOrCreateTemplate(*original);
     Check(templateId != 0, "instance independence fixture creates a master");
+    // Mirror Add to Library: the original becomes a linked instance too.
+    scene.FindObject(originalId)->templateId = templateId;
     const std::uint64_t instanceId = scene.Instantiate(templateId);
     Check(instanceId != 0, "instance independence fixture instantiates a copy");
     const eg::SceneObject* fresh = scene.FindObject(instanceId);
