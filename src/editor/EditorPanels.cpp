@@ -1458,15 +1458,19 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                        ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0F));
     ImGui::SeparatorText("Material");
     bool clearedTexture = false;
     const auto textureSlot = [this, object, &clearedTexture, &renderer](
                                  const char* label, const char* id, std::string& path,
                                  const FileDialogPurpose purpose, const int slotIndex,
-                                 const std::string& sourceFile, const bool srgb) {
+                                 const std::string& sourceFile, const bool srgb,
+                                 const char* tip = nullptr) {
         ImGui::PushID(id);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
+        if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         ImGui::SameLine(92.0F);
         // Responsive row: budget the filename text from the actually
         // available panel width so it truncates instead of overlapping
@@ -1505,7 +1509,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             }
             if (found->second != eg::render::InvalidTextureHandle) {
                 thumbnailView = renderer.TextureView(found->second);
-                if (thumbnailView != nullptr) thumbnailWidth = 28.0F + itemSpacing;
+                if (thumbnailView != nullptr) thumbnailWidth = 20.0F + itemSpacing;
             }
         }
         const std::size_t separator = path.find_last_of("/\\");
@@ -1530,7 +1534,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonsWidth -
                              thumbnailWidth);
         if (thumbnailView != nullptr) {
-            ImGui::Image(reinterpret_cast<ImTextureID>(thumbnailView), ImVec2(28.0F, 28.0F));
+            ImGui::Image(reinterpret_cast<ImTextureID>(thumbnailView), ImVec2(20.0F, 20.0F));
             ImGui::SameLine();
         }
         if (ImGui::SmallButton("...")) {
@@ -1549,35 +1553,102 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         ImGui::PopID();
     };
-    // Unity-style slider + numeric box on one row for 0..1 material values.
+    // Unity-style compact row: fixed label column | slider | numeric box
+    // (value shown once). Widths are budgeted from the available panel
+    // width so nothing clips at any panel size or resolution.
     const auto sliderNumeric = [&](const char* label, float& value, const float minimum = 0.0F,
-                                   const float maximum = 1.0F) {
+                                   const float maximum = 1.0F, const char* tip = nullptr) {
         ImGui::PushID(label);
-        // Responsive split of the actually available width between the
-        // slider, the numeric field, and its label, so nothing is clipped
-        // at any panel width or screen resolution.
+        const std::string displayLabel =
+            std::string(label).substr(0, std::string(label).find("##"));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(displayLabel.c_str());
+        bool hovered = ImGui::IsItemHovered();
+        ImGui::SameLine(92.0F);
         const float availableWidth = ImGui::GetContentRegionAvail().x;
         const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
-        const float labelWidth = ImGui::CalcTextSize(label).x;
-        float inputWidth = (std::min)(availableWidth * 0.30F, 84.0F);
-        float sliderWidth =
-            availableWidth - inputWidth - labelWidth - itemSpacing * 2.0F;
+        float inputWidth = (std::min)(availableWidth * 0.34F, 76.0F);
+        float sliderWidth = availableWidth - inputWidth - itemSpacing;
         if (sliderWidth < 40.0F) {
             sliderWidth = 40.0F;
-            inputWidth = (std::max)(availableWidth - sliderWidth - labelWidth -
-                                        itemSpacing * 2.0F,
-                                    24.0F);
+            inputWidth = (std::max)(availableWidth - sliderWidth - itemSpacing, 24.0F);
         }
         ImGui::SetNextItemWidth(sliderWidth);
         ImGui::SliderFloat("##slider", &value, minimum, maximum, "%.2f");
+        hovered |= ImGui::IsItemHovered();
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(inputWidth);
-        ImGui::InputFloat(label, &value, 0.0F, 0.0F, "%.2f");
+        ImGui::InputFloat("##num", &value, 0.0F, 0.0F, "%.2f");
+        hovered |= ImGui::IsItemHovered();
         value = (std::clamp)(value, minimum, maximum);
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        if (tip != nullptr && hovered) ImGui::SetTooltip("%s", tip);
+        ImGui::PopID();
+    };
+    // Slider + numeric + texture browse/clear buttons on one row (used for
+    // Metallic/Roughness so the scalar and its map live together, once).
+    const auto sliderTextureRow = [&](const char* label, float& value, std::string& mapPath,
+                                      const FileDialogPurpose purpose, const int slotIndex,
+                                      const std::string& sourceFile,
+                                      const bool slotDisabled, const char* tip = nullptr) {
+        (void)sourceFile;
+        ImGui::PushID(label);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        bool hovered = ImGui::IsItemHovered();
+        ImGui::SameLine(92.0F);
+        const float availableWidth = ImGui::GetContentRegionAvail().x;
+        const float framePaddingX2 = ImGui::GetStyle().FramePadding.x * 2.0F;
+        const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
+        const float replaceWidth = ImGui::CalcTextSize("...").x + framePaddingX2;
+        const float removeWidth =
+            mapPath.empty() ? 0.0F
+                            : ImGui::CalcTextSize("X").x + framePaddingX2 + itemSpacing;
+        const float buttonsWidth = replaceWidth + removeWidth;
+        const float controlsWidth =
+            (std::max)(availableWidth - buttonsWidth - itemSpacing, 30.0F);
+        float inputWidth = (std::min)(controlsWidth * 0.34F, 76.0F);
+        float sliderWidth = controlsWidth - inputWidth - itemSpacing;
+        if (sliderWidth < 36.0F) {
+            sliderWidth = 36.0F;
+            inputWidth = (std::max)(controlsWidth - sliderWidth - itemSpacing, 24.0F);
+        }
+        ImGui::SetNextItemWidth(sliderWidth);
+        ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, "%.2f");
+        hovered |= ImGui::IsItemHovered();
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(inputWidth);
+        ImGui::InputFloat("##num", &value, 0.0F, 0.0F, "%.2f");
+        hovered |= ImGui::IsItemHovered();
+        value = (std::clamp)(value, 0.0F, 1.0F);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonsWidth);
+        if (slotDisabled) ImGui::BeginDisabled(true);
+        if (ImGui::SmallButton("...")) {
+            m_pendingMaterialObjectId = object->id;
+            m_pendingMaterialSlot = slotIndex;
+            QueueFileDialog(purpose);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", slotDisabled ? "Using ORM" : "Replace texture");
+        if (!mapPath.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X")) {
+                mapPath.clear();
+                clearedTexture = true;
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", slotDisabled ? "Using ORM" : "Remove texture");
+        }
+        if (slotDisabled) ImGui::EndDisabled();
+        if (tip != nullptr && hovered) ImGui::SetTooltip("%s", tip);
         ImGui::PopID();
     };
     // Tracked-control helpers: every widget feeds the same
@@ -1588,21 +1659,25 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
     };
     const auto numericField = [&](const char* label, float& value, const float step,
                                   const float minimum, const float maximum,
-                                  const char* format = "%.3f") {
+                                  const char* format = "%.3f", const char* tip = nullptr) {
         NumericFloat(label, value, step, minimum, maximum, format);
         trackEdit();
+        if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
     };
-    const auto colorField = [&](const char* label, Vec3& color) {
+    const auto colorField = [&](const char* label, Vec3& color, const char* tip = nullptr) {
         float values[] = {color.x, color.y, color.z};
         if (ImGui::ColorEdit3(label, values)) color = {values[0], values[1], values[2]};
         trackEdit();
+        if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
     };
-    const auto checkboxTracked = [&](const char* label, bool& value) {
+    const auto checkboxTracked = [&](const char* label, bool& value,
+                                     const char* tip = nullptr) {
         ImGui::Checkbox(label, &value);
         trackEdit();
+        if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
     };
     const auto comboEnum = [&](const char* label, int& value, const char* const* items,
-                               const int count) {
+                               const int count, const char* tip = nullptr) {
         ImGui::PushID(label);
         const float width = (std::max)(ImGui::GetContentRegionAvail().x * 0.55F, 60.0F);
         ImGui::SetNextItemWidth(width);
@@ -1614,158 +1689,410 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             ImGui::EndCombo();
         }
         trackEdit();
+        if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         ImGui::PopID();
     };
+    // Collapsible material group with a Reset button (restores the group's
+    // fields to Material defaults, one undo step via clearedTexture) and a
+    // colored dot when the group holds non-default/active values. Uses
+    // TreeNodeEx (not the full-width CollapsingHeader) so the Reset button
+    // keeps its own hit area beside the header. Open state persists per
+    // session through ImGui's tree storage.
+    const auto groupSection = [&](const char* title, const bool active, auto&& resetFn) {
+        ImGui::PushID(title);
+        const float avail = ImGui::GetContentRegionAvail().x;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        const float resetWidth =
+            ImGui::CalcTextSize("Reset").x + ImGui::GetStyle().FramePadding.x * 2.0F;
+        const float dotWidth = active ? 14.0F : 0.0F;
+        ImGui::SetNextItemWidth(
+            (std::max)(avail - resetWidth - dotWidth - spacing * 2.0F, 10.0F));
+        const bool open = ImGui::TreeNodeEx(title, ImGuiTreeNodeFlags_None);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reset")) {
+            resetFn();
+            clearedTexture = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Restore group defaults");
+        if (active) {
+            ImGui::SameLine();
+            const ImVec2 dotPos = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddCircleFilled(
+                {dotPos.x + 5.0F, dotPos.y + 8.0F}, 4.0F, IM_COL32(80, 180, 255, 255));
+            ImGui::Dummy(ImVec2(10.0F, 16.0F));
+        }
+        ImGui::PopID();
+        return open;
+    };
     const auto drawMaterial = [&](Material& material, const int slotIndex) {
+        const Material defaults{};
+        const bool separateMapsActive = !material.roughnessMap.empty() ||
+            !material.metallicMap.empty() || !material.aoMap.empty();
+        const bool usingOrm = !material.ormMap.empty() && !separateMapsActive;
+
         ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
         if (ImGui::Button("Replace Material...")) {
             m_pendingMaterialObjectId = object->id;
             m_pendingMaterialSlot = slotIndex;
             QueueFileDialog(FileDialogPurpose::ReplaceMaterial);
         }
-        textureSlot("Albedo", "albedo", material.albedoMap,
-                    FileDialogPurpose::ReplaceAlbedoMap, slotIndex,
-                    material.sourceFile, true);
-        textureSlot("Normal", "normal", material.normalMap,
-                    FileDialogPurpose::ReplaceNormalMap, slotIndex,
-                    material.sourceFile, false);
-        textureSlot("ORM", "orm", material.ormMap,
-                    FileDialogPurpose::ReplaceOrmMap, slotIndex,
-                    material.sourceFile, false);
-        textureSlot("Roughness", "roughness", material.roughnessMap,
-                    FileDialogPurpose::ReplaceRoughnessMap, slotIndex,
-                    material.sourceFile, false);
-        textureSlot("Metallic", "metallic", material.metallicMap,
-                    FileDialogPurpose::ReplaceMetallicMap, slotIndex,
-                    material.sourceFile, false);
-        textureSlot("AO", "ao", material.aoMap,
-                    FileDialogPurpose::ReplaceAoMap, slotIndex,
-                    material.sourceFile, false);
-        textureSlot("Emissive", "emissive", material.emissiveMap,
-                    FileDialogPurpose::ReplaceEmissiveMap, slotIndex,
-                    material.sourceFile, true);
         ImGui::EndDisabled();
-        colorField("Base Color", material.baseColor);
-        sliderNumeric("Metallic", material.metallic);
-        sliderNumeric("Roughness", material.roughness);
 
-        if (ImGui::CollapsingHeader("Surface")) {
+        colorField("Base Color", material.baseColor, "Base albedo tint");
+        {
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("Albedo", "albedo", material.albedoMap,
+                        FileDialogPurpose::ReplaceAlbedoMap, slotIndex,
+                        material.sourceFile, true, "Base color map (sRGB)");
+            ImGui::EndDisabled();
+        }
+        sliderTextureRow("Metallic", material.metallic, material.metallicMap,
+                         FileDialogPurpose::ReplaceMetallicMap, slotIndex,
+                         material.sourceFile, usingOrm,
+                         "Metalness: 0 = dielectric, 1 = metal");
+        sliderTextureRow("Roughness", material.roughness, material.roughnessMap,
+                         FileDialogPurpose::ReplaceRoughnessMap, slotIndex,
+                         material.sourceFile, usingOrm,
+                         "Surface roughness: 0 = mirror, 1 = fully rough");
+        {
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("Normal", "normal", material.normalMap,
+                        FileDialogPurpose::ReplaceNormalMap, slotIndex,
+                        material.sourceFile, false, "Tangent-space normal map");
+            ImGui::EndDisabled();
+        }
+        sliderNumeric("Strength##normal", material.normalScale, 0.0F, 2.0F,
+                      "Normal map strength");
+
+        const bool surfaceActive = material.surfaceType != defaults.surfaceType ||
+            material.renderFace != defaults.renderFace ||
+            material.alphaCutoff != defaults.alphaCutoff ||
+            material.opacity != defaults.opacity || !material.castShadows ||
+            !material.receiveShadows;
+        if (groupSection("Surface", surfaceActive, [&] {
+                material.surfaceType = defaults.surfaceType;
+                material.renderFace = defaults.renderFace;
+                material.alphaCutoff = defaults.alphaCutoff;
+                material.opacity = defaults.opacity;
+                material.castShadows = defaults.castShadows;
+                material.receiveShadows = defaults.receiveShadows;
+            })) {
             static const char* surfaceItems[] = {"Opaque", "Cutout", "Fade", "Transparent"};
             int surfaceValue = static_cast<int>(material.surfaceType);
-            comboEnum("Surface Type", surfaceValue, surfaceItems, 4);
+            comboEnum("Surface Type", surfaceValue, surfaceItems, 4,
+                      "How transparency and depth are handled");
             material.surfaceType = static_cast<SurfaceType>(surfaceValue);
             if (material.surfaceType == SurfaceType::Cutout)
-                sliderNumeric("Alpha Cutoff", material.alphaCutoff);
+                sliderNumeric("Alpha Cutoff", material.alphaCutoff, 0.0F, 1.0F,
+                              "Alpha below this is discarded");
             if (material.surfaceType != SurfaceType::Opaque)
-                sliderNumeric("Opacity", material.opacity);
+                sliderNumeric("Opacity", material.opacity, 0.0F, 1.0F,
+                              "Overall surface opacity");
             static const char* faceItems[] = {"Front", "Back", "Both"};
             int faceValue = static_cast<int>(material.renderFace);
-            comboEnum("Render Face", faceValue, faceItems, 3);
+            comboEnum("Render Face", faceValue, faceItems, 3, "Which faces are drawn");
             material.renderFace = static_cast<RenderFace>(faceValue);
-            checkboxTracked("Cast Shadows", material.castShadows);
-            checkboxTracked("Receive Shadows", material.receiveShadows);
+            checkboxTracked("Cast Shadows", material.castShadows,
+                            "Stored for the future shadow pass (not yet rendered)");
+            checkboxTracked("Receive Shadows", material.receiveShadows,
+                            "Stored for the future shadow pass (not yet rendered)");
         }
-        if (ImGui::CollapsingHeader("Emission")) {
-            checkboxTracked("Enabled##emission", material.emissionEnabled);
-            colorField("Emission Color", material.emissive);
-            numericField("Intensity", material.emissionIntensity, 0.1F, 0.0F, 1000.0F, "%.2f");
-        }
-        if (ImGui::CollapsingHeader("UV")) {
-            numericField("Main Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F);
-            numericField("Main Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F);
-            numericField("Main Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F);
-            numericField("Main Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F);
-            numericField("Emissive Tiling X", material.emissiveTilingU, 0.1F, -10000.0F, 10000.0F);
-            numericField("Emissive Tiling Y", material.emissiveTilingV, 0.1F, -10000.0F, 10000.0F);
-            numericField("Emissive Offset X", material.emissiveOffsetU, 0.01F, -10000.0F, 10000.0F);
-            numericField("Emissive Offset Y", material.emissiveOffsetV, 0.01F, -10000.0F, 10000.0F);
-            checkboxTracked("Triplanar", material.triplanar);
-            if (material.triplanar)
-                numericField("Blend Sharpness", material.triplanarSharpness, 0.25F, 0.0F, 64.0F);
-        }
-        if (ImGui::CollapsingHeader("Detail Maps")) {
+        ImGui::Dummy(ImVec2(0.0F, 2.0F));
+        const bool mapsActive = !material.ormMap.empty() || !material.aoMap.empty() ||
+            !material.heightMap.empty() || !material.emissiveMap.empty() ||
+            material.occlusionStrength != defaults.occlusionStrength ||
+            material.heightScale != defaults.heightScale ||
+            material.aoChannel != defaults.aoChannel ||
+            material.roughnessChannel != defaults.roughnessChannel ||
+            material.metallicChannel != defaults.metallicChannel;
+        if (groupSection("Maps", mapsActive, [&] {
+                material.ormMap = defaults.ormMap;
+                material.aoMap = defaults.aoMap;
+                material.heightMap = defaults.heightMap;
+                material.emissiveMap = defaults.emissiveMap;
+                material.occlusionStrength = defaults.occlusionStrength;
+                material.heightScale = defaults.heightScale;
+                material.aoChannel = defaults.aoChannel;
+                material.roughnessChannel = defaults.roughnessChannel;
+                material.metallicChannel = defaults.metallicChannel;
+            })) {
             ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-            textureSlot("Detail Mask", "detailMask", material.detailMaskMap,
-                        FileDialogPurpose::ReplaceDetailMaskMap, slotIndex,
-                        material.sourceFile, false);
-            textureSlot("Detail Albedo", "detailAlbedo", material.detailAlbedoMap,
-                        FileDialogPurpose::ReplaceDetailAlbedoMap, slotIndex,
-                        material.sourceFile, true);
-            textureSlot("Detail Normal", "detailNormal", material.detailNormalMap,
-                        FileDialogPurpose::ReplaceDetailNormalMap, slotIndex,
-                        material.sourceFile, false);
+            textureSlot("ORM", "orm", material.ormMap,
+                        FileDialogPurpose::ReplaceOrmMap, slotIndex,
+                        material.sourceFile, false,
+                        "Packed AO / roughness / metallic map");
             ImGui::EndDisabled();
-            numericField("Detail Normal Scale", material.detailNormalScale, 0.05F, 0.0F, 10.0F);
-            numericField("Detail Tiling X", material.detailTilingU, 0.1F, -10000.0F, 10000.0F);
-            numericField("Detail Tiling Y", material.detailTilingV, 0.1F, -10000.0F, 10000.0F);
-            numericField("Detail Offset X", material.detailOffsetU, 0.01F, -10000.0F, 10000.0F);
-            numericField("Detail Offset Y", material.detailOffsetV, 0.01F, -10000.0F, 10000.0F);
-        }
-        if (ImGui::CollapsingHeader("Advanced")) {
-            static const char* workflowItems[] = {"Metallic", "Specular"};
-            int workflowValue = static_cast<int>(material.workflow);
-            comboEnum("Workflow", workflowValue, workflowItems, 2);
-            material.workflow = static_cast<MaterialWorkflow>(workflowValue);
-            if (material.workflow == MaterialWorkflow::Specular) {
-                colorField("Specular Color", material.specularColor);
-                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-                textureSlot("Specular", "specular", material.specularMap,
-                            FileDialogPurpose::ReplaceSpecularMap, slotIndex,
-                            material.sourceFile, false);
-                ImGui::EndDisabled();
-            } else {
-                numericField("IOR", material.ior, 0.01F, 1.0F, 4.0F, "%.2f");
-            }
-            numericField("Normal Scale", material.normalScale, 0.05F, 0.0F, 10.0F, "%.2f");
-            numericField("Occlusion Strength", material.occlusionStrength, 0.01F, 0.0F, 1.0F,
-                         "%.2f");
+            if (usingOrm) ImGui::TextDisabled("Using ORM");
+            if (usingOrm) ImGui::BeginDisabled(true);
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("AO", "ao", material.aoMap, FileDialogPurpose::ReplaceAoMap,
+                        slotIndex, material.sourceFile, false, "Ambient occlusion map");
+            ImGui::EndDisabled();
+            if (usingOrm) ImGui::EndDisabled();
+            sliderNumeric("AO Strength", material.occlusionStrength, 0.0F, 1.0F,
+                          "How strongly occlusion darkens the surface");
             ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
             textureSlot("Height", "height", material.heightMap,
                         FileDialogPurpose::ReplaceHeightMap, slotIndex,
-                        material.sourceFile, false);
+                        material.sourceFile, false, "Height map for parallax");
             ImGui::EndDisabled();
-            numericField("Height Scale", material.heightScale, 0.005F, 0.0F, 1.0F, "%.3f");
-            static const char* smoothnessItems[] = {"Roughness", "Metallic Alpha", "Albedo Alpha"};
-            int smoothnessValue = static_cast<int>(material.smoothnessSource);
-            comboEnum("Smoothness Source", smoothnessValue, smoothnessItems, 3);
-            material.smoothnessSource = static_cast<SmoothnessSource>(smoothnessValue);
-            checkboxTracked("Invert Smoothness", material.invertSmoothness);
-            if (!material.ormMap.empty()) {
+            sliderNumeric("Height Scale", material.heightScale, 0.0F, 1.0F,
+                          "Parallax displacement strength");
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("Emissive", "emissive", material.emissiveMap,
+                        FileDialogPurpose::ReplaceEmissiveMap, slotIndex,
+                        material.sourceFile, true, "Emission color map (sRGB)");
+            ImGui::EndDisabled();
+            if (!material.ormMap.empty() && !separateMapsActive) {
                 static const char* channelItems[] = {"None", "R", "G", "B"};
                 int aoValue = material.aoChannel + 1;
-                comboEnum("AO Channel", aoValue, channelItems, 4);
+                comboEnum("AO Channel", aoValue, channelItems, 4,
+                          "Which ORM channel holds occlusion");
                 material.aoChannel = static_cast<std::int8_t>(aoValue - 1);
                 int roughnessValue = material.roughnessChannel + 1;
-                comboEnum("Roughness Channel", roughnessValue, channelItems, 4);
+                comboEnum("Roughness Channel", roughnessValue, channelItems, 4,
+                          "Which ORM channel holds roughness");
                 material.roughnessChannel = static_cast<std::int8_t>(roughnessValue - 1);
                 int metallicValue = material.metallicChannel + 1;
-                comboEnum("Metallic Channel", metallicValue, channelItems, 4);
+                comboEnum("Metallic Channel", metallicValue, channelItems, 4,
+                          "Which ORM channel holds metalness");
                 material.metallicChannel = static_cast<std::int8_t>(metallicValue - 1);
             }
-            checkboxTracked("Specular Highlights", material.specularHighlights);
-            checkboxTracked("Environment Reflections", material.environmentReflections);
-            numericField("Transmission", material.transmission, 0.01F, 0.0F, 1.0F, "%.2f");
-            numericField("Thickness", material.thickness, 0.1F, 0.0F, 1000.0F, "%.2f");
         }
-        if (ImGui::CollapsingHeader("Clear Coat")) {
-            sliderNumeric("Amount", material.clearCoat);
-            sliderNumeric("Smoothness##coat", material.clearCoatSmoothness);
+        ImGui::Dummy(ImVec2(0.0F, 2.0F));
+        const bool emissionActive = material.emissionEnabled &&
+            (material.emissive.x + material.emissive.y + material.emissive.z > 0.0F ||
+             !material.emissiveMap.empty() ||
+             material.emissionIntensity != defaults.emissionIntensity);
+        if (groupSection("Emission", emissionActive, [&] {
+                material.emissionEnabled = defaults.emissionEnabled;
+                material.emissive = defaults.emissive;
+                material.emissionIntensity = defaults.emissionIntensity;
+            })) {
+            checkboxTracked("Enabled##emission", material.emissionEnabled,
+                            "Toggle emission");
+            if (material.emissionEnabled) {
+                colorField("Emission Color", material.emissive,
+                           "Emitted color (HDR via intensity)");
+                numericField("Intensity", material.emissionIntensity, 0.1F, 0.0F, 1000.0F,
+                             "%.2f", "Emission brightness multiplier");
+            }
+        }
+        ImGui::Dummy(ImVec2(0.0F, 2.0F));
+        const bool uvActive = material.mainTilingU != defaults.mainTilingU ||
+            material.mainTilingV != defaults.mainTilingV ||
+            material.mainOffsetU != defaults.mainOffsetU ||
+            material.mainOffsetV != defaults.mainOffsetV ||
+            material.emissiveTilingU != defaults.emissiveTilingU ||
+            material.emissiveTilingV != defaults.emissiveTilingV ||
+            material.emissiveOffsetU != defaults.emissiveOffsetU ||
+            material.emissiveOffsetV != defaults.emissiveOffsetV || material.triplanar;
+        if (groupSection("UV", uvActive, [&] {
+                material.mainTilingU = defaults.mainTilingU;
+                material.mainTilingV = defaults.mainTilingV;
+                material.mainOffsetU = defaults.mainOffsetU;
+                material.mainOffsetV = defaults.mainOffsetV;
+                material.emissiveTilingU = defaults.emissiveTilingU;
+                material.emissiveTilingV = defaults.emissiveTilingV;
+                material.emissiveOffsetU = defaults.emissiveOffsetU;
+                material.emissiveOffsetV = defaults.emissiveOffsetV;
+                material.triplanar = defaults.triplanar;
+                material.triplanarSharpness = defaults.triplanarSharpness;
+            })) {
+            numericField("Main Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F,
+                         "%.3f", "Repeats of the main maps horizontally");
+            numericField("Main Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F,
+                         "%.3f", "Repeats of the main maps vertically");
+            numericField("Main Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F,
+                         "%.3f", "Main map UV shift horizontally");
+            numericField("Main Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F,
+                         "%.3f", "Main map UV shift vertically");
+            numericField("Emissive Tiling X", material.emissiveTilingU, 0.1F, -10000.0F,
+                         10000.0F, "%.3f", "Repeats of the emissive map horizontally");
+            numericField("Emissive Tiling Y", material.emissiveTilingV, 0.1F, -10000.0F,
+                         10000.0F, "%.3f", "Repeats of the emissive map vertically");
+            numericField("Emissive Offset X", material.emissiveOffsetU, 0.01F, -10000.0F,
+                         10000.0F, "%.3f", "Emissive map UV shift horizontally");
+            numericField("Emissive Offset Y", material.emissiveOffsetV, 0.01F, -10000.0F,
+                         10000.0F, "%.3f", "Emissive map UV shift vertically");
+            checkboxTracked("Triplanar", material.triplanar,
+                            "Project maps along world axes (no seams)");
+            if (material.triplanar)
+                numericField("Blend Sharpness", material.triplanarSharpness, 0.25F, 0.0F, 64.0F,
+                             "%.3f", "Triplanar blend sharpness");
+        }
+        ImGui::Dummy(ImVec2(0.0F, 2.0F));
+        const bool detailActive = !material.detailMaskMap.empty() ||
+            !material.detailAlbedoMap.empty() || !material.detailNormalMap.empty() ||
+            material.detailNormalScale != defaults.detailNormalScale ||
+            material.detailTilingU != defaults.detailTilingU ||
+            material.detailTilingV != defaults.detailTilingV ||
+            material.detailOffsetU != defaults.detailOffsetU ||
+            material.detailOffsetV != defaults.detailOffsetV;
+        if (groupSection("Detail Maps", detailActive, [&] {
+                material.detailMaskMap = defaults.detailMaskMap;
+                material.detailAlbedoMap = defaults.detailAlbedoMap;
+                material.detailNormalMap = defaults.detailNormalMap;
+                material.detailNormalScale = defaults.detailNormalScale;
+                material.detailTilingU = defaults.detailTilingU;
+                material.detailTilingV = defaults.detailTilingV;
+                material.detailOffsetU = defaults.detailOffsetU;
+                material.detailOffsetV = defaults.detailOffsetV;
+            })) {
             ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-            textureSlot("Coat Mask", "coatMask", material.clearCoatMaskMap,
-                        FileDialogPurpose::ReplaceClearCoatMaskMap, slotIndex,
-                        material.sourceFile, false);
-            textureSlot("Coat Roughness", "coatRoughness", material.clearCoatRoughnessMap,
-                        FileDialogPurpose::ReplaceClearCoatRoughnessMap, slotIndex,
-                        material.sourceFile, false);
+            textureSlot("Detail Mask", "detailMask", material.detailMaskMap,
+                        FileDialogPurpose::ReplaceDetailMaskMap, slotIndex,
+                        material.sourceFile, false,
+                        "White = show detail, black = hide");
+            textureSlot("Detail Albedo", "detailAlbedo", material.detailAlbedoMap,
+                        FileDialogPurpose::ReplaceDetailAlbedoMap, slotIndex,
+                        material.sourceFile, true,
+                        "Detail color multiplied over the base (x2, 0.5 = neutral)");
+            textureSlot("Detail Normal", "detailNormal", material.detailNormalMap,
+                        FileDialogPurpose::ReplaceDetailNormalMap, slotIndex,
+                        material.sourceFile, false, "Fine surface detail normals");
             ImGui::EndDisabled();
+            sliderNumeric("Normal Strength##detail", material.detailNormalScale, 0.0F, 2.0F,
+                          "Detail normal strength");
+            numericField("Tiling X", material.detailTilingU, 0.1F, -10000.0F, 10000.0F,
+                         "%.3f", "Detail map repeats horizontally");
+            numericField("Tiling Y", material.detailTilingV, 0.1F, -10000.0F, 10000.0F,
+                         "%.3f", "Detail map repeats vertically");
+            numericField("Offset X", material.detailOffsetU, 0.01F, -10000.0F, 10000.0F,
+                         "%.3f", "Detail map UV shift horizontally");
+            numericField("Offset Y", material.detailOffsetV, 0.01F, -10000.0F, 10000.0F,
+                         "%.3f", "Detail map UV shift vertically");
         }
-        if (ImGui::CollapsingHeader("Anisotropy")) {
-            sliderNumeric("Strength", material.anisotropy, -1.0F, 1.0F);
-            numericField("Rotation", material.anisotropyRotation, 1.0F, -360.0F, 360.0F, "%.1f");
+        ImGui::Dummy(ImVec2(0.0F, 2.0F));
+        const bool specularActive = material.workflow != defaults.workflow ||
+            !material.specularMap.empty() ||
+            !(material.specularColor == defaults.specularColor) ||
+            material.ior != defaults.ior ||
+            material.smoothnessSource != defaults.smoothnessSource ||
+            material.invertSmoothness != defaults.invertSmoothness ||
+            !material.specularHighlights || !material.environmentReflections;
+        if (groupSection("Specular", specularActive, [&] {
+                material.workflow = defaults.workflow;
+                material.specularColor = defaults.specularColor;
+                material.specularMap = defaults.specularMap;
+                material.ior = defaults.ior;
+                material.smoothnessSource = defaults.smoothnessSource;
+                material.invertSmoothness = defaults.invertSmoothness;
+                material.specularHighlights = defaults.specularHighlights;
+                material.environmentReflections = defaults.environmentReflections;
+            })) {
+            static const char* workflowItems[] = {"Metallic", "Specular"};
+            int workflowValue = static_cast<int>(material.workflow);
+            comboEnum("Workflow", workflowValue, workflowItems, 2,
+                      "Metallic (metalness) or Specular (F0) workflow");
+            material.workflow = static_cast<MaterialWorkflow>(workflowValue);
+            if (material.workflow == MaterialWorkflow::Specular) {
+                colorField("Specular Color", material.specularColor,
+                           "Dielectric reflectance (F0)");
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                textureSlot("Specular", "specular", material.specularMap,
+                            FileDialogPurpose::ReplaceSpecularMap, slotIndex,
+                            material.sourceFile, false,
+                            "F0 multiplier map (linear)");
+                ImGui::EndDisabled();
+            } else {
+                numericField("IOR", material.ior, 0.01F, 1.0F, 4.0F, "%.2f",
+                             "Index of refraction for dielectrics");
+            }
+            static const char* smoothnessItems[] = {"Roughness", "Metallic Alpha", "Albedo Alpha"};
+            int smoothnessValue = static_cast<int>(material.smoothnessSource);
+            comboEnum("Smoothness Source", smoothnessValue, smoothnessItems, 3,
+                      "Which channel drives smoothness");
+            material.smoothnessSource = static_cast<SmoothnessSource>(smoothnessValue);
+            checkboxTracked("Invert Smoothness", material.invertSmoothness,
+                            "Flip the smoothness value");
+            checkboxTracked("Specular Highlights", material.specularHighlights,
+                            "Enable direct specular highlights");
+            checkboxTracked("Environment Reflections", material.environmentReflections,
+                            "Enable environment specular reflections");
         }
-        if (ImGui::CollapsingHeader("Sheen")) {
-            colorField("Sheen Color", material.sheenColor);
-            sliderNumeric("Roughness##sheen", material.sheenRoughness);
+        ImGui::Dummy(ImVec2(0.0F, 2.0F));
+        const bool layersActive = material.clearCoat > 0.0F ||
+            material.anisotropy != 0.0F ||
+            material.sheenColor.x + material.sheenColor.y + material.sheenColor.z > 0.0F ||
+            material.transmission > 0.0F;
+        if (groupSection("Advanced Layers", layersActive, [&] {
+                material.clearCoat = defaults.clearCoat;
+                material.clearCoatSmoothness = defaults.clearCoatSmoothness;
+                material.clearCoatMaskMap = defaults.clearCoatMaskMap;
+                material.clearCoatRoughnessMap = defaults.clearCoatRoughnessMap;
+                material.anisotropy = defaults.anisotropy;
+                material.anisotropyRotation = defaults.anisotropyRotation;
+                material.sheenColor = defaults.sheenColor;
+                material.sheenRoughness = defaults.sheenRoughness;
+                material.transmission = defaults.transmission;
+                material.thickness = defaults.thickness;
+            })) {
+            // Each layer's enable state is derived from its amount/strength
+            // so no extra serialized fields are needed; parameters appear
+            // only while the layer is enabled.
+            bool coatEnabled = material.clearCoat > 0.0F;
+            checkboxTracked("Clear Coat", coatEnabled,
+                            "Glossy clear-coat layer over the surface");
+            if (!coatEnabled)
+                material.clearCoat = 0.0F;
+            else if (material.clearCoat <= 0.0F)
+                material.clearCoat = 1.0F;
+            if (coatEnabled) {
+                sliderNumeric("Amount", material.clearCoat, 0.0F, 1.0F,
+                              "Clear-coat coverage strength");
+                sliderNumeric("Smoothness##coat", material.clearCoatSmoothness, 0.0F, 1.0F,
+                              "Clear-coat smoothness (1 = mirror)");
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                textureSlot("Coat Mask", "coatMask", material.clearCoatMaskMap,
+                            FileDialogPurpose::ReplaceClearCoatMaskMap, slotIndex,
+                            material.sourceFile, false,
+                            "White = coat visible, black = hidden");
+                textureSlot("Coat Roughness", "coatRoughness", material.clearCoatRoughnessMap,
+                            FileDialogPurpose::ReplaceClearCoatRoughnessMap, slotIndex,
+                            material.sourceFile, false, "Clear-coat roughness map");
+                ImGui::EndDisabled();
+            }
+            bool anisotropyEnabled = material.anisotropy != 0.0F;
+            checkboxTracked("Anisotropy", anisotropyEnabled,
+                            "Directional highlights (brushed metal)");
+            if (!anisotropyEnabled)
+                material.anisotropy = 0.0F;
+            else if (material.anisotropy == 0.0F)
+                material.anisotropy = 0.5F;
+            if (anisotropyEnabled) {
+                sliderNumeric("Strength", material.anisotropy, -1.0F, 1.0F,
+                              "Anisotropic highlight stretch");
+                numericField("Rotation", material.anisotropyRotation, 1.0F, -360.0F, 360.0F,
+                             "%.1f", "Highlight direction in degrees");
+            }
+            bool sheenEnabled =
+                material.sheenColor.x + material.sheenColor.y + material.sheenColor.z > 0.0F;
+            checkboxTracked("Sheen", sheenEnabled, "Soft retro-reflective glow (cloth)");
+            if (!sheenEnabled)
+                material.sheenColor = {0.0F, 0.0F, 0.0F};
+            else if (material.sheenColor.x + material.sheenColor.y +
+                         material.sheenColor.z <=
+                     0.0F)
+                material.sheenColor = {0.5F, 0.5F, 0.5F};
+            if (sheenEnabled) {
+                colorField("Sheen Color", material.sheenColor, "Sheen tint");
+                sliderNumeric("Roughness##sheen", material.sheenRoughness, 0.0F, 1.0F,
+                              "Sheen falloff softness");
+            }
+            bool subsurfaceEnabled = material.transmission > 0.0F;
+            checkboxTracked("Subsurface", subsurfaceEnabled,
+                            "Light bleeding through thin surfaces");
+            if (!subsurfaceEnabled)
+                material.transmission = 0.0F;
+            else if (material.transmission <= 0.0F)
+                material.transmission = 0.5F;
+            if (subsurfaceEnabled) {
+                sliderNumeric("Transmission", material.transmission, 0.0F, 1.0F,
+                              "How much light passes through");
+                numericField("Thickness", material.thickness, 0.1F, 0.0F, 1000.0F, "%.2f",
+                             "Surface thickness (attenuation)");
+            }
         }
     };
     if (object->type == ObjectType::Model) {
@@ -1787,6 +2114,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
     } else {
         drawMaterial(object->material, -1);
     }
+    ImGui::PopStyleVar();
     ImGui::EndChild();
     if (clearedTexture) {
         if (!m_runtimeSession.IsPlaying())
