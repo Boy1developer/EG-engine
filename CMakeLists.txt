@@ -41,13 +41,32 @@ if(WIN32 AND MSVC)
     endfunction()
 endif()
 
+include(FetchContent)
+
+# Jolt Physics: no AVX so the editor runs on older CPUs, and the same MSVC runtime as the rest.
+foreach(jolt_option USE_STATIC_MSVC_RUNTIME_LIBRARY OVERRIDE_CXX_FLAGS INTERPROCEDURAL_OPTIMIZATION
+        ENABLE_ALL_WARNINGS DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE
+        USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD)
+    set(${jolt_option} OFF CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(
+    JoltPhysics
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG v5.6.0
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR Build
+)
+FetchContent_MakeAvailable(JoltPhysics)
+
 add_library(eg_engine_core
+    src/engine/PhysicsWorld.cpp
     src/engine/Scene.cpp
     src/engine/SceneSerializer.cpp
     src/engine/ImageData.cpp
     src/engine/ModelImporter.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
+target_link_libraries(eg_engine_core PRIVATE Jolt)
 eg_engine_enable_strict_warnings(eg_engine_core)
 
 add_library(eg_renderer_interface INTERFACE)

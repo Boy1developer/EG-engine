@@ -411,7 +411,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
     DrawSceneToolbar(scene);
-    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
+    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [this](Scene& runtimeScene, double step) {
+        if (m_physics)
+            m_physics->Step(runtimeScene, static_cast<float>(step));
+    });
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
@@ -571,6 +574,10 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
+            m_physics = std::make_unique<PhysicsWorld>(*m_runtimeSession.RuntimeScene(),
+                [this](const SceneObject& object, Vec3& low, Vec3& high) {
+                    return m_modelCache.BoundsFor(object, low, high);
+                });
             SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
@@ -592,6 +599,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         }
         toolbar.Place(60.0F);
         if (ImGui::Button("Stop")) {
+            m_physics.reset();
             m_runtimeSession.Stop();
             SetStatus("Edit mode");
         }

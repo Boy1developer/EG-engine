@@ -53,6 +53,20 @@ struct Material {
     bool operator==(const Material&) const = default;
 };
 
+enum class BodyType : std::uint8_t {
+    None,    // No collision.
+    Static,  // Collides and never moves.
+    Dynamic, // Falls and reacts to collisions.
+};
+
+struct PhysicsProperties {
+    BodyType body = BodyType::Static;
+    float mass = 1.0F; // Kilograms; used by dynamic bodies.
+    float friction = 0.5F;
+    float restitution = 0.0F; // Bounciness, 0 to 1.
+    bool operator==(const PhysicsProperties&) const = default;
+};
+
 struct SceneObject {
     std::uint64_t id = 0;
     std::uint64_t templateId = 0;
@@ -60,6 +74,7 @@ struct SceneObject {
     std::string name;
     std::uint64_t parentId = 0; // Hierarchy grouping; transform values remain world-space.
     Transform transform{};
+    PhysicsProperties physics{};
     Material material{}; // used by primitives; models use materialSlots
     // --- Model objects (type == ObjectType::Model) ---
     std::string modelPath;    // project-relative .fbx path

@@ -2,6 +2,7 @@
 
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/RuntimeSession.hpp>
+#include <eg/engine/PhysicsWorld.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -104,6 +106,7 @@ private:
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
+    std::unique_ptr<PhysicsWorld> m_physics; // Exists only while playing.
     FrameTimeProfiler m_frameTimeProfiler;
     RecentScenes m_recentScenes;
     bool m_recentScenesLoaded = false;
