@@ -13,7 +13,7 @@ cbuffer PerObject : register(b0) {
     float4x4 WorldViewProjection;
     float4x4 World;
     float4x4 NormalMatrix;
-    float4 ObjectFlags; // x: receiveShadow (1/0)
+    float4 ObjectFlags; // x: receiveShadow (1/0), read by the pixel shader
 };
 
 cbuffer PerMaterial : register(b1) {
@@ -84,7 +84,6 @@ struct VSOutput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
-    float ReceiveShadow : TEXCOORD1;
 };
 
 struct PSInput {
@@ -94,7 +93,6 @@ struct PSInput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
-    float ReceiveShadow : TEXCOORD1;
     bool FrontFace : SV_IsFrontFace;
 };
 
@@ -107,7 +105,6 @@ VSOutput VSMain(VSInput input) {
     output.Tangent = normalize(mul(input.Tangent, (float3x3)NormalMatrix));
     output.Bitangent = normalize(mul(input.Bitangent, (float3x3)NormalMatrix));
     output.UV = input.UV;
-    output.ReceiveShadow = ObjectFlags.x;
     return output;
 }
 
@@ -397,6 +394,10 @@ float4 PSMain(PSInput input) : SV_TARGET {
     float sheenStrength = max(SheenParams.r, max(SheenParams.g, SheenParams.b));
 
     // Direct lighting: one Cook-Torrance term per directional light slot.
+    // The pixel shader reads the per-object receive flag straight from the
+    // PerObject cbuffer (bound to both stages), so the gate never depends
+    // on a vertex-to-pixel varying surviving the trip across.
+    const bool receiveShadow = ObjectFlags.x > 0.5;
     float3 directLight = float3(0.0, 0.0, 0.0);
     const int directionalCount = (int)LightCounts.x;
     for (int lightIndex = 0; lightIndex < 8; ++lightIndex) {
@@ -458,7 +459,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
             lightContribution += transmissionLight * 0.5;
         }
 
-        float shadowFactor = input.ReceiveShadow > 0.5
+        float shadowFactor = receiveShadow
             ? ShadowFactorForLight(lightIndex, input.WorldPosition, n)
             : 1.0;
         directLight += lightContribution * shadowFactor;

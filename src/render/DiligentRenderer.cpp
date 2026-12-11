@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -72,6 +73,11 @@ struct SceneConstants {
     XMFLOAT4X4 normal;
     XMFLOAT4 objectFlags;
 };
+
+// The HLSL PerObject cbuffer lays ObjectFlags out right after the three
+// matrices; pin the CPU layout to it so the flag cannot drift silently.
+static_assert(sizeof(SceneConstants) == 208);
+static_assert(offsetof(SceneConstants, objectFlags) == 192);
 
 struct MaterialConstants {
     XMFLOAT4 baseColorMetallic;
@@ -1151,13 +1157,18 @@ public:
                     return false;
                 }
 
+                // Bound to both stages: the vertex shader reads the matrices
+                // and the pixel shader reads ObjectFlags.x (receiveShadow).
                 IShaderResourceVariable* constantsVariable =
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_VERTEX, "PerObject");
-                if (constantsVariable == nullptr) {
+                IShaderResourceVariable* pixelConstantsVariable =
+                    variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "PerObject");
+                if (constantsVariable == nullptr || pixelConstantsVariable == nullptr) {
                     initializationError = L"The scene pipeline is missing its PerObject binding.";
                     return false;
                 }
                 constantsVariable->Set(constants);
+                pixelConstantsVariable->Set(constants);
                 IShaderResourceVariable* materialConstantsVariable =
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "PerMaterial");
                 IShaderResourceVariable* frameConstantsVariable =
