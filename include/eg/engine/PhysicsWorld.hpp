@@ -18,7 +18,7 @@ public:
     PhysicsWorld(const PhysicsWorld&) = delete;
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
-    // One fixed step; writes dynamic body transforms back into the scene.
+    // One fixed step; writes moving body transforms back into the scene.
     void Step(Scene& scene, float stepSeconds);
 
 private:

@@ -141,7 +141,7 @@ struct PhysicsWorld::Impl {
         std::uint64_t objectId;
         JPH::BodyID body;
     };
-    std::vector<Link> dynamicBodies;
+    std::vector<Link> movingBodies; // Dynamic and kinematic.
 };
 
 PhysicsWorld::PhysicsWorld(const Scene& scene, const BoundsProvider& modelBounds)
@@ -167,23 +167,40 @@ PhysicsWorld::PhysicsWorld(const Scene& scene, const BoundsProvider& modelBounds
         if (object.physics.body == BodyType::None)
             continue;
         const bool dynamic = object.physics.body == BodyType::Dynamic;
+        const bool kinematic = object.physics.body == BodyType::Kinematic;
+        const bool moving = dynamic || kinematic;
         const Vec3& position = object.transform.position;
         JPH::BodyCreationSettings settings(
             MakeShape(object, modelBounds).GetPtr(),
             JPH::RVec3(position.x, position.y, position.z),
             ToQuat(object.transform.rotation),
-            dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
-            dynamic ? kMovingLayer : kStaticLayer);
+            dynamic ? JPH::EMotionType::Dynamic
+                    : kinematic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
+            moving ? kMovingLayer : kStaticLayer);
         settings.mFriction = (std::max)(object.physics.friction, 0.0F);
         settings.mRestitution = std::clamp(object.physics.restitution, 0.0F, 1.0F);
         if (dynamic) {
             settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             settings.mMassPropertiesOverride.mMass = (std::max)(object.physics.mass, 0.001F);
         }
+        if (moving) {
+            const Vec3& linear = object.physics.linearVelocity;
+            const Vec3& angular = object.physics.angularVelocity;
+            settings.mLinearVelocity = JPH::Vec3(linear.x, linear.y, linear.z);
+            settings.mAngularVelocity =
+                JPH::Vec3(angular.x, angular.y, angular.z) * kDegreesToRadians;
+        }
+        if (dynamic) {
+            settings.mGravityFactor = object.physics.gravityScale;
+            settings.mLinearDamping = (std::max)(object.physics.linearDamping, 0.0F);
+            settings.mAngularDamping = (std::max)(object.physics.angularDamping, 0.0F);
+        }
+        if (kinematic)
+            settings.mAllowSleeping = false;
         const JPH::BodyID body = bodies.CreateAndAddBody(
-            settings, dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
-        if (dynamic && !body.IsInvalid())
-            world.dynamicBodies.push_back({object.id, body});
+            settings, moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        if (moving && !body.IsInvalid())
+            world.movingBodies.push_back({object.id, body});
     }
     world.system.OptimizeBroadPhase();
 }
@@ -196,7 +213,7 @@ void PhysicsWorld::Step(Scene& scene, const float stepSeconds)
     world.system.Update(stepSeconds, 1, &world.allocator, &world.jobs);
 
     const JPH::BodyInterface& bodies = world.system.GetBodyInterface();
-    for (const Impl::Link& link : world.dynamicBodies) {
+    for (const Impl::Link& link : world.movingBodies) {
         SceneObject* object = scene.FindObject(link.objectId);
         if (object == nullptr)
             continue;

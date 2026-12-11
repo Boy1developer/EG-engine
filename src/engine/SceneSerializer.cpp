@@ -29,7 +29,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 7;
+constexpr std::uint64_t kSceneFormatVersion = 8;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -533,7 +533,22 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
         if (body == "none") result.physics.body = BodyType::None;
         else if (body == "static") result.physics.body = BodyType::Static;
         else if (body == "dynamic") result.physics.body = BodyType::Dynamic;
+        else if (body == "kinematic" && formatVersion >= 8) result.physics.body = BodyType::Kinematic;
         else return false;
+        if (formatVersion >= 8) {
+            const auto within = [](const Vec3& value, const float limit) {
+                return std::abs(value.x) <= limit && std::abs(value.y) <= limit &&
+                    std::abs(value.z) <= limit;
+            };
+            if (!ReadFloat(*physics, "gravityScale", result.physics.gravityScale, -10.0F, 10.0F) ||
+                !ReadFloat(*physics, "linearDamping", result.physics.linearDamping, 0.0F, 1.0F) ||
+                !ReadFloat(*physics, "angularDamping", result.physics.angularDamping, 0.0F, 1.0F) ||
+                !ReadVec3(*physics, "linearVelocity", result.physics.linearVelocity) ||
+                !ReadVec3(*physics, "angularVelocity", result.physics.angularVelocity) ||
+                !within(result.physics.linearVelocity, 500.0F) ||
+                !within(result.physics.angularVelocity, 2700.0F))
+                return false;
+        }
     }
     return true;
 }
@@ -637,6 +652,7 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
         if (!WriteMaterialObject(stream, slot, materialError, error)) return false;
     }
     const char* body = object.physics.body == BodyType::Dynamic ? "dynamic"
+        : object.physics.body == BodyType::Kinematic ? "kinematic"
         : object.physics.body == BodyType::Static ? "static" : "none";
     stream << "], \"physics\": {\"body\": \"" << body << "\", \"mass\": ";
     if (!WriteFloat(stream, object.physics.mass)) return false;
@@ -644,6 +660,16 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
     if (!WriteFloat(stream, object.physics.friction)) return false;
     stream << ", \"restitution\": ";
     if (!WriteFloat(stream, object.physics.restitution)) return false;
+    stream << ", \"gravityScale\": ";
+    if (!WriteFloat(stream, object.physics.gravityScale)) return false;
+    stream << ", \"linearDamping\": ";
+    if (!WriteFloat(stream, object.physics.linearDamping)) return false;
+    stream << ", \"angularDamping\": ";
+    if (!WriteFloat(stream, object.physics.angularDamping)) return false;
+    stream << ", \"linearVelocity\": ";
+    if (!WriteVec3(stream, object.physics.linearVelocity)) return false;
+    stream << ", \"angularVelocity\": ";
+    if (!WriteVec3(stream, object.physics.angularVelocity)) return false;
     stream << "}}";
     return static_cast<bool>(stream);
 }
@@ -743,7 +769,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != 4.0 && *version != 5.0 && *version != 6.0 &&
+        *version != 4.0 && *version != 5.0 && *version != 6.0 && *version != 7.0 &&
         *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;

@@ -1446,7 +1446,7 @@ void EditorPanels::DrawProperties(Scene& scene)
     ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
     PhysicsProperties& physics = object->physics;
     int body = static_cast<int>(physics.body);
-    const bool bodyChanged = ImGui::Combo("Body", &body, "None\0Static\0Dynamic\0");
+    const bool bodyChanged = ImGui::Combo("Body", &body, "None\0Static\0Dynamic\0Kinematic\0");
     if (bodyChanged)
         physics.body = static_cast<BodyType>(body);
     // A combo choice is a complete edit, so it is recorded at once.
@@ -1464,6 +1464,24 @@ void EditorPanels::DrawProperties(Scene& scene)
     if (physics.body != BodyType::None) {
         physicsValue("Friction", physics.friction, 0.0F, 10.0F);
         physicsValue("Bounciness", physics.restitution, 0.0F, 1.0F);
+    }
+    if (physics.body == BodyType::Dynamic) {
+        physicsValue("Gravity Scale", physics.gravityScale, -10.0F, 10.0F);
+        physicsValue("Linear Damping", physics.linearDamping, 0.0F, 1.0F);
+        physicsValue("Angular Damping", physics.angularDamping, 0.0F, 1.0F);
+    }
+    const auto velocity = [&](const char* label, Vec3& value, const float limit) {
+        float values[] = {value.x, value.y, value.z};
+        if (ImGui::InputFloat3(label, values, "%.2f"))
+            value = {(std::clamp)(values[0], -limit, limit),
+                     (std::clamp)(values[1], -limit, limit),
+                     (std::clamp)(values[2], -limit, limit)};
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    };
+    if (physics.body == BodyType::Dynamic || physics.body == BodyType::Kinematic) {
+        velocity("Velocity (m/s)", physics.linearVelocity, 500.0F);
+        velocity("Spin (deg/s)", physics.angularVelocity, 2700.0F);
     }
     ImGui::EndDisabled();
 
