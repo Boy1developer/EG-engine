@@ -65,6 +65,7 @@ add_library(eg_engine_core
     src/engine/PhysicsWorld.cpp
     src/engine/Scene.cpp
     src/engine/SceneSerializer.cpp
+    src/engine/MeshGeometry.cpp
     src/engine/ImageData.cpp
     src/engine/ModelImporter.cpp
 )

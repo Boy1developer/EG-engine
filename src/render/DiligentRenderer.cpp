@@ -1,4 +1,5 @@
 #include <eg/render/DiligentRenderer.hpp>
+#include <eg/engine/MeshGeometry.hpp>
 
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/SceneTransform.hpp>
@@ -1337,6 +1338,20 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
             continue;
         }
 
+        if (object.type == eg::ObjectType::Mesh ||
+            object.type == eg::ObjectType::Cone ||
+            object.type == eg::ObjectType::Torus ||
+            object.type == eg::ObjectType::Pyramid) {
+            const Impl::CachedMesh* cached =
+                m_impl->FindMesh(eg::SceneMeshCacheKey(object));
+            if (cached != nullptr && cached->mesh.vertices && cached->mesh.indices) {
+                applyMaterial(object.material);
+                bindMesh(cached->mesh);
+                drawIndices(0, cached->mesh.indexCount);
+            }
+            continue;
+        }
+
         const MeshData* mesh = nullptr;
         switch (object.type) {
         case eg::ObjectType::Cube: mesh = &m_impl->cube; break;
@@ -1345,6 +1360,10 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         case eg::ObjectType::Plane: mesh = &m_impl->plane; break;
         case eg::ObjectType::Cylinder: mesh = &m_impl->cylinder; break;
         case eg::ObjectType::Model: break; // handled above
+        case eg::ObjectType::Cone:
+        case eg::ObjectType::Torus:
+        case eg::ObjectType::Pyramid:
+        case eg::ObjectType::Mesh: break; // handled above
         case eg::ObjectType::Count: break;
         }
         if (mesh != nullptr && mesh->vertices && mesh->indices) {

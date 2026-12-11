@@ -1,8 +1,10 @@
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
+#include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/MeshGeometry.hpp>
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
@@ -701,6 +703,12 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 addObject(ObjectType::Plane);
             if (ImGui::MenuItem("Cylinder"))
                 addObject(ObjectType::Cylinder);
+            if (ImGui::MenuItem("Cone"))
+                addObject(ObjectType::Cone);
+            if (ImGui::MenuItem("Torus"))
+                addObject(ObjectType::Torus);
+            if (ImGui::MenuItem("Pyramid"))
+                addObject(ObjectType::Pyramid);
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("3D Model...", nullptr, false,
@@ -873,7 +881,24 @@ std::filesystem::path EditorPanels::ResolveModelPath(const SceneObject& object) 
 void EditorPanels::EnsureModelsUploaded(const Scene& scene,
                                         eg::render::IRenderer& renderer)
 {
+    std::unordered_set<std::uint64_t> liveGeneratedIds;
     for (const SceneObject& object : scene.Objects()) {
+        if (object.type == ObjectType::Mesh || object.type == ObjectType::Cone ||
+            object.type == ObjectType::Torus || object.type == ObjectType::Pyramid) {
+            liveGeneratedIds.insert(object.id);
+            const std::string key = SceneMeshCacheKey(object);
+            SceneMeshUpload& upload = m_sceneMeshUploads[object.id];
+            if (upload.key == key && renderer.HasMesh(key)) continue;
+            ModelData model;
+            if (!BuildObjectRenderMesh(object, model)) continue;
+            const eg::render::MeshHandle handle = renderer.UploadMesh(key, model);
+            if (upload.key != key &&
+                upload.handle != eg::render::InvalidMeshHandle)
+                renderer.ReleaseMesh(upload.handle);
+            upload.key = key;
+            upload.handle = handle;
+            continue;
+        }
         if (object.type != ObjectType::Model) continue;
         std::string error;
         if (m_modelCache.EnsureUploaded(object, ResolveModelPath(object), renderer, &error))
@@ -884,6 +909,14 @@ void EditorPanels::EnsureModelsUploaded(const Scene& scene,
             SetStatus("Could not load model '" + object.modelPath + "': " + error +
                       " (showing placeholder)");
         }
+    }
+    for (auto it = m_sceneMeshUploads.begin(); it != m_sceneMeshUploads.end();) {
+        if (liveGeneratedIds.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        renderer.ReleaseMesh(it->second.handle);
+        it = m_sceneMeshUploads.erase(it);
     }
 }
 
@@ -995,20 +1028,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     toolButton("E Rotate", GizmoMode::Rotate);
     toolButton("R Scale", GizmoMode::Scale);
     toolButton("T Universal", GizmoMode::Universal);
-    tools.Place(128.0F);
-    if (ImGui::Button("Add 1000 Cubes")) {
-        const SceneSnapshot before = scene.Objects();
-        for (int index = 0; index < 1000; ++index) {
-            SceneObject& object = scene.AddObject(ObjectType::Cube);
-            const int x = index % 10;
-            const int z = (index / 10) % 10;
-            const int y = index / 100;
-            object.transform.position = {static_cast<float>(x) * 1.5F,
-                static_cast<float>(y) * 1.5F, static_cast<float>(z) * 1.5F};
-        }
-        m_history.PushSceneSnapshot(before, scene.Objects());
-        SetStatus("Created 1000 cubes for viewport performance profiling");
-    }
+    tools.Place(96.0F);
+    if (ImGui::Button(m_modelingMode ? "Modeling *" : "Modeling"))
+        m_modelingMode = !m_modelingMode;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Mesh sub-element editing for the selected mesh");
     tools.Record();
     ToolbarFlow viewOptions;
     viewOptions.Place(64.0F);
@@ -1129,14 +1153,56 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 }
             }
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
-                const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
-                    ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
-                const SceneSnapshot before = scene.Objects();
-                for (const std::uint64_t id : ids) scene.RemoveObject(id);
-                if (!m_runtimeSession.IsPlaying())
-                    m_history.PushSceneSnapshot(before, scene.Objects());
-                m_selectedObjectId = 0;
-                m_selectedObjectIds.clear();
+                SceneObject* modelingObject = scene.FindObject(m_selectedObjectId);
+                const bool meshSelectionActive = m_modelingMode && modelingObject != nullptr &&
+                    modelingObject->type == ObjectType::Mesh &&
+                    (!m_selectedMeshVertices.empty() || !m_selectedMeshEdges.empty() ||
+                     !m_selectedMeshFaces.empty());
+                if (meshSelectionActive) {
+                    const SceneSnapshot before = scene.Objects();
+                    const std::vector<std::uint32_t> vertices =
+                        SelectedMeshVertexList(*modelingObject);
+                    bool changed = false;
+                    if (m_meshEditMode == MeshEditMode::Face) {
+                        changed = MeshDeleteFaces(modelingObject->mesh,
+                                                  SelectedMeshFaceList());
+                    } else if (m_meshEditMode == MeshEditMode::Vertex) {
+                        changed = MeshDeleteVertices(modelingObject->mesh, vertices);
+                    } else {
+                        std::vector<std::uint32_t> faces;
+                        for (const std::uint64_t key : m_selectedMeshEdges) {
+                            const MeshEdge edge = MeshEdgeFromKey(key);
+                            for (std::size_t faceIndex = 0;
+                                 faceIndex < modelingObject->mesh.faces.size(); ++faceIndex) {
+                                const MeshFace& face = modelingObject->mesh.faces[faceIndex];
+                                bool hasA = false;
+                                bool hasB = false;
+                                for (const std::uint32_t vertex : face.indices) {
+                                    hasA = hasA || vertex == edge.first;
+                                    hasB = hasB || vertex == edge.second;
+                                }
+                                if (hasA && hasB)
+                                    faces.push_back(static_cast<std::uint32_t>(faceIndex));
+                            }
+                        }
+                        changed = MeshDeleteFaces(modelingObject->mesh, faces);
+                    }
+                    if (changed) {
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        ClearMeshSelection();
+                        SetStatus("Deleted mesh elements");
+                    }
+                } else {
+                    const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
+                        ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
+                    const SceneSnapshot before = scene.Objects();
+                    for (const std::uint64_t id : ids) scene.RemoveObject(id);
+                    if (!m_runtimeSession.IsPlaying())
+                        m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_selectedObjectId = 0;
+                    m_selectedObjectIds.clear();
+                    ClearMeshSelection();
+                }
             }
         }
         m_rawMouseDeltaX = 0.0F;
@@ -1214,6 +1280,140 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
         const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
+        bool meshClickHandled = false;
+        if (SceneObject* meshObject = scene.FindObject(m_selectedObjectId);
+            m_modelingMode && meshObject != nullptr &&
+            meshObject->type == ObjectType::Mesh) {
+            if (m_meshSelectionObjectId != meshObject->id) {
+                ClearMeshSelection();
+                m_meshSelectionObjectId = meshObject->id;
+            }
+            DrawMeshOverlay(*meshObject, viewport, viewportPosition.x,
+                            viewportPosition.y, size.x, size.y);
+            if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.alt) {
+                meshClickHandled = true;
+                const bool additive = input.control || io.KeyShift;
+                SceneViewportRenderer::MeshElementKind kind =
+                    SceneViewportRenderer::MeshElementKind::Vertex;
+                if (m_meshEditMode == MeshEditMode::Edge)
+                    kind = SceneViewportRenderer::MeshElementKind::Edge;
+                else if (m_meshEditMode == MeshEditMode::Face)
+                    kind = SceneViewportRenderer::MeshElementKind::Face;
+                std::uint32_t elementA = 0;
+                std::uint32_t elementB = 0;
+                const bool hit = viewport.PickMeshElement(*meshObject, kind,
+                    io.MousePos.x, io.MousePos.y, viewportPosition.x,
+                    viewportPosition.y, size.x, size.y, elementA, elementB);
+                if (hit) {
+                    if (!additive) ClearMeshSelection();
+                    if (m_meshEditMode == MeshEditMode::Vertex) {
+                        const auto found = m_selectedMeshVertices.find(elementA);
+                        if (found != m_selectedMeshVertices.end() && additive)
+                            m_selectedMeshVertices.erase(found);
+                        else
+                            m_selectedMeshVertices.insert(elementA);
+                    } else if (m_meshEditMode == MeshEditMode::Edge) {
+                        const std::uint64_t key = MeshEdgeKey(elementA, elementB);
+                        const auto found = m_selectedMeshEdges.find(key);
+                        if (found != m_selectedMeshEdges.end() && additive)
+                            m_selectedMeshEdges.erase(found);
+                        else
+                            m_selectedMeshEdges.insert(key);
+                    } else {
+                        const auto found = m_selectedMeshFaces.find(elementA);
+                        if (found != m_selectedMeshFaces.end() && additive)
+                            m_selectedMeshFaces.erase(found);
+                        else
+                            m_selectedMeshFaces.insert(elementA);
+                    }
+                    const std::vector<std::uint32_t> vertices =
+                        SelectedMeshVertexList(*meshObject);
+                    Vec3 localCenter{};
+                    for (const std::uint32_t vertex : vertices) {
+                        if (vertex < meshObject->mesh.vertices.size()) {
+                            localCenter.x += meshObject->mesh.vertices[vertex].x;
+                            localCenter.y += meshObject->mesh.vertices[vertex].y;
+                            localCenter.z += meshObject->mesh.vertices[vertex].z;
+                        }
+                    }
+                    if (!vertices.empty()) {
+                        const float count = static_cast<float>(vertices.size());
+                        localCenter.x /= count;
+                        localCenter.y /= count;
+                        localCenter.z /= count;
+                    }
+                    DirectX::XMFLOAT3 worldCenter{};
+                    DirectX::XMStoreFloat3(&worldCenter,
+                        DirectX::XMVector3TransformCoord(
+                            DirectX::XMVectorSet(localCenter.x, localCenter.y,
+                                                 localCenter.z, 1.0F),
+                            WorldMatrix(meshObject->transform)));
+                    m_meshDragStartWorld = {worldCenter.x, worldCenter.y,
+                                            worldCenter.z};
+                    m_meshDragging = true;
+                    m_meshDragMoved = false;
+                    m_meshDragBefore = scene.Objects();
+                } else if (!additive) {
+                    ClearMeshSelection();
+                }
+            }
+            if (m_meshDragging) {
+                if (io.MouseDown[ImGuiMouseButton_Left]) {
+                    Vec3 currentWorld{};
+                    const std::vector<std::uint32_t> dragVertices =
+                        SelectedMeshVertexList(*meshObject);
+                    if (!dragVertices.empty() &&
+                        viewport.IntersectViewPlane(io.MousePos.x, io.MousePos.y,
+                            m_meshDragStartWorld, viewportPosition.x,
+                            viewportPosition.y, size.x, size.y, currentWorld)) {
+                        const Vec3 delta{currentWorld.x - m_meshDragStartWorld.x,
+                                         currentWorld.y - m_meshDragStartWorld.y,
+                                         currentWorld.z - m_meshDragStartWorld.z};
+                        const float lengthSquared = delta.x * delta.x +
+                                                    delta.y * delta.y +
+                                                    delta.z * delta.z;
+                        if (lengthSquared > 1.0e-8F) {
+                            const Vec3 localDelta =
+                                viewport.WorldDeltaToLocal(*meshObject, delta);
+                            const std::vector<std::uint32_t> vertices =
+                                SelectedMeshVertexList(*meshObject);
+                            const auto before = std::find_if(
+                                m_meshDragBefore.begin(), m_meshDragBefore.end(),
+                                [meshObject](const SceneObject& item) {
+                                    return item.id == meshObject->id;
+                                });
+                            if (before != m_meshDragBefore.end()) {
+                                for (const std::uint32_t vertex : vertices) {
+                                    if (vertex >= meshObject->mesh.vertices.size() ||
+                                        vertex >= before->mesh.vertices.size())
+                                        continue;
+                                    const Vec3& start = before->mesh.vertices[vertex];
+                                    meshObject->mesh.vertices[vertex] = {
+                                        start.x + localDelta.x, start.y + localDelta.y,
+                                        start.z + localDelta.z};
+                                }
+                                meshObject->mesh.revision = NextMeshRevision();
+                                m_meshDragMoved = true;
+                            }
+                        }
+                    }
+                } else {
+                    if (m_meshDragMoved && !m_runtimeSession.IsPlaying())
+                        m_history.PushSceneSnapshot(m_meshDragBefore, scene.Objects());
+                    m_meshDragging = false;
+                    m_meshDragMoved = false;
+                    m_meshDragBefore.clear();
+                }
+            }
+        } else {
+            m_meshDragging = false;
+            m_meshDragMoved = false;
+            m_meshDragBefore.clear();
+            if (m_meshSelectionObjectId != 0) {
+                ClearMeshSelection();
+                m_meshSelectionObjectId = 0;
+            }
+        }
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
@@ -1224,7 +1424,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (!command && ImGui::IsKeyPressed(ImGuiKey_L)) m_localSpace = !m_localSpace;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
         }
-        if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
+        if (SceneObject* selected = scene.FindObject(m_selectedObjectId);
+            selected != nullptr && !(m_modelingMode && selected->type == ObjectType::Mesh)) {
             if (m_gizmoMode != GizmoMode::Hand) {
                 int operation = ImGuizmo::TRANSLATE;
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
@@ -1311,7 +1512,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             }
         }
         if (selectClick && viewportImageHovered && !viewGizmoHovered && !input.handTool &&
-            !input.alt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+            !input.alt && !meshClickHandled && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
             m_boxSelecting = true;
             m_boxSelectionAdditive = input.control || io.KeyShift;
             m_selectionStartX = io.MousePos.x;
@@ -1384,6 +1585,355 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::EndChild();
 }
 
+void EditorPanels::ClearMeshSelection()
+{
+    m_selectedMeshVertices.clear();
+    m_selectedMeshEdges.clear();
+    m_selectedMeshFaces.clear();
+}
+
+std::vector<std::uint32_t> EditorPanels::SelectedMeshVertexList(
+    const SceneObject& object) const
+{
+    std::vector<std::uint32_t> vertices;
+    const auto addVertex = [&vertices, &object](const std::uint32_t vertex) {
+        if (vertex < object.mesh.vertices.size() &&
+            std::find(vertices.begin(), vertices.end(), vertex) == vertices.end())
+            vertices.push_back(vertex);
+    };
+    if (m_meshEditMode == MeshEditMode::Vertex) {
+        for (const std::uint32_t vertex : m_selectedMeshVertices) addVertex(vertex);
+    } else if (m_meshEditMode == MeshEditMode::Edge) {
+        for (const std::uint64_t key : m_selectedMeshEdges) {
+            const MeshEdge edge = MeshEdgeFromKey(key);
+            addVertex(edge.first);
+            addVertex(edge.second);
+        }
+    } else {
+        for (const std::uint32_t faceIndex : m_selectedMeshFaces) {
+            if (faceIndex >= object.mesh.faces.size()) continue;
+            for (const std::uint32_t vertex : object.mesh.faces[faceIndex].indices)
+                addVertex(vertex);
+        }
+    }
+    return vertices;
+}
+
+std::vector<std::uint32_t> EditorPanels::SelectedMeshFaceList() const
+{
+    std::vector<std::uint32_t> faces(m_selectedMeshFaces.begin(),
+                                     m_selectedMeshFaces.end());
+    std::sort(faces.begin(), faces.end());
+    return faces;
+}
+
+void EditorPanels::DrawMeshOverlay(const SceneObject& object,
+                                   SceneViewportRenderer& viewport,
+                                   const float viewportX, const float viewportY,
+                                   const float width, const float height)
+{
+    if (object.mesh.Empty() || width <= 1.0F || height <= 1.0F) return;
+    using namespace DirectX;
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    drawList->PushClipRect({viewportX, viewportY},
+                           {viewportX + width, viewportY + height}, true);
+    const XMMATRIX world = WorldMatrix(object.transform);
+    std::vector<Vec3> screen(object.mesh.vertices.size());
+    std::vector<bool> visible(object.mesh.vertices.size(), false);
+    for (std::size_t index = 0; index < object.mesh.vertices.size(); ++index) {
+        const Vec3& local = object.mesh.vertices[index];
+        XMFLOAT3 transformed{};
+        XMStoreFloat3(&transformed, XMVector3TransformCoord(
+            XMVectorSet(local.x, local.y, local.z, 1.0F), world));
+        visible[index] = viewport.ProjectToScreen(
+            {transformed.x, transformed.y, transformed.z}, viewportX, viewportY,
+            width, height, screen[index]);
+    }
+    const auto drawPolygon = [&](const MeshFace& face, const ImU32 color,
+                                 const bool filled, const float thickness) {
+        std::vector<ImVec2> points;
+        points.reserve(face.indices.size());
+        for (const std::uint32_t vertex : face.indices) {
+            if (vertex >= screen.size() || !visible[vertex]) return;
+            points.push_back({screen[vertex].x, screen[vertex].y});
+        }
+        if (points.size() < 3) return;
+        if (filled) drawList->AddConvexPolyFilled(points.data(),
+                                                 static_cast<int>(points.size()), color);
+        drawList->AddPolyline(points.data(), static_cast<int>(points.size()), color,
+                              ImDrawFlags_Closed, thickness);
+    };
+    if (m_meshEditMode == MeshEditMode::Face) {
+        for (std::size_t faceIndex = 0; faceIndex < object.mesh.faces.size(); ++faceIndex) {
+            const bool selected = m_selectedMeshFaces.contains(
+                static_cast<std::uint32_t>(faceIndex));
+            drawPolygon(object.mesh.faces[faceIndex],
+                        selected ? IM_COL32(255, 170, 60, 80)
+                                 : IM_COL32(110, 175, 255, 28),
+                        selected, selected ? 2.0F : 1.0F);
+        }
+    } else {
+        for (const std::uint32_t faceIndex : m_selectedMeshFaces) {
+            if (faceIndex < object.mesh.faces.size())
+                drawPolygon(object.mesh.faces[faceIndex],
+                            IM_COL32(255, 170, 60, 70), true, 1.5F);
+        }
+    }
+    if (m_meshEditMode == MeshEditMode::Edge ||
+        m_meshEditMode == MeshEditMode::Vertex) {
+        for (const MeshEdge& edge : MeshEdges(object.mesh)) {
+            if (!visible[edge.first] || !visible[edge.second]) continue;
+            const bool selected = m_selectedMeshEdges.contains(
+                MeshEdgeKey(edge.first, edge.second));
+            drawList->AddLine({screen[edge.first].x, screen[edge.first].y},
+                              {screen[edge.second].x, screen[edge.second].y},
+                              selected ? IM_COL32(255, 200, 70, 255)
+                                       : IM_COL32(120, 180, 255, 130),
+                              selected ? 2.5F : 1.0F);
+        }
+    }
+    if (m_meshEditMode == MeshEditMode::Vertex ||
+        m_meshEditMode == MeshEditMode::Edge) {
+        for (std::size_t index = 0; index < screen.size(); ++index) {
+            if (!visible[index]) continue;
+            const bool selected = m_selectedMeshVertices.contains(
+                static_cast<std::uint32_t>(index));
+            const float radius = selected ? 4.5F : 2.5F;
+            drawList->AddCircleFilled({screen[index].x, screen[index].y}, radius,
+                selected ? IM_COL32(255, 210, 80, 255)
+                         : IM_COL32(160, 205, 255, 200));
+        }
+    }
+    drawList->PopClipRect();
+}
+
+void EditorPanels::DrawModelingPanel(Scene& scene, SceneObject& object,
+                                     bool& editActivated, bool& editCommitted)
+{
+    ImGui::SeparatorText("Shape");
+    if (object.type == ObjectType::Cone || object.type == ObjectType::Torus ||
+        object.type == ObjectType::Pyramid) {
+        float dimensions[] = {object.shape.dimensions.x, object.shape.dimensions.y,
+                              object.shape.dimensions.z};
+        if (ImGui::BeginTable("ShapeDimensions", 2, ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 72.0F);
+            ImGui::TableSetupColumn("Values");
+            if (DrawVec3("Dimensions", dimensions, editActivated, editCommitted)) {
+                object.shape.dimensions = {
+                    (std::max)(dimensions[0], 0.001F),
+                    (std::max)(dimensions[1], 0.001F),
+                    (std::max)(dimensions[2], 0.001F)};
+                object.mesh.revision = NextMeshRevision();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::SliderInt("Sides", &object.shape.sides, 3, 128);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        if (object.type == ObjectType::Torus) {
+            ImGui::SliderInt("Rings", &object.shape.rings, 3, 64);
+            editActivated |= ImGui::IsItemActivated();
+            editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        }
+    } else {
+        ImGui::TextDisabled("Use Size above for this shape.");
+    }
+
+    if (object.type != ObjectType::Mesh) {
+        if (object.type == ObjectType::Model) {
+            ImGui::TextDisabled("Models are imported meshes and cannot be converted.");
+            return;
+        }
+        if (ImGui::Button("Convert to Editable Mesh")) {
+            const SceneSnapshot before = scene.Objects();
+            EditableMesh mesh;
+            if (BuildShapeMesh(object.type, object.shape, mesh)) {
+                object.type = ObjectType::Mesh;
+                object.templateId = 0;
+                object.mesh = std::move(mesh);
+                object.mesh.revision = NextMeshRevision();
+                m_history.PushSceneSnapshot(before, scene.Objects());
+                m_modelingMode = true;
+                ClearMeshSelection();
+                m_meshEditMode = MeshEditMode::Vertex;
+                SetStatus("Converted '" + object.name + "' to an editable mesh");
+            } else {
+                SetStatus("This object has no convertible geometry");
+            }
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Bake the shape into vertices and faces for modeling");
+        return;
+    }
+
+    ImGui::SeparatorText("Editable Mesh");
+    std::size_t triangleCount = 0;
+    for (const MeshFace& face : object.mesh.faces)
+        if (face.indices.size() >= 3) triangleCount += face.indices.size() - 2;
+    ImGui::Text("%zu vertices | %zu faces | %zu triangles", object.mesh.vertices.size(),
+                object.mesh.faces.size(), triangleCount);
+    ImGui::Checkbox("Modeling mode", &m_modelingMode);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Click points, edges or faces in the viewport to select, then drag");
+    int mode = static_cast<int>(m_meshEditMode);
+    if (ImGui::RadioButton("Points", &mode, 0)) m_meshEditMode = MeshEditMode::Vertex;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Edges", &mode, 1)) m_meshEditMode = MeshEditMode::Edge;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Faces", &mode, 2)) m_meshEditMode = MeshEditMode::Face;
+    ImGui::Text("Selected: %zu points, %zu edges, %zu faces",
+                m_selectedMeshVertices.size(), m_selectedMeshEdges.size(),
+                m_selectedMeshFaces.size());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) ClearMeshSelection();
+
+    const std::vector<std::uint32_t> selectedVertices =
+        SelectedMeshVertexList(object);
+    if (!selectedVertices.empty()) {
+        Vec3 center{};
+        for (const std::uint32_t vertex : selectedVertices)
+            if (vertex < object.mesh.vertices.size()) {
+                center.x += object.mesh.vertices[vertex].x;
+                center.y += object.mesh.vertices[vertex].y;
+                center.z += object.mesh.vertices[vertex].z;
+            }
+        const float count = static_cast<float>(selectedVertices.size());
+        center.x /= count;
+        center.y /= count;
+        center.z /= count;
+        ImGui::Text("Selection center: %.3f, %.3f, %.3f", center.x, center.y, center.z);
+        ImGui::InputFloat3("Move by", m_meshMoveDelta, "%.3f");
+        ImGui::SameLine();
+        if (ImGui::Button("Move")) {
+            const SceneSnapshot before = scene.Objects();
+            for (const std::uint32_t vertex : selectedVertices) {
+                if (vertex >= object.mesh.vertices.size()) continue;
+                object.mesh.vertices[vertex].x += m_meshMoveDelta[0];
+                object.mesh.vertices[vertex].y += m_meshMoveDelta[1];
+                object.mesh.vertices[vertex].z += m_meshMoveDelta[2];
+            }
+            object.mesh.revision = NextMeshRevision();
+            m_history.PushSceneSnapshot(before, scene.Objects());
+            SetStatus("Moved mesh selection");
+        }
+    }
+
+    ImGui::SeparatorText("Modeling Tools");
+    ImGui::InputFloat("Extrude distance", &m_meshExtrudeDistance, 0.05F, 0.0F, "%.3f");
+    if (ImGui::Button("Extrude Selected Faces")) {
+        const SceneSnapshot before = scene.Objects();
+        if (MeshExtrude(object.mesh, SelectedMeshFaceList(), m_meshExtrudeDistance)) {
+            m_history.PushSceneSnapshot(before, scene.Objects());
+            ClearMeshSelection();
+            SetStatus("Extruded selected faces");
+        } else {
+            SetStatus("Select one or more faces to extrude");
+        }
+    }
+    ImGui::InputFloat("Inset amount", &m_meshInsetAmount, 0.02F, 0.0F, "%.3f");
+    if (ImGui::Button("Inset Selected Faces")) {
+        const SceneSnapshot before = scene.Objects();
+        if (MeshInset(object.mesh, SelectedMeshFaceList(), m_meshInsetAmount)) {
+            m_history.PushSceneSnapshot(before, scene.Objects());
+            ClearMeshSelection();
+            SetStatus("Inset selected faces");
+        } else {
+            SetStatus("Select one or more faces to inset");
+        }
+    }
+    if (ImGui::Button("Merge Selected Points")) {
+        const SceneSnapshot before = scene.Objects();
+        if (MeshMergeVertices(object.mesh, selectedVertices)) {
+            m_history.PushSceneSnapshot(before, scene.Objects());
+            ClearMeshSelection();
+            SetStatus("Merged selected points");
+        } else {
+            SetStatus("Select at least two points to merge");
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Delete Selected")) {
+        const SceneSnapshot before = scene.Objects();
+        bool changed = false;
+        if (m_meshEditMode == MeshEditMode::Face)
+            changed = MeshDeleteFaces(object.mesh, SelectedMeshFaceList());
+        else if (m_meshEditMode == MeshEditMode::Vertex)
+            changed = MeshDeleteVertices(object.mesh, selectedVertices);
+        else {
+            std::vector<std::uint32_t> faces;
+            for (const std::uint64_t key : m_selectedMeshEdges) {
+                const MeshEdge edge = MeshEdgeFromKey(key);
+                for (std::size_t faceIndex = 0; faceIndex < object.mesh.faces.size();
+                     ++faceIndex) {
+                    const MeshFace& face = object.mesh.faces[faceIndex];
+                    if (std::find(face.indices.begin(), face.indices.end(), edge.first) !=
+                            face.indices.end() &&
+                        std::find(face.indices.begin(), face.indices.end(), edge.second) !=
+                            face.indices.end())
+                        faces.push_back(static_cast<std::uint32_t>(faceIndex));
+                }
+            }
+            changed = MeshDeleteFaces(object.mesh, faces);
+        }
+        if (changed) {
+            m_history.PushSceneSnapshot(before, scene.Objects());
+            ClearMeshSelection();
+            SetStatus("Deleted mesh elements");
+        } else {
+            SetStatus("Nothing selected to delete");
+        }
+    }
+
+    ImGui::SeparatorText("Advanced");
+    ImGui::InputFloat("Bevel width", &m_meshBevelWidth, 0.01F, 0.0F, "%.3f");
+    if (ImGui::Button("Bevel All Edges")) {
+        const SceneSnapshot before = scene.Objects();
+        if (MeshBevel(object.mesh, m_meshBevelWidth)) {
+            m_history.PushSceneSnapshot(before, scene.Objects());
+            ClearMeshSelection();
+            SetStatus("Beveled mesh edges");
+        } else {
+            SetStatus("Bevel needs a closed mesh and width > 0");
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Loop Cut Selected Edge")) {
+        if (m_selectedMeshEdges.empty()) {
+            SetStatus("Select an edge before running Loop Cut");
+        } else {
+            const SceneSnapshot before = scene.Objects();
+            const MeshEdge edge = MeshEdgeFromKey(*m_selectedMeshEdges.begin());
+            if (MeshLoopCut(object.mesh, edge.first, edge.second)) {
+                m_history.PushSceneSnapshot(before, scene.Objects());
+                ClearMeshSelection();
+                SetStatus("Inserted a loop cut");
+            } else {
+                SetStatus("Loop Cut needs a quad-based closed loop");
+            }
+        }
+    }
+
+    ImGui::SeparatorText("UV");
+    ImGui::Combo("Planar axis", &m_uvAxis, "X (YZ)\0Y (XZ)\0Z (XY)\0");
+    if (ImGui::Button("Planar UV"))
+        MeshPlanarUV(object.mesh, m_uvAxis, SelectedMeshFaceList());
+    ImGui::SameLine();
+    if (ImGui::Button("Box UV"))
+        MeshBoxUV(object.mesh, SelectedMeshFaceList());
+    ImGui::SameLine();
+    if (ImGui::Button("Reset UV"))
+        MeshResetUV(object.mesh, SelectedMeshFaceList());
+    ImGui::InputFloat2("UV offset", m_uvOffset, "%.3f");
+    ImGui::InputFloat2("UV scale", m_uvScale, "%.3f");
+    ImGui::SliderFloat("UV rotation", &m_uvRotation, -180.0F, 180.0F, "%.1f");
+    if (ImGui::Button("Apply UV Transform")) {
+        MeshTransformFaceUVs(object.mesh, SelectedMeshFaceList(), m_uvOffset[0],
+                             m_uvOffset[1], m_uvScale[0], m_uvScale[1],
+                             m_uvRotation);
+        SetStatus("Applied UV transform");
+    }
+}
+
 void EditorPanels::DrawProperties(Scene& scene)
 {
     bool editActivated = false;
@@ -1442,6 +1992,7 @@ void EditorPanels::DrawProperties(Scene& scene)
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
+    DrawModelingPanel(scene, *object, editActivated, editCommitted);
     ImGui::SeparatorText("Physics");
     ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
     PhysicsProperties& physics = object->physics;

@@ -1,5 +1,6 @@
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/editor/SceneTransform.hpp>
+#include <eg/engine/MeshGeometry.hpp>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -134,6 +135,21 @@ bool LocalBounds(const SceneObject& object, const ModelBoundsProvider& boundsPro
     case ObjectType::Plane:
         boundsMin = {-0.5F, -0.01F, -0.5F};
         boundsMax = {0.5F, 0.01F, 0.5F};
+        return true;
+    case ObjectType::Cone:
+    case ObjectType::Torus:
+    case ObjectType::Pyramid: {
+        const float halfX = (std::max)(object.shape.dimensions.x, 0.001F) * 0.5F;
+        const float halfY = (std::max)(object.shape.dimensions.y, 0.001F) * 0.5F;
+        const float halfZ = (std::max)(object.shape.dimensions.z, 0.001F) * 0.5F;
+        boundsMin = {-halfX, -halfY, -halfZ};
+        boundsMax = {halfX, halfY, halfZ};
+        return true;
+    }
+    case ObjectType::Mesh:
+        if (MeshLocalBounds(object.mesh, boundsMin, boundsMax)) return true;
+        boundsMin = {-0.5F, -0.5F, -0.5F};
+        boundsMax = {0.5F, 0.5F, 0.5F};
         return true;
     case ObjectType::Model:
         if (boundsProvider && boundsProvider(object, boundsMin, boundsMax) &&
@@ -309,6 +325,10 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         switch (object.type) {
         case ObjectType::Cube:
         case ObjectType::Plane:
+        case ObjectType::Cone:
+        case ObjectType::Torus:
+        case ObjectType::Pyramid:
+        case ObjectType::Mesh:
         case ObjectType::Model:
             hit = haveBounds &&
                   RayBox(localOrigin, localDirection,
@@ -500,6 +520,171 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, flo
         object.transform.scale = {scale[0], scale[1], scale[2]};
     }
     return changed;
+}
+
+namespace {
+
+bool PointInPolygon(const float x, const float y,
+                    const std::vector<Vec3>& points)
+{
+    bool inside = false;
+    for (std::size_t i = 0, j = points.size() - 1; i < points.size(); j = i++) {
+        const Vec3& a = points[i];
+        const Vec3& b = points[j];
+        const bool crosses = ((a.y > y) != (b.y > y)) &&
+            (x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x);
+        if (crosses) inside = !inside;
+    }
+    return inside;
+}
+
+float DistanceToSegment(const float x, const float y, const Vec3& a, const Vec3& b)
+{
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float lengthSquared = dx * dx + dy * dy;
+    float t = lengthSquared > 1.0e-6F
+        ? ((x - a.x) * dx + (y - a.y) * dy) / lengthSquared
+        : 0.0F;
+    t = (std::max)(0.0F, (std::min)(1.0F, t));
+    const float px = a.x + dx * t;
+    const float py = a.y + dy * t;
+    return std::sqrt((x - px) * (x - px) + (y - py) * (y - py));
+}
+
+} // namespace
+
+bool SceneViewportRenderer::PickMeshElement(
+    const SceneObject& object, const MeshElementKind kind, const float screenX,
+    const float screenY, const float viewportX, const float viewportY,
+    const float width, const float height, std::uint32_t& elementA,
+    std::uint32_t& elementB) const
+{
+    elementA = 0;
+    elementB = 0;
+    if (object.type != ObjectType::Mesh || object.mesh.Empty() ||
+        width <= 0.0F || height <= 0.0F)
+        return false;
+    const XMMATRIX world = WorldMatrix(object.transform);
+    const auto project = [&](const Vec3& local, Vec3& screen) {
+        XMFLOAT3 transformed{};
+        XMStoreFloat3(&transformed,
+            XMVector3TransformCoord(XMVectorSet(local.x, local.y, local.z, 1.0F), world));
+        return ProjectToScreen({transformed.x, transformed.y, transformed.z},
+                               viewportX, viewportY, width, height, screen);
+    };
+    if (kind == MeshElementKind::Vertex) {
+        float nearest = 12.0F * 12.0F;
+        bool found = false;
+        for (std::size_t index = 0; index < object.mesh.vertices.size(); ++index) {
+            Vec3 screen{};
+            if (!project(object.mesh.vertices[index], screen)) continue;
+            const float dx = screen.x - screenX;
+            const float dy = screen.y - screenY;
+            const float distance = dx * dx + dy * dy;
+            if (distance <= nearest) {
+                nearest = distance;
+                elementA = static_cast<std::uint32_t>(index);
+                found = true;
+            }
+        }
+        return found;
+    }
+    if (kind == MeshElementKind::Edge) {
+        float nearest = 8.0F;
+        bool found = false;
+        for (const MeshEdge& edge : MeshEdges(object.mesh)) {
+            Vec3 a{};
+            Vec3 b{};
+            if (!project(object.mesh.vertices[edge.first], a) ||
+                !project(object.mesh.vertices[edge.second], b))
+                continue;
+            const float distance = DistanceToSegment(screenX, screenY, a, b);
+            if (distance <= nearest) {
+                nearest = distance;
+                elementA = edge.first;
+                elementB = edge.second;
+                found = true;
+            }
+        }
+        return found;
+    }
+    std::vector<Vec3> polygon;
+    float nearest = FLT_MAX;
+    bool found = false;
+    for (std::size_t faceIndex = 0; faceIndex < object.mesh.faces.size(); ++faceIndex) {
+        const MeshFace& face = object.mesh.faces[faceIndex];
+        polygon.clear();
+        bool visible = true;
+        float depth = 0.0F;
+        for (const std::uint32_t vertex : face.indices) {
+            Vec3 screen{};
+            if (!project(object.mesh.vertices[vertex], screen)) {
+                visible = false;
+                break;
+            }
+            polygon.push_back(screen);
+            depth += screen.z;
+        }
+        if (!visible || polygon.size() < 3) continue;
+        depth /= static_cast<float>(polygon.size());
+        if (PointInPolygon(screenX, screenY, polygon) && depth < nearest) {
+            nearest = depth;
+            elementA = static_cast<std::uint32_t>(faceIndex);
+            found = true;
+        }
+    }
+    return found;
+}
+
+bool SceneViewportRenderer::IntersectViewPlane(
+    const float screenX, const float screenY, const Vec3 planePoint,
+    const float viewportX, const float viewportY, const float width,
+    const float height, Vec3& hit) const
+{
+    if (width <= 0.0F || height <= 0.0F) return false;
+    const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
+    const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
+    const XMMATRIX view = XMLoadFloat4x4(&m_view);
+    const XMMATRIX inverseView = XMMatrixInverse(nullptr, view);
+    const XMVECTOR viewDirection = XMVector3Normalize(
+        XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 1.0F, 0.0F));
+    const XMVECTOR viewOrigin = m_orthographic
+        ? XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 0.0F, 1.0F)
+        : XMVectorZero();
+    const XMVECTOR worldOrigin = m_orthographic
+        ? XMVector3TransformCoord(viewOrigin, inverseView)
+        : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
+    const XMVECTOR worldDirection = XMVector3Normalize(
+        XMVector3TransformNormal(viewDirection, inverseView));
+    XMFLOAT3 origin{};
+    XMFLOAT3 direction{};
+    XMFLOAT3 normal{};
+    XMStoreFloat3(&origin, worldOrigin);
+    XMStoreFloat3(&direction, worldDirection);
+    const XMVECTOR cameraForward = XMVector3Normalize(
+        XMVector3TransformNormal(XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F), inverseView));
+    XMStoreFloat3(&normal, cameraForward);
+    const float denominator = direction.x * normal.x + direction.y * normal.y +
+                              direction.z * normal.z;
+    if (std::abs(denominator) < 1.0e-6F) return false;
+    const float distance = ((planePoint.x - origin.x) * normal.x +
+                            (planePoint.y - origin.y) * normal.y +
+                            (planePoint.z - origin.z) * normal.z) / denominator;
+    hit = {origin.x + direction.x * distance, origin.y + direction.y * distance,
+           origin.z + direction.z * distance};
+    return std::isfinite(hit.x) && std::isfinite(hit.y) && std::isfinite(hit.z);
+}
+
+Vec3 SceneViewportRenderer::WorldDeltaToLocal(const SceneObject& object,
+                                              const Vec3 delta) const
+{
+    const XMMATRIX world = WorldMatrix(object.transform);
+    const XMMATRIX inverse = XMMatrixInverse(nullptr, world);
+    XMFLOAT3 local{};
+    XMStoreFloat3(&local, XMVector3TransformNormal(
+        XMVectorSet(delta.x, delta.y, delta.z, 0.0F), inverse));
+    return {local.x, local.y, local.z};
 }
 
 } // namespace eg::editor

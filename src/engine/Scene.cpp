@@ -1,6 +1,8 @@
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/MeshGeometry.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -10,7 +12,9 @@ namespace eg {
 
 std::string_view ObjectTypeName(const ObjectType type)
 {
-    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder", "model"};
+    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane",
+                                          "cylinder", "cone", "torus", "pyramid",
+                                          "mesh", "model"};
     const auto index = static_cast<std::size_t>(type);
     return index < std::size(names) ? names[index] : std::string_view{};
 }
@@ -31,6 +35,8 @@ SceneObject& Scene::AddObject(const ObjectType type)
     object.id = m_nextId++;
     object.type = type;
     object.transform = {}; // Every new object starts at the world origin.
+    object.shape = DefaultShapeParameters(type);
+    if (type == ObjectType::Mesh) object.mesh.revision = NextMeshRevision();
 
     const std::string_view typeName = ObjectTypeName(type);
     if (typeName.empty()) {
@@ -56,6 +62,8 @@ std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
     if (ObjectTypeName(type).empty()) return 0;
     SceneObject prototype;
     prototype.type = type;
+    prototype.shape = DefaultShapeParameters(type);
+    if (type == ObjectType::Mesh) prototype.mesh.revision = NextMeshRevision();
     return FindOrCreateTemplate(prototype);
 }
 

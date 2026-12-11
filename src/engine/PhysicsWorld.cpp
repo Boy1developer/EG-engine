@@ -1,4 +1,5 @@
 #include <eg/engine/PhysicsWorld.hpp>
+#include <eg/engine/MeshGeometry.hpp>
 
 // Jolt.h must come before the other Jolt headers.
 #include <Jolt/Jolt.h>
@@ -81,6 +82,27 @@ JPH::ShapeRefC MakeShape(const SceneObject& object, const PhysicsWorld::BoundsPr
     }
     case ObjectType::Plane:
         return MakeBox(HalfExtent(scale.x), kMinimumHalfExtent, HalfExtent(scale.z));
+    case ObjectType::Cone:
+    case ObjectType::Torus:
+    case ObjectType::Pyramid:
+        return MakeBox(HalfExtent(scale.x * object.shape.dimensions.x),
+                       HalfExtent(scale.y * object.shape.dimensions.y),
+                       HalfExtent(scale.z * object.shape.dimensions.z));
+    case ObjectType::Mesh: {
+        Vec3 low{};
+        Vec3 high{};
+        if (MeshLocalBounds(object.mesh, low, high)) {
+            const JPH::ShapeRefC box = MakeBox(HalfExtent((high.x - low.x) * scale.x),
+                                               HalfExtent((high.y - low.y) * scale.y),
+                                               HalfExtent((high.z - low.z) * scale.z));
+            const JPH::Vec3 centre((low.x + high.x) * 0.5F * scale.x,
+                                   (low.y + high.y) * 0.5F * scale.y,
+                                   (low.z + high.z) * 0.5F * scale.z);
+            return new JPH::RotatedTranslatedShape(
+                centre, JPH::Quat::sIdentity(), box.GetPtr());
+        }
+        break;
+    }
     case ObjectType::Model: {
         Vec3 low{};
         Vec3 high{};

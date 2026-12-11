@@ -14,6 +14,10 @@ enum class ObjectType : std::uint8_t {
     Sphere,
     Plane,
     Cylinder,
+    Cone,
+    Torus,
+    Pyramid,
+    Mesh,
     Model,
     Count,
 };
@@ -27,6 +31,42 @@ struct Vec3 {
     float y = 0.0F;
     float z = 0.0F;
     bool operator==(const Vec3&) const = default;
+};
+
+struct Vec2 {
+    float x = 0.0F;
+    float y = 0.0F;
+    bool operator==(const Vec2&) const = default;
+};
+
+// Procedural shape controls. Dimensions are in local units (before the
+// object transform), sides controls radial resolution and rings controls
+// cross-section resolution (torus/sphere).
+struct ShapeParameters {
+    Vec3 dimensions{1.0F, 1.0F, 1.0F};
+    int sides = 32;
+    int rings = 12;
+    bool operator==(const ShapeParameters&) const = default;
+};
+
+ShapeParameters DefaultShapeParameters(ObjectType type);
+
+// A polygon face. `indices` refer to EditableMesh::vertices and `uvs` stores
+// one texture coordinate per face corner so UV edits stay local to a face.
+struct MeshFace {
+    std::vector<std::uint32_t> indices;
+    std::vector<Vec2> uvs;
+    bool operator==(const MeshFace&) const = default;
+};
+
+// Editable, scene-saved polygon mesh produced from any primitive.
+struct EditableMesh {
+    std::vector<Vec3> vertices;
+    std::vector<MeshFace> faces;
+    // Monotonic identity used by the renderer cache. It changes on every edit.
+    std::uint64_t revision = 0;
+    bool Empty() const { return vertices.empty() || faces.empty(); }
+    bool operator==(const EditableMesh&) const = default;
 };
 
 struct Transform {
@@ -80,6 +120,8 @@ struct SceneObject {
     std::string name;
     std::uint64_t parentId = 0; // Hierarchy grouping; transform values remain world-space.
     Transform transform{};
+    ShapeParameters shape{};
+    EditableMesh mesh; // used by ObjectType::Mesh (and preserved until then)
     PhysicsProperties physics{};
     Material material{}; // used by primitives; models use materialSlots
     // --- Model objects (type == ObjectType::Model) ---

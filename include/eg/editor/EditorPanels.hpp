@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace eg::editor {
@@ -64,6 +65,13 @@ private:
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
     void DrawProperties(Scene& scene);
+    void DrawModelingPanel(Scene& scene, SceneObject& object, bool& editActivated,
+                           bool& editCommitted);
+    void DrawMeshOverlay(const SceneObject& object, SceneViewportRenderer& viewport,
+                         float viewportX, float viewportY, float width, float height);
+    std::vector<std::uint32_t> SelectedMeshVertexList(const SceneObject& object) const;
+    std::vector<std::uint32_t> SelectedMeshFaceList() const;
+    void ClearMeshSelection();
     void SetStatus(std::string message);
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
@@ -92,6 +100,26 @@ private:
     SceneObject m_propertyEditBefore;
     std::uint64_t m_propertyEditObjectId = 0;
     bool m_propertyEditActive = false;
+
+    enum class MeshEditMode { Vertex, Edge, Face };
+    bool m_modelingMode = false;
+    MeshEditMode m_meshEditMode = MeshEditMode::Vertex;
+    std::uint64_t m_meshSelectionObjectId = 0;
+    std::unordered_set<std::uint32_t> m_selectedMeshVertices;
+    std::unordered_set<std::uint64_t> m_selectedMeshEdges;
+    std::unordered_set<std::uint32_t> m_selectedMeshFaces;
+    bool m_meshDragging = false;
+    bool m_meshDragMoved = false;
+    Vec3 m_meshDragStartWorld{};
+    SceneSnapshot m_meshDragBefore;
+    float m_meshExtrudeDistance = 0.25F;
+    float m_meshInsetAmount = 0.10F;
+    float m_meshBevelWidth = 0.05F;
+    float m_meshMoveDelta[3] = {0.0F, 0.0F, 0.0F};
+    int m_uvAxis = 1;
+    float m_uvOffset[2] = {0.0F, 0.0F};
+    float m_uvScale[2] = {1.0F, 1.0F};
+    float m_uvRotation = 0.0F;
     char m_scenePath[260] = "scene.egscene";
     std::string m_status;
     std::deque<std::string> m_consoleMessages;
@@ -101,6 +129,13 @@ private:
     int m_pendingMaterialSlot = -1; // -1: primitive material; >= 0: model slot
     ModelCache m_modelCache;
     std::unordered_set<std::string> m_reportedMissingModels;
+    // Generated geometry uploads (primitives and editable meshes) keyed by
+    // object id so stale GPU meshes are released when geometry changes.
+    struct SceneMeshUpload {
+        std::string key;
+        eg::render::MeshHandle handle = eg::render::InvalidMeshHandle;
+    };
+    std::unordered_map<std::uint64_t, SceneMeshUpload> m_sceneMeshUploads;
     ModelImportDialog m_importDialog;
     int m_pendingImportMaterialSlot = -1;
     bool m_showViewportGrid = true;

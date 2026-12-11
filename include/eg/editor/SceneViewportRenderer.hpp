@@ -53,6 +53,20 @@ public:
                     bool snapEnabled, float moveSnap, float rotateSnap, float scaleSnap);
     bool IsViewGizmoHovered() const { return m_viewGizmoHovered; }
 
+    enum class MeshElementKind { Vertex, Edge, Face };
+
+    // Picks the closest mesh element under the cursor (screen-space). Edges
+    // return both endpoint indices and faces return the face index.
+    bool PickMeshElement(const SceneObject& object, MeshElementKind kind,
+                         float screenX, float screenY, float viewportX,
+                         float viewportY, float width, float height,
+                         std::uint32_t& elementA, std::uint32_t& elementB) const;
+    // Intersects the cursor ray with the camera-facing plane through `point`.
+    bool IntersectViewPlane(float screenX, float screenY, Vec3 planePoint,
+                            float viewportX, float viewportY, float width,
+                            float height, Vec3& hit) const;
+    Vec3 WorldDeltaToLocal(const SceneObject& object, Vec3 delta) const;
+
 private:
     DirectX::XMFLOAT4X4 m_view{};
     DirectX::XMFLOAT4X4 m_projection{};

@@ -426,6 +426,35 @@ bool ReadVec3(const JsonValue::Object& object, const std::string_view key, Vec3&
     return true;
 }
 
+bool ReadVec2Value(const JsonValue& value, Vec2& result)
+{
+    const auto* array = std::get_if<JsonValue::Array>(&value.value);
+    if (array == nullptr || array->size() != 2) return false;
+    std::array<float, 2> components{};
+    for (std::size_t i = 0; i < components.size(); ++i) {
+        const auto* number = std::get_if<double>(&(*array)[i].value);
+        if (number == nullptr || !std::isfinite(*number) ||
+            *number < -std::numeric_limits<float>::max() ||
+            *number > std::numeric_limits<float>::max()) return false;
+        components[i] = static_cast<float>(*number);
+        if (!std::isfinite(components[i])) return false;
+    }
+    result = {components[0], components[1]};
+    return true;
+}
+
+bool ReadIndexValue(const JsonValue& value, std::uint32_t& result,
+                    const std::uint32_t maximum)
+{
+    const auto* number = std::get_if<double>(&value.value);
+    if (number == nullptr || !std::isfinite(*number) || *number < 0.0 ||
+        *number > static_cast<double>(maximum) ||
+        std::floor(*number) != *number)
+        return false;
+    result = static_cast<std::uint32_t>(*number);
+    return true;
+}
+
 bool ReadMaterialObject(const JsonValue::Object& material, Material& result,
                         const std::uint64_t formatVersion)
 {
@@ -550,6 +579,105 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
                 return false;
         }
     }
+
+    // Shape and editable-mesh data are optional so older documents still load.
+    const JsonValue* shapeValue = Find(*object, "shape");
+    if (shapeValue != nullptr) {
+        const auto* shape = std::get_if<JsonValue::Object>(&shapeValue->value);
+        if (shape == nullptr) return false;
+        if (!ReadVec3(*shape, "dimensions", result.shape.dimensions)) return false;
+        std::uint32_t sides = 32;
+        std::uint32_t rings = 12;
+        const JsonValue* sidesValue = Find(*shape, "sides");
+        const JsonValue* ringsValue = Find(*shape, "rings");
+        if (sidesValue == nullptr || ringsValue == nullptr ||
+            !ReadIndexValue(*sidesValue, sides, 256) ||
+            !ReadIndexValue(*ringsValue, rings, 256) ||
+            sides < 3 || rings < 3 ||
+            result.shape.dimensions.x < 0.001F || result.shape.dimensions.y < 0.001F ||
+            result.shape.dimensions.z < 0.001F ||
+            result.shape.dimensions.x > 10000.0F || result.shape.dimensions.y > 10000.0F ||
+            result.shape.dimensions.z > 10000.0F)
+            return false;
+        result.shape.sides = static_cast<int>(sides);
+        result.shape.rings = static_cast<int>(rings);
+    }
+
+    const JsonValue* meshValue = Find(*object, "mesh");
+    if (meshValue != nullptr) {
+        const auto* meshObject = std::get_if<JsonValue::Object>(&meshValue->value);
+        if (meshObject == nullptr) return false;
+        std::string revisionText;
+        if (Find(*meshObject, "revision") != nullptr) {
+            if (!ReadString(*meshObject, "revision", revisionText)) return false;
+            const auto [revisionPtr, revisionError] = std::from_chars(
+                revisionText.data(), revisionText.data() + revisionText.size(),
+                result.mesh.revision);
+            if (revisionError != std::errc{} ||
+                revisionPtr != revisionText.data() + revisionText.size())
+                return false;
+        }
+        const JsonValue* verticesValue = Find(*meshObject, "vertices");
+        const auto* vertices = verticesValue == nullptr ? nullptr
+            : std::get_if<JsonValue::Array>(&verticesValue->value);
+        const JsonValue* facesValue = Find(*meshObject, "faces");
+        const auto* faces = facesValue == nullptr ? nullptr
+            : std::get_if<JsonValue::Array>(&facesValue->value);
+        if (vertices == nullptr || faces == nullptr ||
+            vertices->size() > 200000 || faces->size() > 200000)
+            return false;
+        result.mesh.vertices.reserve(vertices->size());
+        for (const JsonValue& vertexValue : *vertices) {
+            const auto* vertex = std::get_if<JsonValue::Array>(&vertexValue.value);
+            if (vertex == nullptr || vertex->size() != 3) return false;
+            std::array<float, 3> components{};
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                const auto* number = std::get_if<double>(&(*vertex)[axis].value);
+                if (number == nullptr || !std::isfinite(*number) ||
+                    *number < -std::numeric_limits<float>::max() ||
+                    *number > std::numeric_limits<float>::max())
+                    return false;
+                components[axis] = static_cast<float>(*number);
+            }
+            result.mesh.vertices.push_back(
+                {components[0], components[1], components[2]});
+        }
+        result.mesh.faces.reserve(faces->size());
+        if (result.mesh.vertices.empty() && !faces->empty()) return false;
+        for (const JsonValue& faceValue : *faces) {
+            const auto* faceObject = std::get_if<JsonValue::Object>(&faceValue.value);
+            if (faceObject == nullptr) return false;
+            const JsonValue* indicesValue = Find(*faceObject, "indices");
+            const auto* indices = indicesValue == nullptr ? nullptr
+                : std::get_if<JsonValue::Array>(&indicesValue->value);
+            if (indices == nullptr || indices->size() < 3 || indices->size() > 512)
+                return false;
+            MeshFace face;
+            face.indices.reserve(indices->size());
+            const std::uint32_t maximumIndex =
+                static_cast<std::uint32_t>(result.mesh.vertices.size() - 1);
+            for (const JsonValue& indexValue : *indices) {
+                std::uint32_t index = 0;
+                if (!ReadIndexValue(indexValue, index, maximumIndex))
+                    return false;
+                face.indices.push_back(index);
+            }
+            const JsonValue* uvsValue = Find(*faceObject, "uvs");
+            if (uvsValue != nullptr) {
+                const auto* uvs = std::get_if<JsonValue::Array>(&uvsValue->value);
+                if (uvs == nullptr || uvs->size() != face.indices.size()) return false;
+                face.uvs.reserve(uvs->size());
+                for (const JsonValue& uvValue : *uvs) {
+                    Vec2 uv;
+                    if (!ReadVec2Value(uvValue, uv)) return false;
+                    face.uvs.push_back(uv);
+                }
+            } else {
+                face.uvs.assign(face.indices.size(), Vec2{});
+            }
+            result.mesh.faces.push_back(std::move(face));
+        }
+    }
     return true;
 }
 
@@ -670,7 +798,42 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
     if (!WriteVec3(stream, object.physics.linearVelocity)) return false;
     stream << ", \"angularVelocity\": ";
     if (!WriteVec3(stream, object.physics.angularVelocity)) return false;
-    stream << "}}";
+    stream << "}, \"shape\": {\"dimensions\": ";
+    if (!WriteVec3(stream, object.shape.dimensions)) {
+        SetError(error, "Scene contains invalid shape dimensions.");
+        return false;
+    }
+    stream << ", \"sides\": " << object.shape.sides << ", \"rings\": "
+           << object.shape.rings << "}, \"mesh\": {\"revision\": \""
+           << object.mesh.revision << "\", \"vertices\": [";
+    for (std::size_t index = 0; index < object.mesh.vertices.size(); ++index) {
+        if (index != 0) stream.put(',');
+        if (!WriteVec3(stream, object.mesh.vertices[index])) {
+            SetError(error, "Scene contains a non-finite mesh vertex.");
+            return false;
+        }
+    }
+    stream << "], \"faces\": [";
+    for (std::size_t faceIndex = 0; faceIndex < object.mesh.faces.size(); ++faceIndex) {
+        if (faceIndex != 0) stream.put(',');
+        const MeshFace& face = object.mesh.faces[faceIndex];
+        stream << "{\"indices\": [";
+        for (std::size_t corner = 0; corner < face.indices.size(); ++corner) {
+            if (corner != 0) stream.put(',');
+            stream << face.indices[corner];
+        }
+        stream << "], \"uvs\": [";
+        for (std::size_t corner = 0; corner < face.uvs.size(); ++corner) {
+            if (corner != 0) stream.put(',');
+            stream.put('[');
+            if (!WriteFloat(stream, face.uvs[corner].x)) return false;
+            stream.put(',');
+            if (!WriteFloat(stream, face.uvs[corner].y)) return false;
+            stream.put(']');
+        }
+        stream << "]}";
+    }
+    stream << "]}}";
     return static_cast<bool>(stream);
 }
 
