@@ -1795,6 +1795,17 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         sliderNumeric("Strength##normal", material.normalScale, 0.0F, 2.0F,
                       "Normal map strength");
+        // Main-map UV transform for the basic textures above (albedo,
+        // normal, ORM/metallic/roughness/AO, specular, clear-coat maps);
+        // one shared set, already wired through the UvMain uniform.
+        numericField("Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F,
+                     "%.3f", "Repeats of the main maps horizontally");
+        numericField("Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F,
+                     "%.3f", "Repeats of the main maps vertically");
+        numericField("Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F,
+                     "%.3f", "Main map UV shift horizontally");
+        numericField("Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F,
+                     "%.3f", "Main map UV shift vertically");
 
         const bool surfaceActive = material.surfaceType != defaults.surfaceType ||
             material.renderFace != defaults.renderFace ||
@@ -1911,19 +1922,11 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             }
         });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
-        const bool uvActive = material.mainTilingU != defaults.mainTilingU ||
-            material.mainTilingV != defaults.mainTilingV ||
-            material.mainOffsetU != defaults.mainOffsetU ||
-            material.mainOffsetV != defaults.mainOffsetV ||
-            material.emissiveTilingU != defaults.emissiveTilingU ||
+        const bool uvActive = material.emissiveTilingU != defaults.emissiveTilingU ||
             material.emissiveTilingV != defaults.emissiveTilingV ||
             material.emissiveOffsetU != defaults.emissiveOffsetU ||
             material.emissiveOffsetV != defaults.emissiveOffsetV || material.triplanar;
         groupSection("UV", uvActive, [&] {
-                material.mainTilingU = defaults.mainTilingU;
-                material.mainTilingV = defaults.mainTilingV;
-                material.mainOffsetU = defaults.mainOffsetU;
-                material.mainOffsetV = defaults.mainOffsetV;
                 material.emissiveTilingU = defaults.emissiveTilingU;
                 material.emissiveTilingV = defaults.emissiveTilingV;
                 material.emissiveOffsetU = defaults.emissiveOffsetU;
@@ -1931,14 +1934,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 material.triplanar = defaults.triplanar;
                 material.triplanarSharpness = defaults.triplanarSharpness;
             }, [&] {
-            numericField("Main Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F,
-                         "%.3f", "Repeats of the main maps horizontally");
-            numericField("Main Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F,
-                         "%.3f", "Repeats of the main maps vertically");
-            numericField("Main Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F,
-                         "%.3f", "Main map UV shift horizontally");
-            numericField("Main Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F,
-                         "%.3f", "Main map UV shift vertically");
+            // Main-map tiling/offset live in the main block with the basic
+            // textures; this group keeps only emissive UV + triplanar.
             numericField("Emissive Tiling X", material.emissiveTilingU, 0.1F, -10000.0F,
                          10000.0F, "%.3f", "Repeats of the emissive map horizontally");
             numericField("Emissive Tiling Y", material.emissiveTilingV, 0.1F, -10000.0F,
