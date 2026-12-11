@@ -1462,16 +1462,37 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                         ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0F));
     ImGui::SeparatorText("Material");
     bool clearedTexture = false;
-    const auto textureSlot = [this, object, &clearedTexture, &renderer](
+    // Place controls after a fixed label column measured from the row's own
+    // start (including the TreeNode indent inside open groups). A fixed
+    // absolute SameLine(92) ignored that indent, so long labels inside
+    // groups ("Detail Albedo", "Normal Strength", ...) overlapped the
+    // control that followed them at narrow panel widths.
+    const auto alignControlsAfterLabel = [&](const float rowStartX, const float totalAvail,
+                                             const char* displayLabel) {
+        const float labelWidth = ImGui::CalcTextSize(displayLabel).x;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        float columnWidth = (std::min)(110.0F, (std::max)(totalAvail * 0.45F, 72.0F));
+        // Never let the column be narrower than the label itself (up to
+        // 55% of the row), so no label can run under its control.
+        columnWidth = (std::max)(
+            columnWidth,
+            (std::min)(labelWidth + spacing, (std::max)(totalAvail * 0.55F, 72.0F)));
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(rowStartX + columnWidth);
+    };
+    const auto textureSlot = [this, object, &clearedTexture, &renderer,
+                              &alignControlsAfterLabel](
                                  const char* label, const char* id, std::string& path,
                                  const FileDialogPurpose purpose, const int slotIndex,
                                  const std::string& sourceFile, const bool srgb,
                                  const char* tip = nullptr) {
         ImGui::PushID(id);
+        const float rowStartX = ImGui::GetCursorPosX();
+        const float totalAvail = ImGui::GetContentRegionAvail().x;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
         if (tip != nullptr && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
-        ImGui::SameLine(92.0F);
+        alignControlsAfterLabel(rowStartX, totalAvail, label);
         // Responsive row: budget the filename text from the actually
         // available panel width so it truncates instead of overlapping
         // the buttons, which stay anchored to the right edge at any
@@ -1561,10 +1582,12 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         ImGui::PushID(label);
         const std::string displayLabel =
             std::string(label).substr(0, std::string(label).find("##"));
+        const float rowStartX = ImGui::GetCursorPosX();
+        const float totalAvail = ImGui::GetContentRegionAvail().x;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(displayLabel.c_str());
         bool hovered = ImGui::IsItemHovered();
-        ImGui::SameLine(92.0F);
+        alignControlsAfterLabel(rowStartX, totalAvail, displayLabel.c_str());
         const float availableWidth = ImGui::GetContentRegionAvail().x;
         const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
         float inputWidth = (std::min)(availableWidth * 0.34F, 76.0F);
@@ -1574,7 +1597,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             inputWidth = (std::max)(availableWidth - sliderWidth - itemSpacing, 24.0F);
         }
         ImGui::SetNextItemWidth(sliderWidth);
-        ImGui::SliderFloat("##slider", &value, minimum, maximum, "%.2f");
+        // Blank format: the numeric box beside the slider shows the value.
+        ImGui::SliderFloat("##slider", &value, minimum, maximum, " ");
         hovered |= ImGui::IsItemHovered();
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
@@ -1596,10 +1620,12 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                                       const bool slotDisabled, const char* tip = nullptr) {
         (void)sourceFile;
         ImGui::PushID(label);
+        const float rowStartX = ImGui::GetCursorPosX();
+        const float totalAvail = ImGui::GetContentRegionAvail().x;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
         bool hovered = ImGui::IsItemHovered();
-        ImGui::SameLine(92.0F);
+        alignControlsAfterLabel(rowStartX, totalAvail, label);
         const float availableWidth = ImGui::GetContentRegionAvail().x;
         const float framePaddingX2 = ImGui::GetStyle().FramePadding.x * 2.0F;
         const float itemSpacing = ImGui::GetStyle().ItemSpacing.x;
@@ -1617,7 +1643,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             inputWidth = (std::max)(controlsWidth - sliderWidth - itemSpacing, 24.0F);
         }
         ImGui::SetNextItemWidth(sliderWidth);
-        ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, "%.2f");
+        // Blank format: the numeric box beside the slider shows the value.
+        ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, " ");
         hovered |= ImGui::IsItemHovered();
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
