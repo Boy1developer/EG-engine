@@ -38,7 +38,7 @@ Right now it's a scene editor with a renderer, PBR materials, FBX import and a b
 **Models and materials**
 - Import static `.fbx` files with a live PBR preview. Right-click the object list, then Add Object > 3D Model. You can set the name, size and rotation, swap individual material slots, and Apply to place it at the origin
 - Reopen an imported model later with **Edit Object**, or edit its material slots straight from Properties
-- Extended PBR shading (metallic/specular workflows, GGX Cook-Torrance, normal/detail maps, clear coat, anisotropy, sheen, parallax, triplanar, per-map UV tiling) with ACES tone mapping and mipmaps
+- Extended PBR shading (metallic/specular workflows, GGX Cook-Torrance, normal/detail maps, clear coat, anisotropy, sheen, parallax, triplanar, per-map UV tiling) with ACES tone mapping and mipmaps; surface types (Opaque/Cutout/Fade/Transparent premultiplied) with per-material face culling and back-to-front transparent sorting
 - `.egmat` material files, **Replace Material** for swapping in a single image, and an **X** button on each texture slot to clear it
 - Imported FBX files and textures are copied to `assets/models/` next to the scene
 
