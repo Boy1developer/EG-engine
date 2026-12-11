@@ -60,6 +60,8 @@ struct Vertex {
     XMFLOAT3 position;
     XMFLOAT3 normal;
     XMFLOAT2 uv;
+    XMFLOAT3 tangent{};
+    XMFLOAT3 bitangent{};
 };
 
 struct SceneConstants {
@@ -72,6 +74,17 @@ struct MaterialConstants {
     XMFLOAT4 baseColorMetallic;
     XMFLOAT4 emissiveRoughness;
     XMFLOAT4 surfaceOptions;
+    XMFLOAT4 uvMain;
+    XMFLOAT4 uvEmissive;
+    XMFLOAT4 uvDetail;
+    XMFLOAT4 surfaceModes;
+    XMFLOAT4 specularOptions;
+    XMFLOAT4 ormChannels;
+    XMFLOAT4 featureFlags;
+    XMFLOAT4 clearCoat;
+    XMFLOAT4 sheen;
+    XMFLOAT4 specularParams;
+    XMFLOAT4 miscParams;
 };
 
 struct FrameConstants {
@@ -227,6 +240,111 @@ void BuildCapsule(std::vector<Vertex>& vertices, std::vector<Uint32>& indices)
     }
 }
 
+// Generates per-vertex tangents/bitangents from positions and UVs
+// (Lengyel accumulation over triangles, orthogonalized against the
+// vertex normal). Applied to every mesh in CreateMesh so primitives and
+// imported models share the same tangent-space normal mapping path;
+// degenerate UV islands fall back to an arbitrary orthogonal axis.
+void ComputeTangents(std::vector<Vertex>& vertices, const std::vector<Uint32>& indices)
+{
+    struct Accumulator {
+        float tx = 0.0F, ty = 0.0F, tz = 0.0F;
+        float bx = 0.0F, by = 0.0F, bz = 0.0F;
+    };
+    std::vector<Accumulator> accumulators(vertices.size());
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const Uint32 idx[3] = {indices[i], indices[i + 1], indices[i + 2]};
+        if (idx[0] >= vertices.size() || idx[1] >= vertices.size() ||
+            idx[2] >= vertices.size())
+            continue;
+        const Vertex& v0 = vertices[idx[0]];
+        const Vertex& v1 = vertices[idx[1]];
+        const Vertex& v2 = vertices[idx[2]];
+        const float e1x = v1.position.x - v0.position.x;
+        const float e1y = v1.position.y - v0.position.y;
+        const float e1z = v1.position.z - v0.position.z;
+        const float e2x = v2.position.x - v0.position.x;
+        const float e2y = v2.position.y - v0.position.y;
+        const float e2z = v2.position.z - v0.position.z;
+        const float du1 = v1.uv.x - v0.uv.x;
+        const float dv1 = v1.uv.y - v0.uv.y;
+        const float du2 = v2.uv.x - v0.uv.x;
+        const float dv2 = v2.uv.y - v0.uv.y;
+        const float determinant = du1 * dv2 - du2 * dv1;
+        if (std::abs(determinant) < 1.0e-8F) continue;
+        const float scale = 1.0F / determinant;
+        const float tx = (e1x * dv2 - e2x * dv1) * scale;
+        const float ty = (e1y * dv2 - e2y * dv1) * scale;
+        const float tz = (e1z * dv2 - e2z * dv1) * scale;
+        const float bx = (e2x * du1 - e1x * du2) * scale;
+        const float by = (e2y * du1 - e1y * du2) * scale;
+        const float bz = (e2z * du1 - e1z * du2) * scale;
+        for (const Uint32 index : idx) {
+            Accumulator& acc = accumulators[index];
+            acc.tx += tx;
+            acc.ty += ty;
+            acc.tz += tz;
+            acc.bx += bx;
+            acc.by += by;
+            acc.bz += bz;
+        }
+    }
+    const auto lengthOf = [](const float x, const float y, const float z) {
+        return std::sqrt(x * x + y * y + z * z);
+    };
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        Vertex& vertex = vertices[i];
+        float nx = vertex.normal.x;
+        float ny = vertex.normal.y;
+        float nz = vertex.normal.z;
+        const float normalLength = lengthOf(nx, ny, nz);
+        if (normalLength < 1.0e-8F) {
+            nx = 0.0F;
+            ny = 1.0F;
+            nz = 0.0F;
+        } else {
+            nx /= normalLength;
+            ny /= normalLength;
+            nz /= normalLength;
+        }
+        Accumulator& acc = accumulators[i];
+        float tx = acc.tx - nx * (acc.tx * nx + acc.ty * ny + acc.tz * nz);
+        float ty = acc.ty - ny * (acc.tx * nx + acc.ty * ny + acc.tz * nz);
+        float tz = acc.tz - nz * (acc.tx * nx + acc.ty * ny + acc.tz * nz);
+        if (lengthOf(tx, ty, tz) < 1.0e-6F) {
+            const float ax = std::abs(nx) <= std::abs(ny) && std::abs(nx) <= std::abs(nz)
+                ? 1.0F
+                : 0.0F;
+            const float ay = std::abs(ny) < std::abs(nx) && std::abs(ny) <= std::abs(nz)
+                ? 1.0F
+                : 0.0F;
+            const float az = (ax == 0.0F && ay == 0.0F) ? 1.0F : 0.0F;
+            const float d = ax * nx + ay * ny + az * nz;
+            tx = ax - nx * d;
+            ty = ay - ny * d;
+            tz = az - nz * d;
+        }
+        const float tangentLength = std::max(lengthOf(tx, ty, tz), 1.0e-8F);
+        tx /= tangentLength;
+        ty /= tangentLength;
+        tz /= tangentLength;
+        float bx = acc.bx - nx * (acc.bx * nx + acc.by * ny + acc.bz * nz) -
+            tx * (acc.bx * tx + acc.by * ty + acc.bz * tz);
+        float by = acc.by - ny * (acc.bx * nx + acc.by * ny + acc.bz * nz) -
+            ty * (acc.bx * tx + acc.by * ty + acc.bz * tz);
+        float bz = acc.bz - nz * (acc.bx * nx + acc.by * ny + acc.bz * nz) -
+            tz * (acc.bx * tx + acc.by * ty + acc.bz * tz);
+        if (lengthOf(bx, by, bz) < 1.0e-6F) {
+            bx = ny * tz - nz * ty;
+            by = nz * tx - nx * tz;
+            bz = nx * ty - ny * tx;
+        }
+        const float bitangentLength = std::max(lengthOf(bx, by, bz), 1.0e-8F);
+        vertex.tangent = {tx, ty, tz};
+        vertex.bitangent = {bx / bitangentLength, by / bitangentLength, bz / bitangentLength};
+    }
+}
+
 bool CreateMesh(IRenderDevice* device, const std::vector<Vertex>& vertices,
                 const std::vector<Uint32>& indices, MeshData& mesh)
 {
@@ -234,10 +352,12 @@ bool CreateMesh(IRenderDevice* device, const std::vector<Vertex>& vertices,
     vertexDesc.Name = "Scene vertex buffer";
     if (vertices.empty() || indices.empty())
         return false;
-    vertexDesc.Size = static_cast<Uint64>(vertices.size() * sizeof(Vertex));
+    std::vector<Vertex> tangentsReady = vertices;
+    ComputeTangents(tangentsReady, indices);
+    vertexDesc.Size = static_cast<Uint64>(tangentsReady.size() * sizeof(Vertex));
     vertexDesc.BindFlags = BIND_VERTEX_BUFFER;
     vertexDesc.Usage = USAGE_IMMUTABLE;
-    const BufferData vertexData{vertices.data(), vertexDesc.Size};
+    const BufferData vertexData{tangentsReady.data(), vertexDesc.Size};
     device->CreateBuffer(vertexDesc, &vertexData, &mesh.vertices);
     if (!mesh.vertices)
         return false;
@@ -283,6 +403,8 @@ public:
     RefCntAutoPtr<ITexture> defaultNormalTexture;
     RefCntAutoPtr<ITexture> defaultOrmTexture;
     RefCntAutoPtr<ITexture> defaultEmissiveTexture;
+    RefCntAutoPtr<ITexture> defaultWhiteTexture;
+    RefCntAutoPtr<ITexture> defaultBlackTexture;
     struct CachedTexture {
         std::string key;
         RefCntAutoPtr<ITexture> texture;
@@ -302,7 +424,7 @@ public:
     MeshHandle nextMeshHandle = 1;
     struct MaterialBinding {
         RefCntAutoPtr<IShaderResourceBinding> resources;
-        std::array<TextureHandle, 4> textures{};
+        std::array<TextureHandle, 11> textures{};
     };
     std::unordered_map<std::string, MaterialBinding> materialBindings;
     RefCntAutoPtr<ITexture> viewportColor;
@@ -381,6 +503,8 @@ public:
             {"ATTRIB", 0, 0, 3, VT_FLOAT32, False},
             {"ATTRIB", 1, 0, 3, VT_FLOAT32, False},
             {"ATTRIB", 2, 0, 2, VT_FLOAT32, False},
+            {"ATTRIB", 3, 0, 3, VT_FLOAT32, False},
+            {"ATTRIB", 4, 0, 3, VT_FLOAT32, False},
         };
         GraphicsPipelineStateCreateInfo pipelineInfo;
         pipelineInfo.PSODesc.Name = "EG Diligent scene pipeline";
@@ -390,7 +514,7 @@ public:
         pipelineInfo.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         pipelineInfo.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_BACK;
         pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = layout;
-        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 3;
+        pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 5;
         pipelineInfo.pVS = newVertexShader;
         pipelineInfo.pPS = newPixelShader;
         pipelineInfo.PSODesc.ResourceLayout.DefaultVariableType = SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
@@ -399,6 +523,13 @@ public:
             {SHADER_TYPE_PIXEL, "NormalTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
             {SHADER_TYPE_PIXEL, "OrmTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
             {SHADER_TYPE_PIXEL, "EmissiveTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "HeightTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "SpecularTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "DetailMaskTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "DetailAlbedoTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "DetailNormalTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ClearCoatMaskTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
+            {SHADER_TYPE_PIXEL, "ClearCoatRoughnessTexture", SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE},
         };
         pipelineInfo.PSODesc.ResourceLayout.NumVariables =
             static_cast<Uint32>(std::size(textureVariables));
@@ -437,12 +568,22 @@ public:
             return false;
         }
         constexpr const char* textureNames[] = {
-            "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture"};
+            "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture",
+            "HeightTexture", "SpecularTexture", "DetailMaskTexture",
+            "DetailAlbedoTexture", "DetailNormalTexture", "ClearCoatMaskTexture",
+            "ClearCoatRoughnessTexture"};
         ITextureView* defaultViews[] = {
             defaultAlbedoTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultOrmTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
-            defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
+            defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultBlackTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
         for (std::size_t index = 0; index < std::size(textureNames); ++index) {
             IShaderResourceVariable* textureVariable = newSceneResources->GetVariableByName(
                 SHADER_TYPE_PIXEL, textureNames[index]);
@@ -599,7 +740,10 @@ public:
     {
         const std::string_view paths[] = {material.sourceFile, material.albedoMap,
             material.normalMap, material.ormMap, material.roughnessMap,
-            material.metallicMap, material.aoMap, material.emissiveMap};
+            material.metallicMap, material.aoMap, material.emissiveMap,
+            material.heightMap, material.specularMap, material.detailMaskMap,
+            material.detailAlbedoMap, material.detailNormalMap,
+            material.clearCoatMaskMap, material.clearCoatRoughnessMap};
         std::string key;
         for (const std::string_view path : paths) {
             key += std::to_string(path.size());
@@ -646,12 +790,22 @@ public:
         pipeline->CreateShaderResourceBinding(&binding.resources, true);
         if (!binding.resources) return sceneResources;
         constexpr const char* variableNames[] = {
-            "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture"};
+            "AlbedoTexture", "NormalTexture", "OrmTexture", "EmissiveTexture",
+            "HeightTexture", "SpecularTexture", "DetailMaskTexture",
+            "DetailAlbedoTexture", "DetailNormalTexture", "ClearCoatMaskTexture",
+            "ClearCoatRoughnessTexture"};
         ITextureView* defaultViews[] = {
             defaultAlbedoTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultOrmTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
-            defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
+            defaultEmissiveTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultBlackTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
+            defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
         const auto loadTexture = [this, &material, &binding](const std::string& texturePath,
                                                              const bool srgb,
                                                              const std::size_t handleIndex) {
@@ -668,7 +822,10 @@ public:
             return binding.textures[handleIndex] == InvalidTextureHandle
                 ? nullptr : static_cast<ITextureView*>(TextureView(binding.textures[handleIndex]));
         };
-        ITextureView* views[] = {defaultViews[0], defaultViews[1], defaultViews[2], defaultViews[3]};
+        ITextureView* views[] = {defaultViews[0], defaultViews[1], defaultViews[2],
+                                 defaultViews[3], defaultViews[4], defaultViews[5],
+                                 defaultViews[6], defaultViews[7], defaultViews[8],
+                                 defaultViews[9], defaultViews[10]};
         if (ITextureView* view = loadTexture(material.albedoMap, true, 0)) views[0] = view;
         if (ITextureView* view = loadTexture(material.normalMap, false, 1)) views[1] = view;
         if (!material.ormMap.empty()) {
@@ -705,6 +862,13 @@ public:
             }
         }
         if (ITextureView* view = loadTexture(material.emissiveMap, true, 3)) views[3] = view;
+        if (ITextureView* view = loadTexture(material.heightMap, false, 4)) views[4] = view;
+        if (ITextureView* view = loadTexture(material.specularMap, false, 5)) views[5] = view;
+        if (ITextureView* view = loadTexture(material.detailMaskMap, false, 6)) views[6] = view;
+        if (ITextureView* view = loadTexture(material.detailAlbedoMap, true, 7)) views[7] = view;
+        if (ITextureView* view = loadTexture(material.detailNormalMap, false, 8)) views[8] = view;
+        if (ITextureView* view = loadTexture(material.clearCoatMaskMap, false, 9)) views[9] = view;
+        if (ITextureView* view = loadTexture(material.clearCoatRoughnessMap, false, 10)) views[10] = view;
         for (std::size_t index = 0; index < std::size(variableNames); ++index) {
             IShaderResourceVariable* variable = binding.resources->GetVariableByName(
                 SHADER_TYPE_PIXEL, variableNames[index]);
@@ -756,7 +920,11 @@ public:
             !CreateDefaultTexture("EG default ORM", {255, 255, 255, 255},
                                   TEX_FORMAT_RGBA8_UNORM, defaultOrmTexture) ||
             !CreateDefaultTexture("EG default emissive", {255, 255, 255, 255},
-                                  TEX_FORMAT_RGBA8_UNORM_SRGB, defaultEmissiveTexture)) {
+                                  TEX_FORMAT_RGBA8_UNORM_SRGB, defaultEmissiveTexture) ||
+            !CreateDefaultTexture("EG default white", {255, 255, 255, 255},
+                                  TEX_FORMAT_RGBA8_UNORM, defaultWhiteTexture) ||
+            !CreateDefaultTexture("EG default black", {0, 0, 0, 255},
+                                  TEX_FORMAT_RGBA8_UNORM, defaultBlackTexture)) {
             initializationError = L"Diligent could not create default PBR material resources.";
             return false;
         }
@@ -1282,7 +1450,41 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
             materialConstants.emissiveRoughness = {material.emissive.x, material.emissive.y,
                 material.emissive.z, material.roughness};
             materialConstants.surfaceOptions = {material.normalScale,
-                material.occlusionStrength, 0.0F, 0.0F};
+                material.occlusionStrength, material.opacity, material.alphaCutoff};
+            materialConstants.uvMain = {material.mainTilingU, material.mainTilingV,
+                material.mainOffsetU, material.mainOffsetV};
+            materialConstants.uvEmissive = {material.emissiveTilingU, material.emissiveTilingV,
+                material.emissiveOffsetU, material.emissiveOffsetV};
+            materialConstants.uvDetail = {material.detailTilingU, material.detailTilingV,
+                material.detailOffsetU, material.detailOffsetV};
+            materialConstants.surfaceModes = {
+                static_cast<float>(static_cast<int>(material.surfaceType)),
+                static_cast<float>(static_cast<int>(material.workflow)),
+                static_cast<float>(static_cast<int>(material.smoothnessSource)),
+                material.invertSmoothness ? 1.0F : 0.0F};
+            materialConstants.specularOptions = {material.ior,
+                material.specularHighlights ? 1.0F : 0.0F,
+                material.environmentReflections ? 1.0F : 0.0F, material.heightScale};
+            materialConstants.ormChannels = {static_cast<float>(material.aoChannel),
+                static_cast<float>(material.roughnessChannel),
+                static_cast<float>(material.metallicChannel),
+                material.triplanar ? 1.0F : 0.0F};
+            materialConstants.featureFlags = {
+                material.heightMap.empty() ? 0.0F : 1.0F,
+                (material.detailMaskMap.empty() && material.detailAlbedoMap.empty() &&
+                 material.detailNormalMap.empty())
+                    ? 0.0F
+                    : 1.0F,
+                material.clearCoatMaskMap.empty() ? 0.0F : 1.0F,
+                material.triplanarSharpness};
+            materialConstants.clearCoat = {material.clearCoat, material.clearCoatSmoothness,
+                material.anisotropy, material.anisotropyRotation};
+            materialConstants.sheen = {material.sheenColor.x, material.sheenColor.y,
+                material.sheenColor.z, material.sheenRoughness};
+            materialConstants.specularParams = {material.specularColor.x,
+                material.specularColor.y, material.specularColor.z, material.transmission};
+            materialConstants.miscParams = {material.detailNormalScale, material.thickness,
+                material.emissionIntensity, material.emissionEnabled ? 1.0F : 0.0F};
             m_impl->context->UpdateBuffer(m_impl->materialConstants, 0,
                                           sizeof(materialConstants), &materialConstants,
                                           RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
