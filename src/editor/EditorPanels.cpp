@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace eg::editor {
@@ -734,7 +735,17 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::TextWrapped("Right-click to add an object");
     ImGui::TextWrapped("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
-    const auto drawTree = [this, &scene](auto&& self, const std::uint64_t parentId,
+    // One row per Library master here: the first instance (in scene
+    // order) stands for the group and carries the copy count; later
+    // copies are not listed separately in Objects (they stay in the
+    // scene, selectable in the viewport, and counted in the Library).
+    std::unordered_map<std::uint64_t, std::uint64_t> masterRepresentative;
+    for (const SceneObject& entry : scene.Objects()) {
+        if (entry.templateId != 0)
+            masterRepresentative.try_emplace(entry.templateId, entry.id);
+    }
+    const auto drawTree = [this, &scene, &masterRepresentative](auto&& self,
+                                                                const std::uint64_t parentId,
                                          const int depth,
                                          std::unordered_set<std::uint64_t>& visited) -> void {
         for (const SceneObject& object : scene.Objects()) {
@@ -742,6 +753,16 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 continue;
             const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
                 m_selectedObjectIds.end() || object.id == m_selectedObjectId;
+            if (object.templateId != 0) {
+                const auto representative = masterRepresentative.find(object.templateId);
+                if (representative != masterRepresentative.end() &&
+                    representative->second != object.id) {
+                    // Later copy of a master: no row of its own here, but
+                    // keep any children visible at this level.
+                    self(self, object.id, depth, visited);
+                    continue;
+                }
+            }
             ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
             ImGui::Indent(14.0F * static_cast<float>(depth));
             if (ImGui::Selectable(object.name.c_str(), selected)) {
