@@ -731,6 +731,9 @@ void EditorPanels::DrawDirectionalLightFields(DirectionalLight& light)
             ImGui::SetTooltip(
                 "Raises the shadow threshold; increase if surfaces show stripes");
     }
+    ImGui::Checkbox("Show Shadow Volume", &light.showShadowVolume);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Draw the aim box showing where this light points");
 }
 
 void EditorPanels::DrawAddLightPopup(Scene& scene)
@@ -1703,7 +1706,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             // Shadow-volume box: the fitted ortho box this light covers,
             // drawn as a wireframe plus an axis line from the icon through
             // the box center, so the aim direction reads at a glance.
-            {
+            if (object.directionalLight.showShadowVolume) {
                 eg::Vec3 boundsMin{(std::numeric_limits<float>::max)(),
                                    (std::numeric_limits<float>::max)(),
                                    (std::numeric_limits<float>::max)()};

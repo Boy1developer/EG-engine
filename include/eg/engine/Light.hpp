@@ -82,6 +82,8 @@ struct DirectionalLight {
     ShadowQuality shadowQuality = ShadowQuality::Medium;
     float shadowStrength = 1.0F;
     float shadowBias = 0.002F;
+    // Editor only: draw the shadow-volume aim box in the viewport.
+    bool showShadowVolume = true;
     bool operator==(const DirectionalLight&) const = default;
 };
 

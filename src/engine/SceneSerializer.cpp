@@ -667,6 +667,8 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
                                         light.shadowStrength, 0.0F, 1.0F) ||
                     !ReadOptionalFloat(*lightObject, "shadowBias", light.shadowBias,
                                         0.0F, 0.1F) ||
+                    !ReadOptionalBool(*lightObject, "showShadowVolume",
+                                       light.showShadowVolume) ||
                     !ValidColor(light.color))
                     return false;
                 result.directionalLight = light;
@@ -936,7 +938,8 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
         if (!WriteFloat(stream, light.shadowStrength)) return false;
         stream << ", \"shadowBias\": ";
         if (!WriteFloat(stream, light.shadowBias)) return false;
-        stream << "}";
+        stream << ", \"showShadowVolume\": "
+               << (light.showShadowVolume ? "true" : "false") << "}";
     }
     stream << "}";
     return static_cast<bool>(stream);
