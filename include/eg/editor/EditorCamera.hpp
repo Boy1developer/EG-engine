@@ -80,6 +80,10 @@ public:
     void SetOrbitPivot(Vec3 pivot, bool preserveView = true);
     void SetPose(Vec3 position, Vec3 forward);
     void Focus(Vec3 pivot, float boundsRadius);
+    // Like Focus, but snaps straight to the framed pose instead of
+    // animating toward it (used by the import preview, where a camera
+    // pose changed by Spin every frame would fight the animation).
+    void FocusImmediate(Vec3 pivot, float boundsRadius);
     void ToggleProjection();
     void SetProjection(CameraProjection projection) {
         m_projection = projection;
@@ -94,6 +98,7 @@ private:
     static Vec3 Normalize(Vec3 value);
     void ApplyZoom(float wheelDelta);
     void UpdateOrbitPosition();
+    float FitOrbitDistance(float boundsRadius) const;
 
     CameraSettings m_settings{};
     Vec3 m_position{0.0F, 1.5F, 6.0F};

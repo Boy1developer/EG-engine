@@ -88,9 +88,8 @@ void EditorCamera::SetPose(const Vec3 position, const Vec3 forward)
     m_orbitDistance = (std::max)(Length(Subtract(m_position, m_pivot)), kMinimumOrbitDistance);
 }
 
-void EditorCamera::Focus(const Vec3 pivot, const float boundsRadius)
+float EditorCamera::FitOrbitDistance(const float boundsRadius) const
 {
-    m_focusTargetPivot = pivot;
     // Fit the bounding sphere inside the vertical FOV (plus a small
     // margin) instead of a fixed multiple of the radius: at the default
     // 45-degree FOV the old 2.5x distance was closer than the
@@ -109,9 +108,30 @@ void EditorCamera::Focus(const Vec3 pivot, const float boundsRadius)
     const float farLimit = m_settings.farClip - safeRadius;
     if (farLimit > kMinimumOrbitDistance)
         orbitDistance = (std::min)(orbitDistance, farLimit);
-    m_orbitDistance = (std::max)(orbitDistance, kMinimumOrbitDistance);
+    // Keep the nearest sphere point in front of the near plane as well
+    // (tiny-unit models against the default 0.05 near clip).
+    orbitDistance =
+        (std::max)(orbitDistance, safeRadius + m_settings.nearClip * 2.0F);
+    return (std::max)(orbitDistance, kMinimumOrbitDistance);
+}
+
+void EditorCamera::Focus(const Vec3 pivot, const float boundsRadius)
+{
+    m_focusTargetPivot = pivot;
+    m_orbitDistance = FitOrbitDistance(boundsRadius);
     m_focusTargetPosition = Subtract(m_focusTargetPivot, Multiply(Forward(), m_orbitDistance));
     m_focusAnimating = true;
+}
+
+void EditorCamera::FocusImmediate(const Vec3 pivot, const float boundsRadius)
+{
+    m_pivot = pivot;
+    m_focusTargetPivot = pivot;
+    m_orbitDistance = FitOrbitDistance(boundsRadius);
+    UpdateOrbitPosition();
+    m_focusTargetPosition = m_position;
+    m_velocity = {};
+    m_focusAnimating = false;
 }
 
 void EditorCamera::ToggleProjection()

@@ -247,11 +247,25 @@ void ModelImportDialog::FocusPreviewOnModel(const ModelData& data)
     const float dz = (data.boundsMax.z - data.boundsMin.z) * std::abs(m_size.z);
     float radius = 0.5F * std::sqrt(dx * dx + dy * dy + dz * dz);
     if (!std::isfinite(radius) || radius <= 0.0F) radius = 1.0F;
-    // Preview models can be authored in large units (e.g. centimeters):
-    // keep the far plane comfortably beyond the fit distance so the whole
-    // model stays visible instead of clipping away entirely.
+    // Preview models can be authored in large or tiny units (e.g.
+    // centimeters or meters): keep both clip planes comfortably outside
+    // the fit distance so the whole model stays visible, and snap the
+    // camera straight to the framed pose (no animation to fight Spin).
     m_previewCamera.Settings().farClip = (std::max)(500.0F, radius * 6.0F);
-    m_previewCamera.Focus({centerX, centerY, centerZ}, radius);
+    m_previewCamera.Settings().nearClip =
+        (std::min)(0.05F, (std::max)(radius * 0.02F, 0.0001F));
+    m_previewCamera.FocusImmediate({centerX, centerY, centerZ}, radius);
+    {
+        wchar_t message[256]{};
+        std::swprintf(message, std::size(message),
+                      L"Preview focus: center=(%.3f, %.3f, %.3f) radius=%.3f "
+                      L"distance=%.3f near=%.4f far=%.1f",
+                      centerX, centerY, centerZ, radius,
+                      m_previewCamera.OrbitDistance(),
+                      m_previewCamera.Settings().nearClip,
+                      m_previewCamera.Settings().farClip);
+        WriteStartupLog(message);
+    }
 }
 
 void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache& cache,
@@ -262,27 +276,6 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
     const ImVec2 region = ImGui::GetContentRegionAvail();
     const ImVec2 imageSize((std::max)(region.x, 64.0F),
                            (std::max)(region.y - 30.0F, 64.0F));
-
-    if (m_spin) {
-        // Turntable: orbit the preview camera around the focus pivot
-        // (the model bounds center) instead of rotating the model around
-        // its own origin. FBX pivots are often not at the bounds center,
-        // so rotating the model swung it out of the framed area -- the
-        // preview looked clipped/shifted and Spin looked broken.
-        constexpr float kDegreesToRadians = 3.14159265358979323846F / 180.0F;
-        const float yaw = m_previewCamera.Yaw() +
-            ImGui::GetIO().DeltaTime * 45.0F * kDegreesToRadians;
-        const float pitch = m_previewCamera.Pitch();
-        const float cosinePitch = std::cos(pitch);
-        const Vec3 forward{std::sin(yaw) * cosinePitch, std::sin(pitch),
-                           -std::cos(yaw) * cosinePitch};
-        const Vec3 pivot = m_previewCamera.Pivot();
-        const float distance = m_previewCamera.OrbitDistance();
-        m_previewCamera.SetPose({pivot.x - forward.x * distance,
-                                 pivot.y - forward.y * distance,
-                                 pivot.z - forward.z * distance},
-                                forward);
-    }
 
     if (m_previewTarget == eg::render::InvalidRenderTargetHandle ||
         renderer.RenderTargetTexture(m_previewTarget) == nullptr) {
@@ -338,6 +331,26 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
         input.mouseDeltaY = m_previewDragging ? io.MouseDelta.y : 0.0F;
         input.scroll = input.viewportHovered ? io.MouseWheel : 0.0F;
         m_previewCamera.Update(input);
+
+        if (m_spin) {
+            // Turntable: orbit the preview camera around the focus pivot
+            // (the model bounds center) instead of rotating the model
+            // around its own origin. Applied after Update so it composes
+            // with dragging instead of fighting the camera update.
+            constexpr float kDegreesToRadians = 3.14159265358979323846F / 180.0F;
+            const float yaw = m_previewCamera.Yaw() +
+                io.DeltaTime * 45.0F * kDegreesToRadians;
+            const float pitch = m_previewCamera.Pitch();
+            const float cosinePitch = std::cos(pitch);
+            const Vec3 forward{std::sin(yaw) * cosinePitch, std::sin(pitch),
+                               -std::cos(yaw) * cosinePitch};
+            const Vec3 pivot = m_previewCamera.Pivot();
+            const float distance = m_previewCamera.OrbitDistance();
+            m_previewCamera.SetPose({pivot.x - forward.x * distance,
+                                     pivot.y - forward.y * distance,
+                                     pivot.z - forward.z * distance},
+                                    forward);
+        }
     }
 
     if (ImGui::Button("Reset view")) m_focusDone = false;
