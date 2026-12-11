@@ -192,13 +192,14 @@ Done:
 - [x] Diligent renderer with D3D11 and D3D12 backends
 - [x] Windows CI with tests and Debug/Release artifacts
 - [x] PBR materials (`.egmat`, texture slots, ORM packing)
+- [x] Extended Unity-style PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
 - [x] FBX import with live preview and Edit Object
 
 Next:
 
 - [ ] Fix the master/instance library
 - [ ] Test D3D12 properly and harden the renderer (model import/Apply/Edit has only had a partial manual pass on D3D11)
-- [ ] Better PBR: image-based lighting, richer material editing and previews
+- [ ] PBR follow-ups: PMREM image-based lighting (skybox/environment textures) and shadow mapping behind the Cast/Receive Shadows toggles
 - [ ] Behavior system (reusable per-object behaviors, editable in the inspector)
 - [ ] Jolt Physics
 
