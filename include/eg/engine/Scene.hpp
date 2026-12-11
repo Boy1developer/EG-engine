@@ -32,7 +32,7 @@ struct Transform {
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
 
-// Unity Lit-style material modes. Numeric values are serialized, so their
+// PBR material modes. Numeric values are serialized, so their
 // order must stay stable across format versions.
 enum class SurfaceType : std::uint8_t { Opaque = 0, Cutout = 1, Fade = 2, Transparent = 3 };
 enum class RenderFace : std::uint8_t { Front = 0, Back = 1, Both = 2 };

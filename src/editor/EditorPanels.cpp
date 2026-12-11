@@ -240,7 +240,7 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
         if (axis != 0)
             ImGui::SameLine(0.0F, itemSpacing);
         ImGui::PushID(axis);
-        // Unity-style colored axis letter before a plain numeric field
+        // Colored axis letter before a plain numeric field
         // (hidden label, no steppers crowding the narrow panel).
         ImGui::PushStyleColor(ImGuiCol_Text, axisColors[axis]);
         ImGui::AlignTextToFramePadding();
@@ -2146,7 +2146,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         ImGui::PopID();
     };
-    // Unity-style compact row: fixed label column | slider | numeric box
+    // Compact row: fixed label column | slider | numeric box
     // (value shown once). Widths are budgeted from the available panel
     // width so nothing clips at any panel size or resolution.
     const auto sliderNumeric = [&](const char* label, float& value, const float minimum = 0.0F,

@@ -296,7 +296,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
     float3 albedoTexel = albedoSample.rgb;
     float detailMask = 1.0;
     if (FeatureFlags.y > 0.5) {
-        // Unity secondary maps: detail albedo multiplies (x2, 0.5 = neutral),
+        // Secondary (detail) maps: detail albedo multiplies (x2, 0.5 = neutral),
         // masked by the detail mask.
         detailMask = DetailMaskTexture.Sample(MaterialSampler, uvDetail).r;
         float3 detailTexel = DetailAlbedoTexture.Sample(MaterialSampler, uvDetail).rgb * 2.0;
