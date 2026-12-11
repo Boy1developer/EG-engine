@@ -45,6 +45,7 @@
 #include <fstream>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1642,7 +1643,13 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
                          if (a.transparent) return a.depthSquared > b.depthSquared;
                          return false;
                      });
-    std::uint64_t lastObjectId = 0;
+    // Sentinel no real object can match (scene ids start at 1; the import
+    // preview object keeps the default id 0), so the first drawn object
+    // always uploads its per-object constants. Initializing this to 0
+    // made id-0 objects (the preview) reuse stale constants from a
+    // previous render -- the preview stayed black (zero matrices) when
+    // the main scene was empty and ignored its camera/Spin otherwise.
+    std::uint64_t lastObjectId = (std::numeric_limits<std::uint64_t>::max)();
     int currentVariant = -1;
     const MeshData* boundMesh = nullptr;
     for (const DrawItem& item : items) {
