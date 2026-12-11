@@ -21,7 +21,12 @@ struct TransformState {
     Transform transform{};
 };
 
-using SceneSnapshot = std::vector<SceneObject>;
+// Everything snapshot-based undo restores: the object list plus the
+// hemisphere lights (directional lights live on their objects already).
+struct SceneSnapshot {
+    std::vector<SceneObject> objects;
+    std::vector<HemisphereLight> hemisphereLights;
+};
 
 class TransformCommand final : public EditorCommand {
 public:

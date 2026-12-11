@@ -1114,18 +1114,18 @@ int main()
     Check(NearlyEqual(scene.FindObject(secondId)->transform.position.x, after.position.x),
           "redo restores the edited transform");
 
-    const eg::editor::SceneSnapshot beforeDelete = scene.Objects();
+    const eg::editor::SceneSnapshot beforeDelete = {scene.Objects(), {}};
     Check(scene.RemoveObject(secondId), "snapshot history test deletes an object");
-    const eg::editor::SceneSnapshot afterDelete = scene.Objects();
+    const eg::editor::SceneSnapshot afterDelete = {scene.Objects(), {}};
     history.PushSceneSnapshot(beforeDelete, afterDelete);
     Check(history.Undo(scene), "scene snapshot history undoes object deletion");
     Check(scene.FindObject(secondId) != nullptr, "undo restores deleted object identity");
     Check(history.Redo(scene), "scene snapshot history redoes object deletion");
     Check(scene.FindObject(secondId) == nullptr, "redo reapplies object deletion");
 
-    const eg::editor::SceneSnapshot beforeCreate = scene.Objects();
+    const eg::editor::SceneSnapshot beforeCreate = {scene.Objects(), {}};
     const std::uint64_t createdId = scene.AddObject(eg::ObjectType::Sphere).id;
-    history.PushSceneSnapshot(beforeCreate, scene.Objects());
+    history.PushSceneSnapshot(beforeCreate, {scene.Objects(), {}});
     Check(history.Undo(scene), "scene snapshot history undoes object creation");
     Check(scene.FindObject(createdId) == nullptr, "undo removes the created object");
     Check(history.Redo(scene), "scene snapshot history redoes object creation");
@@ -1167,9 +1167,9 @@ int main()
     eg::Scene libraryScene;
     eg::editor::EditorHistory libraryHistory;
     const std::uint64_t libraryTemplateId = libraryScene.FindOrCreateTemplate(eg::ObjectType::Cube);
-    const eg::editor::SceneSnapshot beforeInstance = libraryScene.Objects();
+    const eg::editor::SceneSnapshot beforeInstance = {libraryScene.Objects(), {}};
     const std::uint64_t instanceId = libraryScene.Instantiate(libraryTemplateId);
-    libraryHistory.PushSceneSnapshot(beforeInstance, libraryScene.Objects());
+    libraryHistory.PushSceneSnapshot(beforeInstance, {libraryScene.Objects(), {}});
     Check(libraryHistory.Undo(libraryScene) && libraryScene.FindObject(instanceId) == nullptr,
           "snapshot undo removes a created library instance");
     Check(libraryScene.FindTemplate(libraryTemplateId) != nullptr,

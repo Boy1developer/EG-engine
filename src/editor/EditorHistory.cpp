@@ -34,8 +34,15 @@ public:
     {
     }
 
-    void Undo(Scene& scene) const override { scene.ReplaceObjects(m_before); }
-    void Redo(Scene& scene) const override { scene.ReplaceObjects(m_after); }
+    void Undo(Scene& scene) const override { Apply(scene, m_before); }
+    void Redo(Scene& scene) const override { Apply(scene, m_after); }
+
+private:
+    static void Apply(Scene& scene, const SceneSnapshot& state)
+    {
+        scene.ReplaceObjects(state.objects);
+        scene.ReplaceHemisphereLights(state.hemisphereLights);
+    }
 
 private:
     SceneSnapshot m_before;
@@ -60,9 +67,11 @@ bool SameObject(const SceneObject& a, const SceneObject& b)
 
 bool SameScene(const SceneSnapshot& left, const SceneSnapshot& right)
 {
-    if (left.size() != right.size()) return false;
-    for (std::size_t i = 0; i < left.size(); ++i) {
-        if (!SameObject(left[i], right[i]))
+    if (left.objects.size() != right.objects.size() ||
+        !(left.hemisphereLights == right.hemisphereLights))
+        return false;
+    for (std::size_t i = 0; i < left.objects.size(); ++i) {
+        if (!SameObject(left.objects[i], right.objects[i]))
             return false;
     }
     return true;

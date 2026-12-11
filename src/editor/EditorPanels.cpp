@@ -202,7 +202,7 @@ private:
 // the whole scene state from one place.
 SceneSnapshot CaptureSceneSnapshot(const Scene& scene)
 {
-    return scene.Objects();
+    return {scene.Objects(), scene.HemisphereLights()};
 }
 
 // Keyboard-editable numeric field: click and type a value (Enter or losing
@@ -580,11 +580,12 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     toolbar.Record();
     toolbar.Place(96.0F);
     if (ImGui::Button("New Scene")) {
-        const SceneSnapshot before = scene.Objects();
+        const SceneSnapshot before = CaptureSceneSnapshot(scene);
         scene.ReplaceObjects({});
+        scene.ReplaceHemisphereLights({});
         m_propertyEditActive = false;
         m_propertyEditObjectId = 0;
-        m_history.PushSceneSnapshot(before, scene.Objects());
+        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
         SetStatus("New scene");
@@ -831,19 +832,112 @@ void EditorPanels::DrawAddLightPopup(Scene& scene)
         ImGui::CloseCurrentPopup();
     }
 
+    // Existing lights: each entry edits a temporary copy; Apply writes it
+    // back as one snapshot history step, Delete removes the light. IDs are
+    // collected first because Apply/Delete mutate the underlying lists.
     ImGui::SeparatorText("Lights in Scene");
     bool anyLight = false;
-    for (const HemisphereLight& light : scene.HemisphereLights()) {
-        anyLight = true;
-        ImGui::TextDisabled("%s (hemisphere)%s", light.name.c_str(),
-                            light.enabled ? "" : " — disabled");
+    {
+        std::vector<std::uint64_t> hemisphereIds;
+        for (const HemisphereLight& light : scene.HemisphereLights())
+            hemisphereIds.push_back(light.id);
+        for (const std::uint64_t lightId : hemisphereIds) {
+            HemisphereLight* stored = scene.FindHemisphereLight(lightId);
+            if (stored == nullptr)
+                continue;
+            anyLight = true;
+            HemisphereLight& edit =
+                m_editHemisphereLights.try_emplace(lightId, *stored).first->second;
+            ImGui::PushID(static_cast<int>(lightId & 0x7fffffffULL));
+            if (ImGui::TreeNodeEx(stored->name.c_str())) {
+                DrawHemisphereLightFields(edit);
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                if (ImGui::Button("Apply")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    HemisphereLight updated = edit;
+                    updated.id = lightId;
+                    updated.up = NormalizeOr(updated.up, {0.0F, 1.0F, 0.0F});
+                    if (updated.name.empty())
+                        updated.name = stored->name;
+                    const std::string baseName = updated.name;
+                    std::uint32_t suffix = 2;
+                    while (std::any_of(
+                        scene.HemisphereLights().begin(),
+                        scene.HemisphereLights().end(),
+                        [&updated, lightId](const HemisphereLight& existing) {
+                            return existing.id != lightId &&
+                                existing.name == updated.name;
+                        })) {
+                        updated.name = baseName + " " + std::to_string(suffix++);
+                    }
+                    if (HemisphereLight* target = scene.FindHemisphereLight(lightId)) {
+                        *target = updated;
+                        edit = updated;
+                        SetStatus("Updated hemisphere light '" + updated.name + "'");
+                    }
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Delete")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    const std::string deletedName = stored->name;
+                    if (scene.RemoveHemisphereLight(lightId)) {
+                        m_editHemisphereLights.erase(lightId);
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                        SetStatus("Deleted hemisphere light '" + deletedName + "'");
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
     }
-    for (const SceneObject& object : scene.Objects()) {
-        if (object.type != ObjectType::DirectionalLight)
-            continue;
-        anyLight = true;
-        ImGui::TextDisabled("%s (directional)%s", object.name.c_str(),
-                            object.directionalLight.enabled ? "" : " — disabled");
+    {
+        std::vector<std::uint64_t> directionalIds;
+        for (const SceneObject& object : scene.Objects()) {
+            if (object.type == ObjectType::DirectionalLight)
+                directionalIds.push_back(object.id);
+        }
+        for (const std::uint64_t objectId : directionalIds) {
+            SceneObject* object = scene.FindObject(objectId);
+            if (object == nullptr)
+                continue;
+            anyLight = true;
+            DirectionalLight& edit = m_editDirectionalLights
+                .try_emplace(objectId, object->directionalLight)
+                .first->second;
+            ImGui::PushID(
+                static_cast<int>((objectId ^ 0x40000000ULL) & 0x7fffffffULL));
+            if (ImGui::TreeNodeEx(object->name.c_str())) {
+                DrawDirectionalLightFields(edit);
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                if (ImGui::Button("Apply")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    if (SceneObject* target = scene.FindObject(objectId)) {
+                        target->directionalLight = edit;
+                        SetStatus("Updated directional light '" + target->name + "'");
+                    }
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Delete")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    const std::string deletedName = object->name;
+                    if (scene.RemoveObject(objectId)) {
+                        m_editDirectionalLights.erase(objectId);
+                        if (m_selectedObjectId == objectId)
+                            m_selectedObjectId = 0;
+                        std::erase(m_selectedObjectIds, objectId);
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                        SetStatus("Deleted directional light '" + deletedName + "'");
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
     }
     if (!anyLight)
         ImGui::TextDisabled(
@@ -888,15 +982,15 @@ void EditorPanels::DrawObjectList(Scene& scene)
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_SCENE_OBJECT");
             payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
             const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
-            const SceneSnapshot before = scene.Objects();
-            if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, scene.Objects());
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
+            if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
         } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
                    payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
             const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
-            const SceneSnapshot before = scene.Objects();
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
             const std::uint64_t id = scene.Instantiate(templateId);
             if (id != 0) {
-                m_history.PushSceneSnapshot(before, scene.Objects());
+                m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                 m_selectedObjectId = id;
                 m_selectedObjectIds = {id};
             }
@@ -908,11 +1002,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
         if (ImGui::BeginMenu("Add Object")) {
         if (ImGui::BeginMenu("Default Shapes")) {
             const auto addObject = [this, &scene](const ObjectType type) {
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 const std::uint64_t templateId = scene.FindOrCreateTemplate(type);
                 const std::uint64_t id = scene.Instantiate(templateId);
                 if (!m_runtimeSession.IsPlaying())
-                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                 m_selectedObjectId = id;
                 m_selectedObjectIds = {id};
             };
@@ -1043,18 +1137,18 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_SCENE_OBJECT");
                     payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
                     const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     if (scene.SetParent(childId, object.id))
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     else
                         SetStatus("Cannot parent an object to itself or one of its descendants");
                 } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
                            payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
                     const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t id = scene.Instantiate(templateId);
                     if (id != 0) {
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                         m_selectedObjectId = id;
                         m_selectedObjectIds = {id};
                     }
@@ -1083,11 +1177,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
             const std::string label = item.name + "  (" + std::to_string(instanceCount) + ")";
             const bool activated = ImGui::Selectable(label.c_str());
             if (activated && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 const std::uint64_t id = scene.Instantiate(item.id);
                 if (id != 0) {
                     if (!m_runtimeSession.IsPlaying())
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     m_selectedObjectId = id;
                     m_selectedObjectIds = {id};
                 }
@@ -1103,11 +1197,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
             const std::string popupId = "LibraryTemplateContext" + std::to_string(item.id);
             if (ImGui::BeginPopupContextItem(popupId.c_str(), ImGuiPopupFlags_MouseButtonRight)) {
                 if (ImGui::MenuItem("Add to Scene")) {
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t id = scene.Instantiate(item.id);
                     if (id != 0) {
                         if (!m_runtimeSession.IsPlaying())
-                            m_history.PushSceneSnapshot(before, scene.Objects());
+                            m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                         m_selectedObjectId = id;
                         m_selectedObjectIds = {id};
                     }
@@ -1273,7 +1367,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     prototype.transform.scale = dialog.Size();
     const std::uint64_t templateId = scene.FindOrCreateTemplate(prototype);
 
-    const SceneSnapshot before = scene.Objects();
+    const SceneSnapshot before = CaptureSceneSnapshot(scene);
     const std::uint64_t instanceId = scene.Instantiate(templateId);
     SceneObject* instance = scene.FindObject(instanceId);
     if (instance == nullptr) {
@@ -1286,7 +1380,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     instance->transform.rotation = dialog.Rotation();
     instance->transform.scale = dialog.Size();
     instance->transform.position = {};
-    m_history.PushSceneSnapshot(before, scene.Objects());
+    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
     m_selectedObjectId = instanceId;
     m_selectedObjectIds = {instanceId};
     const std::string importedName = instance->name;
@@ -1339,7 +1433,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         ImGui::SetTooltip("Scale is unavailable while a directional light is selected");
     tools.Place(128.0F);
     if (ImGui::Button("Add 1000 Cubes")) {
-        const SceneSnapshot before = scene.Objects();
+        const SceneSnapshot before = CaptureSceneSnapshot(scene);
         for (int index = 0; index < 1000; ++index) {
             SceneObject& object = scene.AddObject(ObjectType::Cube);
             const int x = index % 10;
@@ -1348,7 +1442,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             object.transform.position = {static_cast<float>(x) * 1.5F,
                 static_cast<float>(y) * 1.5F, static_cast<float>(z) * 1.5F};
         }
-        m_history.PushSceneSnapshot(before, scene.Objects());
+        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
         SetStatus("Created 1000 cubes for viewport performance profiling");
     }
     tools.Record();
@@ -1461,10 +1555,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             const bool command = io.KeyCtrl || io.KeySuper;
             if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
                 if (scene.FindObject(m_selectedObjectId) != nullptr) {
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t copyId = scene.DuplicateObject(m_selectedObjectId);
                     if (copyId != 0 && !m_runtimeSession.IsPlaying())
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     if (copyId != 0) {
                         m_selectedObjectId = copyId;
                         m_selectedObjectIds = {copyId};
@@ -1474,10 +1568,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
                 const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
                     ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 for (const std::uint64_t id : ids) scene.RemoveObject(id);
                 if (!m_runtimeSession.IsPlaying())
-                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                 m_selectedObjectId = 0;
                 m_selectedObjectIds.clear();
             }
@@ -1498,7 +1592,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
                 payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
                 const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 const std::uint64_t id = scene.Instantiate(templateId);
                 if (SceneObject* object = scene.FindObject(id)) {
                     Vec3 groundPosition{};
@@ -1506,7 +1600,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                             viewportPosition.x, viewportPosition.y, size.x, size.y,
                             groundPosition))
                         object->transform.position = groundPosition;
-                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     m_selectedObjectId = id;
                     m_selectedObjectIds = {id};
                 }
@@ -1873,8 +1967,9 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             scene.FindTemplate(object->templateId) != nullptr) {
             if (ImGui::Button("Update Library Master")) {
                 if (scene.UpdateTemplateFromObject(object->id)) {
-                    // Masters are append-only for undo (snapshot undo
-                    // restores objects only), matching Library removal.
+                    // Masters are append-only for undo (snapshots restore
+                    // objects and hemisphere lights, not templates),
+                    // matching Library removal.
                     m_history.Clear();
                     m_propertyEditActive = false;
                     m_propertyEditObjectId = 0;
