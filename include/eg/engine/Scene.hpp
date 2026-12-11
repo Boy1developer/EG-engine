@@ -15,6 +15,7 @@ enum class ObjectType : std::uint8_t {
     Plane,
     Cylinder,
     Model,
+    DirectionalLight,
     Count,
 };
 
@@ -34,6 +35,10 @@ struct Transform {
     Vec3 rotation{};
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
+
+// Light structs and helpers (included here, after Vec3, because SceneObject
+// stores DirectionalLight by value).
+#include <eg/engine/Light.hpp>
 
 // Unity Lit-style material modes. Numeric values are serialized, so their
 // order must stay stable across format versions.
@@ -123,6 +128,13 @@ struct SceneObject {
     std::string modelPath;    // project-relative .fbx path
     std::uint64_t modelHash = 0; // content hash: dedupe + stale-file detection
     std::vector<Material> materialSlots; // one per imported submesh slot
+    // --- Lighting ---
+    // Per-object shadow participation (the Material cast/receive fields are
+    // kept for file compatibility but no longer drive rendering).
+    bool castShadow = true;
+    bool receiveShadow = true;
+    // Valid only when type == ObjectType::DirectionalLight.
+    DirectionalLight directionalLight{};
 };
 
 struct ObjectTemplate {
@@ -156,6 +168,23 @@ public:
     SceneObject* FindObject(std::uint64_t id);
     const SceneObject* FindObject(std::uint64_t id) const;
 
+    // Directional lights are ordinary scene objects (their transform is
+    // the light position/orientation); any number may exist. A new one
+    // starts at (6, 6, 6) aimed at the world origin.
+    std::uint64_t AddDirectionalLight();
+    // Hemisphere lights have no transform and live in their own list.
+    // IDs come from a monotonic counter and are never reused.
+    std::uint64_t AddHemisphereLight();
+    bool RemoveHemisphereLight(std::uint64_t id);
+    HemisphereLight* FindHemisphereLight(std::uint64_t id);
+    const HemisphereLight* FindHemisphereLight(std::uint64_t id) const;
+    bool ReplaceHemisphereLights(std::vector<HemisphereLight> lights);
+    std::vector<HemisphereLight>& HemisphereLights() { return m_hemisphereLights; }
+    const std::vector<HemisphereLight>& HemisphereLights() const
+    {
+        return m_hemisphereLights;
+    }
+
     std::vector<SceneObject>& Objects() { return m_objects; }
     const std::vector<SceneObject>& Objects() const { return m_objects; }
     std::vector<ObjectTemplate>& Templates() { return m_templates; }
@@ -164,8 +193,10 @@ public:
 private:
     std::vector<SceneObject> m_objects;
     std::vector<ObjectTemplate> m_templates;
+    std::vector<HemisphereLight> m_hemisphereLights;
     std::uint64_t m_nextId = 1;
     std::uint64_t m_nextTemplateId = 1;
+    std::uint64_t m_nextLightId = 1;
     std::uint32_t m_objectTypeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
 };
 

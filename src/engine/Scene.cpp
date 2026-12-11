@@ -10,7 +10,8 @@ namespace eg {
 
 std::string_view ObjectTypeName(const ObjectType type)
 {
-    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder", "model"};
+    constexpr std::string_view names[] = {"cube",   "capsule", "sphere", "plane",
+                                          "cylinder", "model",   "directionallight"};
     const auto index = static_cast<std::size_t>(type);
     return index < std::size(names) ? names[index] : std::string_view{};
 }
@@ -61,6 +62,10 @@ std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
 
 std::uint64_t Scene::FindOrCreateTemplate(const SceneObject& prototype)
 {
+    // Directional lights are scene places, not reusable masters: they must
+    // never enter the Library, or Instantiate could mint extra lights with
+    // their own transforms instead of going through AddDirectionalLight.
+    if (prototype.type == ObjectType::DirectionalLight) return 0;
     if (ObjectTypeName(prototype.type).empty()) return 0;
     const bool isModel = prototype.type == ObjectType::Model;
     const auto found = std::find_if(m_templates.begin(), m_templates.end(),
@@ -104,6 +109,7 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
 {
     const ObjectTemplate* source = FindTemplate(templateId);
     if (source == nullptr) return 0;
+    if (source->prototype.type == ObjectType::DirectionalLight) return 0;
     const SceneObject prototype = source->prototype;
     SceneObject& added = AddObject(prototype.type);
     const std::uint64_t id = added.id;
@@ -118,6 +124,94 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
     instance.transform.position = {};
     *FindObject(id) = std::move(instance);
     return id;
+}
+
+std::uint64_t Scene::AddDirectionalLight()
+{
+    SceneObject& added = AddObject(ObjectType::DirectionalLight);
+    const std::uint64_t id = added.id;
+    SceneObject* object = FindObject(id);
+    if (object == nullptr)
+        return 0;
+    object->transform.position = {6.0F, 6.0F, 6.0F};
+    object->transform.rotation = EulerDegreesFromDirection(
+        NormalizeOr({-object->transform.position.x, -object->transform.position.y,
+                     -object->transform.position.z},
+                    {-1.0F, -1.0F, -1.0F}));
+    object->transform.scale = {1.0F, 1.0F, 1.0F};
+    object->directionalLight = DirectionalLight{};
+    // AddObject produced "Directionallight N"; spell it as two words while
+    // keeping the uniquified number, so the Objects list reads clearly.
+    constexpr std::string_view prefix = "Directionallight";
+    if (object->name.starts_with(prefix))
+        object->name = "Directional Light" + object->name.substr(prefix.size());
+    return id;
+}
+
+std::uint64_t Scene::AddHemisphereLight()
+{
+    HemisphereLight light;
+    light.id = m_nextLightId++;
+    // First free name in the "Hemisphere Light", "Hemisphere Light 2", ...
+    // sequence (AddObject-style uniquification without renumbering after
+    // removals).
+    light.name = "Hemisphere Light";
+    std::uint32_t suffix = 2;
+    while (std::any_of(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                       [&light](const HemisphereLight& existing) {
+                           return existing.name == light.name;
+                       })) {
+        light.name = "Hemisphere Light " + std::to_string(suffix++);
+    }
+    const std::uint64_t id = light.id;
+    m_hemisphereLights.push_back(std::move(light));
+    return id;
+}
+
+bool Scene::RemoveHemisphereLight(const std::uint64_t id)
+{
+    const auto found = std::find_if(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                                     [id](const HemisphereLight& light) {
+                                         return light.id == id;
+                                     });
+    if (found == m_hemisphereLights.end())
+        return false;
+    m_hemisphereLights.erase(found);
+    return true;
+}
+
+HemisphereLight* Scene::FindHemisphereLight(const std::uint64_t id)
+{
+    const auto found = std::find_if(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                                     [id](const HemisphereLight& light) {
+                                         return light.id == id;
+                                     });
+    return found == m_hemisphereLights.end() ? nullptr : &*found;
+}
+
+const HemisphereLight* Scene::FindHemisphereLight(const std::uint64_t id) const
+{
+    const auto found = std::find_if(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                                     [id](const HemisphereLight& light) {
+                                         return light.id == id;
+                                     });
+    return found == m_hemisphereLights.end() ? nullptr : &*found;
+}
+
+bool Scene::ReplaceHemisphereLights(std::vector<HemisphereLight> lights)
+{
+    std::unordered_set<std::uint64_t> ids;
+    std::uint64_t largestId = 0;
+    for (const HemisphereLight& light : lights) {
+        if (light.id == 0 || light.id == std::numeric_limits<std::uint64_t>::max() ||
+            !ids.insert(light.id).second)
+            return false;
+        largestId = (std::max)(largestId, light.id);
+    }
+    m_hemisphereLights = std::move(lights);
+    if (largestId != 0)
+        m_nextLightId = (std::max)(m_nextLightId, largestId + 1);
+    return true;
 }
 
 bool Scene::UpdateTemplateFromObject(const std::uint64_t objectId)
@@ -174,6 +268,7 @@ bool Scene::ReplaceTemplates(std::vector<ObjectTemplate> templates)
         if (objectTemplate.id == 0 ||
             objectTemplate.id == std::numeric_limits<std::uint64_t>::max() ||
             !ids.insert(objectTemplate.id).second || objectTemplate.name.empty() ||
+            objectTemplate.prototype.type == ObjectType::DirectionalLight ||
             ObjectTypeName(objectTemplate.prototype.type).empty())
             return false;
         largestId = (std::max)(largestId, objectTemplate.id);

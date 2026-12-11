@@ -50,6 +50,8 @@ bool SameObject(const SceneObject& a, const SceneObject& b)
         a.parentId == b.parentId && a.templateId == b.templateId &&
         a.modelPath == b.modelPath && a.modelHash == b.modelHash &&
         a.materialSlots == b.materialSlots && a.material == b.material &&
+        a.castShadow == b.castShadow && a.receiveShadow == b.receiveShadow &&
+        a.directionalLight == b.directionalLight &&
         ta.position.x == tb.position.x && ta.position.y == tb.position.y &&
         ta.position.z == tb.position.z && ta.rotation.x == tb.rotation.x &&
         ta.rotation.y == tb.rotation.y && ta.rotation.z == tb.rotation.z &&
