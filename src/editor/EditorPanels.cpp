@@ -198,6 +198,13 @@ private:
     bool m_hasPrevious = false;
 };
 
+// Single capture point for scene snapshots so snapshot-based undo covers
+// the whole scene state from one place.
+SceneSnapshot CaptureSceneSnapshot(const Scene& scene)
+{
+    return scene.Objects();
+}
+
 // Keyboard-editable numeric field: click and type a value (Enter or losing
 // focus commits, Up/Down step it). Clamps to [minimum, maximum] on commit.
 bool NumericFloat(const char* label, float& value, const float step,
@@ -535,7 +542,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     };
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
-        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing();
+        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
     const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
     const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
 
@@ -643,6 +650,26 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(statusWidth);
         ImGui::TextDisabled("%s", m_status.c_str());
     }
+    // Add Light sits at the far right of the toolbar row, past the status.
+    {
+        constexpr float addLightWidth = 96.0F;
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - addLightWidth);
+        ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+        if (ImGui::Button("Add Light", ImVec2(addLightWidth, 0.0F))) {
+            m_addLightPopupRequested = true;
+            m_chooseLightOpen = false;
+            m_pendingLightKind = PendingLightKind::None;
+            m_newHemisphereLight = HemisphereLight{};
+            m_newDirectionalLight = DirectionalLight{};
+            m_editHemisphereLights.clear();
+            m_editDirectionalLights.clear();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+            m_runtimeSession.IsPlaying())
+            ImGui::SetTooltip("Cannot add lights while playing");
+    }
 
     if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
         if (io.KeyShift) m_history.Redo(scene);
@@ -654,6 +681,175 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
     }
+    DrawAddLightPopup(scene);
+}
+
+void EditorPanels::DrawHemisphereLightFields(HemisphereLight& light)
+{
+    ImGui::Checkbox("Enabled", &light.enabled);
+    char name[256]{};
+    const auto nameLength = light.name.size() < sizeof(name) - 1
+        ? light.name.size()
+        : sizeof(name) - 1;
+    light.name.copy(name, nameLength);
+    if (ImGui::InputText("Name", name, sizeof(name)))
+        light.name = name;
+    ImGui::ColorEdit3("Sky Color", &light.skyColor.x);
+    ImGui::ColorEdit3("Ground Color", &light.groundColor.x);
+    NumericFloat("Intensity", light.intensity, 0.1F, 0.0F, 8.0F);
+    ImGui::InputFloat3("Up Direction", &light.up.x);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Direction treated as sky-up; normalized on apply");
+}
+
+void EditorPanels::DrawDirectionalLightFields(DirectionalLight& light)
+{
+    ImGui::Checkbox("Enabled", &light.enabled);
+    ImGui::ColorEdit3("Color", &light.color.x);
+    NumericFloat("Intensity", light.intensity, 0.1F, 0.0F, 16.0F);
+    ImGui::Checkbox("Shadows", &light.shadowsEnabled);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Cast shadows from this light (its own shadow map)");
+    if (light.shadowsEnabled) {
+        static const char* qualityItems[] = {"Low (512)", "Medium (1024)",
+                                             "High (2048)"};
+        int qualityValue = static_cast<int>(light.shadowQuality);
+        ImGui::SetNextItemWidth(180.0F);
+        if (ImGui::BeginCombo("Shadow Quality", qualityItems[qualityValue])) {
+            for (int index = 0; index < 3; ++index) {
+                if (ImGui::Selectable(qualityItems[index], index == qualityValue))
+                    qualityValue = index;
+            }
+            ImGui::EndCombo();
+        }
+        light.shadowQuality = static_cast<ShadowQuality>(qualityValue);
+        NumericFloat("Shadow Strength", light.shadowStrength, 0.05F, 0.0F, 1.0F);
+        NumericFloat("Shadow Bias", light.shadowBias, 0.0005F, 0.0F, 0.1F, "%.4f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Raises the shadow threshold; increase if surfaces show stripes");
+    }
+}
+
+void EditorPanels::DrawAddLightPopup(Scene& scene)
+{
+    if (m_addLightPopupRequested) {
+        ImGui::OpenPopup("Add Light");
+        m_addLightPopupRequested = false;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                            ImGuiCond_Appearing, ImVec2(0.5F, 0.5F));
+    const bool open = ImGui::BeginPopupModal("Add Light", nullptr,
+                                             ImGuiWindowFlags_AlwaysAutoResize);
+    m_addLightPopupOpen = open;
+    if (!open)
+        return;
+
+    constexpr float chooseWidth = 140.0F;
+    ImGui::SetCursorPosX((ImGui::GetWindowContentRegionMax().x - chooseWidth) * 0.5F);
+    if (ImGui::Button("Choose Light", ImVec2(chooseWidth, 0.0F)))
+        m_chooseLightOpen = !m_chooseLightOpen;
+
+    if (m_chooseLightOpen) {
+        ImGui::Separator();
+        if (ImGui::Button("Hemisphere Light"))
+            m_pendingLightKind = PendingLightKind::Hemisphere;
+        ImGui::SameLine();
+        if (ImGui::Button("Directional Light"))
+            m_pendingLightKind = PendingLightKind::Directional;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Positioned and aimed in the viewport like other objects");
+    }
+
+    if (m_pendingLightKind == PendingLightKind::Hemisphere) {
+        ImGui::SeparatorText("New Hemisphere Light");
+        ImGui::PushID("newHemisphereLight");
+        DrawHemisphereLightFields(m_newHemisphereLight);
+        ImGui::PopID();
+    } else if (m_pendingLightKind == PendingLightKind::Directional) {
+        ImGui::SeparatorText("New Directional Light");
+        ImGui::PushID("newDirectionalLight");
+        DrawDirectionalLightFields(m_newDirectionalLight);
+        ImGui::PopID();
+    }
+
+    ImGui::Separator();
+    ImGui::BeginDisabled(m_pendingLightKind == PendingLightKind::None ||
+                         m_runtimeSession.IsPlaying());
+    if (ImGui::Button("Apply")) {
+        if (!m_runtimeSession.IsPlaying()) {
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
+            if (m_pendingLightKind == PendingLightKind::Hemisphere) {
+                HemisphereLight light = m_newHemisphereLight;
+                light.up = NormalizeOr(light.up, {0.0F, 1.0F, 0.0F});
+                if (light.name.empty())
+                    light.name = "Hemisphere Light";
+                const std::string baseName = light.name;
+                std::uint32_t suffix = 2;
+                while (std::any_of(scene.HemisphereLights().begin(),
+                                   scene.HemisphereLights().end(),
+                                   [&light](const HemisphereLight& existing) {
+                                       return existing.name == light.name;
+                                   })) {
+                    light.name = baseName + " " + std::to_string(suffix++);
+                }
+                const std::uint64_t id = scene.AddHemisphereLight();
+                if (HemisphereLight* stored = scene.FindHemisphereLight(id)) {
+                    light.id = id;
+                    *stored = light;
+                    SetStatus("Added hemisphere light '" + light.name + "'");
+                }
+            } else if (m_pendingLightKind == PendingLightKind::Directional) {
+                const std::uint64_t id = scene.AddDirectionalLight();
+                if (SceneObject* created = scene.FindObject(id)) {
+                    created->directionalLight = m_newDirectionalLight;
+                    m_selectedObjectId = id;
+                    m_selectedObjectIds = {id};
+                    SetStatus("Added directional light '" + created->name + "'");
+                }
+            }
+            m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+        }
+        m_pendingLightKind = PendingLightKind::None;
+        m_chooseLightOpen = false;
+        m_newHemisphereLight = HemisphereLight{};
+        m_newDirectionalLight = DirectionalLight{};
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        m_pendingLightKind = PendingLightKind::None;
+        m_chooseLightOpen = false;
+        m_newHemisphereLight = HemisphereLight{};
+        m_newDirectionalLight = DirectionalLight{};
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Close")) {
+        m_pendingLightKind = PendingLightKind::None;
+        m_chooseLightOpen = false;
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::SeparatorText("Lights in Scene");
+    bool anyLight = false;
+    for (const HemisphereLight& light : scene.HemisphereLights()) {
+        anyLight = true;
+        ImGui::TextDisabled("%s (hemisphere)%s", light.name.c_str(),
+                            light.enabled ? "" : " — disabled");
+    }
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.type != ObjectType::DirectionalLight)
+            continue;
+        anyLight = true;
+        ImGui::TextDisabled("%s (directional)%s", object.name.c_str(),
+                            object.directionalLight.enabled ? "" : " — disabled");
+    }
+    if (!anyLight)
+        ImGui::TextDisabled(
+            "No lights yet: the default sun and ambient gradient are used.");
+
+    ImGui::EndPopup();
 }
 
 void EditorPanels::SetStatus(std::string message)
@@ -1213,10 +1409,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight) &&
             !ImGui::IsAnyItemActive();
         ImGuiIO& io = ImGui::GetIO();
-        const bool cameraInputAllowed = !io.WantTextInput;
+        const bool cameraInputAllowed = !io.WantTextInput && !m_addLightPopupOpen;
         const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(
             viewportHovered, io.WantTextInput, ImGui::IsAnyItemActive(), m_camera.IsFlying(),
-            ImGuizmo::IsOver() || ImGuizmo::IsUsing());
+            ImGuizmo::IsOver() || ImGuizmo::IsUsing()) &&
+            !m_addLightPopupOpen;
         const float deltaTime = (std::min)(io.DeltaTime, 0.1F);
 
         CameraInput input{};
@@ -1725,6 +1922,18 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         ImGui::EndTable();
     }
+    if (object->type != ObjectType::DirectionalLight) {
+        ImGui::Checkbox("Cast Shadow", &object->castShadow);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Casts shadows from directional lights");
+        ImGui::Checkbox("Receive Shadow", &object->receiveShadow);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Receives shadows on this object's surfaces");
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                         ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0F));
     if (object->type != ObjectType::DirectionalLight)
@@ -2079,15 +2288,12 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         const bool surfaceActive = material.surfaceType != defaults.surfaceType ||
             material.renderFace != defaults.renderFace ||
             material.alphaCutoff != defaults.alphaCutoff ||
-            material.opacity != defaults.opacity || !material.castShadows ||
-            !material.receiveShadows;
+            material.opacity != defaults.opacity;
         groupSection("Surface", surfaceActive, [&] {
                 material.surfaceType = defaults.surfaceType;
                 material.renderFace = defaults.renderFace;
                 material.alphaCutoff = defaults.alphaCutoff;
                 material.opacity = defaults.opacity;
-                material.castShadows = defaults.castShadows;
-                material.receiveShadows = defaults.receiveShadows;
             }, [&] {
             static const char* surfaceItems[] = {"Opaque", "Cutout", "Fade", "Transparent"};
             int surfaceValue = static_cast<int>(material.surfaceType);
@@ -2104,10 +2310,6 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             int faceValue = static_cast<int>(material.renderFace);
             comboEnum("Render Face", faceValue, faceItems, 3, "Which faces are drawn");
             material.renderFace = static_cast<RenderFace>(faceValue);
-            checkboxTracked("Cast Shadows", material.castShadows,
-                            "Stored for the future shadow pass (not yet rendered)");
-            checkboxTracked("Receive Shadows", material.receiveShadows,
-                            "Stored for the future shadow pass (not yet rendered)");
         });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool mapsActive = !material.ormMap.empty() || !material.aoMap.empty() ||

@@ -70,6 +70,9 @@ private:
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
     void DrawProperties(Scene& scene, eg::render::IRenderer& renderer);
+    void DrawAddLightPopup(Scene& scene);
+    void DrawHemisphereLightFields(HemisphereLight& light);
+    void DrawDirectionalLightFields(DirectionalLight& light);
     void SetStatus(std::string message);
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
@@ -129,6 +132,17 @@ private:
     float m_propertiesPanelWidth = 300.0F;
     float m_consolePanelHeight = 80.0F;
     GizmoMode m_gizmoMode = GizmoMode::Translate;
+    // Add Light popup state. New-light edits happen on temporary copies
+    // until Apply; the scene is mutated only by Apply/Delete actions.
+    enum class PendingLightKind { None, Hemisphere, Directional };
+    bool m_addLightPopupOpen = false;
+    bool m_addLightPopupRequested = false;
+    bool m_chooseLightOpen = false;
+    PendingLightKind m_pendingLightKind = PendingLightKind::None;
+    HemisphereLight m_newHemisphereLight{};
+    DirectionalLight m_newDirectionalLight{};
+    std::unordered_map<std::uint64_t, HemisphereLight> m_editHemisphereLights;
+    std::unordered_map<std::uint64_t, DirectionalLight> m_editDirectionalLights;
 };
 
 } // namespace eg::editor
