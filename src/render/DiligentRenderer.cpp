@@ -826,6 +826,39 @@ public:
         }
     }
 
+    // Allocation-free comparison of a cached shadow key against the live
+    // scene, so the per-frame check allocates nothing: the full key (with
+    // its caster copies) is rebuilt only after a map actually re-renders.
+    static bool ShadowKeyMatchesScene(const eg::DirectionalShadowKey& key,
+                                      const eg::Scene& scene)
+    {
+        const eg::SceneObject* lightObject = scene.FindObject(key.lightObjectId);
+        if (lightObject == nullptr ||
+            lightObject->type != eg::ObjectType::DirectionalLight ||
+            !lightObject->directionalLight.enabled ||
+            !lightObject->directionalLight.shadowsEnabled ||
+            !(lightObject->transform.position == key.position) ||
+            !(lightObject->transform.rotation == key.rotation) ||
+            lightObject->directionalLight.shadowQuality != key.quality)
+            return false;
+        std::size_t casterIndex = 0;
+        for (const eg::SceneObject& object : scene.Objects()) {
+            if (!object.castShadow ||
+                object.type == eg::ObjectType::DirectionalLight)
+                continue;
+            if (casterIndex >= key.casters.size())
+                return false;
+            const eg::ShadowCasterKey& cached = key.casters[casterIndex++];
+            if (cached.id != object.id ||
+                !(cached.position == object.transform.position) ||
+                !(cached.rotation == object.transform.rotation) ||
+                !(cached.scale == object.transform.scale) ||
+                cached.castShadow != object.castShadow)
+                return false;
+        }
+        return casterIndex == key.casters.size();
+    }
+
     // Ensures every shadow-casting light (first 8 slots) has a live depth
     // map, re-rendering only the maps whose cached key no longer matches
     // the scene. Also computes each slot's light-space matrix and texel
@@ -838,14 +871,8 @@ public:
         lightShadowTexelX.fill(0.0F);
         lightShadowTexelY.fill(0.0F);
 
-        // Slot index per directional light object (scene order, capped),
-        // matching PrepareLights. Light-slot ids are taken from the
-        // prepared state so slots always line up with the constants.
-        std::unordered_map<std::uint64_t, std::size_t> slots;
-        for (std::size_t slot = 0; slot < lightSlotObjectIds.size(); ++slot) {
-            if (lightSlotObjectIds[slot] != 0)
-                slots.emplace(lightSlotObjectIds[slot], slot);
-        }
+        // Slot ids come from PrepareLights (scene order, capped at 8), so
+        // slot lookup is a tiny linear scan over that prepared array.
 
         // Union of caster world bounds: the ortho fit covers every caster
         // by construction, so no per-caster light-volume culling is needed.
@@ -880,32 +907,52 @@ public:
             boundsMax = {1.0F, 1.0F, 1.0F};
         }
 
-        const std::vector<eg::DirectionalShadowKey> keys =
-            eg::BuildDirectionalShadowKeys(scene);
-        std::unordered_set<std::uint64_t> wanted;
-        for (const eg::DirectionalShadowKey& key : keys) {
-            if (slots.contains(key.lightObjectId))
-                wanted.insert(key.lightObjectId);
+        // Wanted lights: slotted directional objects that cast shadows.
+        std::array<std::uint64_t, kMaxDirectionalLights> wanted{};
+        std::size_t wantedCount = 0;
+        for (std::size_t slot = 0; slot < lightSlotObjectIds.size() &&
+                                    wantedCount < wanted.size();
+             ++slot) {
+            const std::uint64_t lightId = lightSlotObjectIds[slot];
+            if (lightId == 0)
+                continue;
+            const eg::SceneObject* lightObject = scene.FindObject(lightId);
+            if (lightObject == nullptr || !lightObject->directionalLight.enabled ||
+                !lightObject->directionalLight.shadowsEnabled)
+                continue;
+            wanted[wantedCount++] = lightId;
         }
         for (auto it = shadowMaps.begin(); it != shadowMaps.end();) {
-            if (wanted.contains(it->first))
+            bool keep = false;
+            for (std::size_t index = 0; index < wantedCount; ++index) {
+                if (wanted[index] == it->first)
+                    keep = true;
+            }
+            if (keep)
                 ++it;
             else
                 it = shadowMaps.erase(it);
         }
 
         currentShadowViews.fill(dummyShadowView);
-        for (const eg::DirectionalShadowKey& key : keys) {
-            const auto slotFound = slots.find(key.lightObjectId);
-            if (slotFound == slots.end())
+        for (std::size_t slot = 0; slot < lightSlotObjectIds.size(); ++slot) {
+            const std::uint64_t lightId = lightSlotObjectIds[slot];
+            if (lightId == 0)
                 continue;
-            const std::size_t slot = slotFound->second;
-            const eg::SceneObject* lightObject = scene.FindObject(key.lightObjectId);
+            bool isWanted = false;
+            for (std::size_t index = 0; index < wantedCount; ++index) {
+                if (wanted[index] == lightId)
+                    isWanted = true;
+            }
+            if (!isWanted)
+                continue;
+            const eg::SceneObject* lightObject = scene.FindObject(lightId);
             if (lightObject == nullptr)
                 continue;
             const eg::Vec3 travel =
                 eg::DirectionFromEulerDegrees(lightObject->transform.rotation);
-            const Uint32 mapSize = eg::ShadowMapSize(key.quality);
+            const Uint32 mapSize =
+                eg::ShadowMapSize(lightObject->directionalLight.shadowQuality);
             const eg::ShadowCameraFit fit =
                 eg::FitShadowCamera(boundsMin, boundsMax, travel, mapSize);
             const XMVECTOR center =
@@ -925,12 +972,22 @@ public:
             lightShadowTexelY[slot] =
                 2.0F * fit.halfHeight / static_cast<float>(mapSize);
 
-            ShadowMapEntry& entry = shadowMaps[key.lightObjectId];
+            ShadowMapEntry& entry = shadowMaps[lightId];
             if (entry.size != mapSize && !CreateShadowMapTexture(entry, mapSize))
                 continue;
-            if (!entry.hasKey || !(entry.key == key)) {
+            const bool cacheValid = entry.hasKey && entry.shaderView != nullptr &&
+                ShadowKeyMatchesScene(entry.key, scene);
+            if (!cacheValid) {
                 RenderShadowMap(entry, scene, lightViewProjection);
-                entry.key = key;
+                // Rebuild the full key only on an actual re-render (the
+                // per-frame path above allocates nothing).
+                for (const eg::DirectionalShadowKey& fresh :
+                     eg::BuildDirectionalShadowKeys(scene)) {
+                    if (fresh.lightObjectId == lightId) {
+                        entry.key = fresh;
+                        break;
+                    }
+                }
                 entry.hasKey = true;
             }
             currentShadowViews[slot] = entry.shaderView;
