@@ -998,7 +998,7 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
             return false;
         stream.put('}');
     }
-    stream << ",\n  \"hemisphereLights\": [";
+    stream << "\n  ],\n  \"hemisphereLights\": [";
     first = true;
     for (const HemisphereLight& light : scene.HemisphereLights()) {
         const auto finiteInRange = [](const float value, const float minimum,
