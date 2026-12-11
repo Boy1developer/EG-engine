@@ -75,6 +75,8 @@ void ModelImportDialog::BeginImport(std::filesystem::path sourcePath)
     m_rotation = {};
     m_uniformSize = false;
     m_spin = false;
+    m_spinAngleDegrees = 0.0F;
+    m_previewDragging = false;
     m_focusDone = false;
     m_applyRequested = false;
     m_replaceMaterialRequest.reset();
@@ -119,6 +121,8 @@ void ModelImportDialog::BeginEdit(const SceneObject& object,
     m_rotation = object.transform.rotation;
     m_uniformSize = false;
     m_spin = false;
+    m_spinAngleDegrees = 0.0F;
+    m_previewDragging = false;
     m_focusDone = false;
     m_applyRequested = false;
     m_replaceMaterialRequest.reset();
@@ -145,6 +149,7 @@ void ModelImportDialog::Close()
 {
     m_state = ModelImportState::Closed;
     m_job.reset();
+    m_previewDragging = false;
     m_applyRequested = false;
     m_replaceMaterialRequest.reset();
     // Deferred: the current frame may already have recorded an ImGui image
@@ -244,25 +249,7 @@ void ModelImportDialog::FocusPreviewOnModel(const ModelData& data)
     const float dz = (data.boundsMax.z - data.boundsMin.z) * std::abs(m_size.z);
     float radius = 0.5F * std::sqrt(dx * dx + dy * dy + dz * dz);
     if (!std::isfinite(radius) || radius <= 0.0F) radius = 1.0F;
-    // Preview models can be authored in large or tiny units (e.g.
-    // centimeters or meters): keep both clip planes comfortably outside
-    // the fit distance so the whole model stays visible, and snap the
-    // camera straight to the framed pose (no animation to fight Spin).
-    m_previewCamera.Settings().farClip = (std::max)(500.0F, radius * 6.0F);
-    m_previewCamera.Settings().nearClip =
-        (std::min)(0.05F, (std::max)(radius * 0.02F, 0.0001F));
-    m_previewCamera.FocusImmediate({centerX, centerY, centerZ}, radius);
-    {
-        wchar_t message[256]{};
-        std::swprintf(message, std::size(message),
-                      L"Preview focus: center=(%.3f, %.3f, %.3f) radius=%.3f "
-                      L"distance=%.3f near=%.4f far=%.1f",
-                      centerX, centerY, centerZ, radius,
-                      m_previewCamera.OrbitDistance(),
-                      m_previewCamera.Settings().nearClip,
-                      m_previewCamera.Settings().farClip);
-        WriteStartupLog(message);
-    }
+    m_previewCamera.Focus({centerX, centerY, centerZ}, radius);
 }
 
 void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache& cache,
@@ -273,6 +260,9 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
     const ImVec2 region = ImGui::GetContentRegionAvail();
     const ImVec2 imageSize((std::max)(region.x, 64.0F),
                            (std::max)(region.y - 30.0F, 64.0F));
+
+    if (m_spin)
+        m_spinAngleDegrees += ImGui::GetIO().DeltaTime * 45.0F;
 
     if (m_previewTarget == eg::render::InvalidRenderTargetHandle ||
         renderer.RenderTargetTexture(m_previewTarget) == nullptr) {
@@ -291,7 +281,8 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
         preview.modelPath = PathToUtf8(m_sourcePath);
         preview.modelHash = m_sourceHash;
         preview.materialSlots = m_slots;
-        preview.transform.rotation = m_rotation;
+        preview.transform.rotation = {m_rotation.x,
+                                      m_rotation.y + m_spinAngleDegrees, m_rotation.z};
         preview.transform.scale = m_size;
         Scene previewScene;
         previewScene.Objects().push_back(preview);
@@ -313,65 +304,21 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
             renderer.RenderTargetTexture(m_previewTarget));
         if (texture != nullptr) ImGui::Image(texture, imageSize);
 
-        // Same camera controls as the main editor viewport, wired the
-        // same way EditorPanels builds its CameraInput: left-drag (or
-        // Alt+left-drag) orbits, middle-drag (or Alt+Ctrl+left) pans,
-        // Alt+right-drag dollies, right-drag flies with WASD/QE, wheel
-        // zooms (or changes fly speed while flying). Plain left-drag
-        // orbits here without Alt for dialog convenience, so the alt
-        // flag also counts a held left button -- right-button fly still
-        // triggers because alt is false on a right press unless Alt is
-        // actually held. Movement keys are ignored while typing in a
-        // text field (same guard as the main viewport).
         const ImGuiIO& io = ImGui::GetIO();
         CameraInput input{};
         input.deltaTime = io.DeltaTime;
-        input.viewportHeight = imageSize.y;
         input.viewportHovered = ImGui::IsItemHovered();
-        input.rightPressed =
-            input.viewportHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-        input.rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        input.viewportHeight = imageSize.y;
+        input.alt = true;
         input.leftPressed =
             input.viewportHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        input.leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
-        input.middlePressed =
-            input.viewportHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
-        input.middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-        input.alt = io.KeyAlt || io.MouseDown[ImGuiMouseButton_Left];
-        input.control = io.KeyCtrl;
-        input.shift = io.KeyShift;
+        if (input.leftPressed) m_previewDragging = true;
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_previewDragging = false;
+        input.leftDown = m_previewDragging;
+        input.mouseDeltaX = m_previewDragging ? io.MouseDelta.x : 0.0F;
+        input.mouseDeltaY = m_previewDragging ? io.MouseDelta.y : 0.0F;
         input.scroll = input.viewportHovered ? io.MouseWheel : 0.0F;
-        input.mouseDeltaX = io.MouseDelta.x;
-        input.mouseDeltaY = io.MouseDelta.y;
-        if (!io.WantTextInput) {
-            input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
-            input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
-            input.moveLeft = ImGui::IsKeyDown(ImGuiKey_A);
-            input.moveRight = ImGui::IsKeyDown(ImGuiKey_D);
-            input.moveDown = ImGui::IsKeyDown(ImGuiKey_Q);
-            input.moveUp = ImGui::IsKeyDown(ImGuiKey_E);
-        }
         m_previewCamera.Update(input);
-
-        if (m_spin) {
-            // Turntable: orbit the preview camera around the focus pivot
-            // (the model bounds center) instead of rotating the model
-            // around its own origin. Applied after Update so it composes
-            // with dragging instead of fighting the camera update.
-            constexpr float kDegreesToRadians = 3.14159265358979323846F / 180.0F;
-            const float yaw = m_previewCamera.Yaw() +
-                io.DeltaTime * 45.0F * kDegreesToRadians;
-            const float pitch = m_previewCamera.Pitch();
-            const float cosinePitch = std::cos(pitch);
-            const Vec3 forward{std::sin(yaw) * cosinePitch, std::sin(pitch),
-                               -std::cos(yaw) * cosinePitch};
-            const Vec3 pivot = m_previewCamera.Pivot();
-            const float distance = m_previewCamera.OrbitDistance();
-            m_previewCamera.SetPose({pivot.x - forward.x * distance,
-                                     pivot.y - forward.y * distance,
-                                     pivot.z - forward.z * distance},
-                                    forward);
-        }
     }
 
     if (ImGui::Button("Reset view")) m_focusDone = false;

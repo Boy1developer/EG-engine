@@ -88,50 +88,12 @@ void EditorCamera::SetPose(const Vec3 position, const Vec3 forward)
     m_orbitDistance = (std::max)(Length(Subtract(m_position, m_pivot)), kMinimumOrbitDistance);
 }
 
-float EditorCamera::FitOrbitDistance(const float boundsRadius) const
-{
-    // Fit the bounding sphere inside the vertical FOV (plus a small
-    // margin) instead of a fixed multiple of the radius: at the default
-    // 45-degree FOV the old 2.5x distance was closer than the
-    // 1/sin(22.5deg) ~= 2.61x needed for the sphere to fit, so wide
-    // models were clipped in the import preview (and the main viewport).
-    const float safeRadius =
-        std::isfinite(boundsRadius) && boundsRadius > 0.0F ? boundsRadius : 1.0F;
-    const float halfFovRadians = std::clamp(
-        m_settings.fieldOfViewDegrees * 0.5F * kPi / 180.0F, 0.05F, 1.45F);
-    const float fitDistance = safeRadius / std::sin(halfFovRadians);
-    float orbitDistance = fitDistance * 1.08F;
-    // Keep the bounding sphere inside the far plane: the fit distance sits
-    // ~2.8 radii away, which for large-unit models (e.g. centimeter FBX
-    // exports against the default 500-unit far clip) can push the whole
-    // model past the far plane and make it vanish instead of just clip.
-    const float farLimit = m_settings.farClip - safeRadius;
-    if (farLimit > kMinimumOrbitDistance)
-        orbitDistance = (std::min)(orbitDistance, farLimit);
-    // Keep the nearest sphere point in front of the near plane as well
-    // (tiny-unit models against the default 0.05 near clip).
-    orbitDistance =
-        (std::max)(orbitDistance, safeRadius + m_settings.nearClip * 2.0F);
-    return (std::max)(orbitDistance, kMinimumOrbitDistance);
-}
-
 void EditorCamera::Focus(const Vec3 pivot, const float boundsRadius)
 {
     m_focusTargetPivot = pivot;
-    m_orbitDistance = FitOrbitDistance(boundsRadius);
+    m_orbitDistance = (std::max)(boundsRadius * 2.5F, kMinimumOrbitDistance);
     m_focusTargetPosition = Subtract(m_focusTargetPivot, Multiply(Forward(), m_orbitDistance));
     m_focusAnimating = true;
-}
-
-void EditorCamera::FocusImmediate(const Vec3 pivot, const float boundsRadius)
-{
-    m_pivot = pivot;
-    m_focusTargetPivot = pivot;
-    m_orbitDistance = FitOrbitDistance(boundsRadius);
-    UpdateOrbitPosition();
-    m_focusTargetPosition = m_position;
-    m_velocity = {};
-    m_focusAnimating = false;
 }
 
 void EditorCamera::ToggleProjection()
