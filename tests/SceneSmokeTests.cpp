@@ -1040,6 +1040,377 @@ void TestSceneSerialization()
     std::filesystem::remove(path, ignored);
 }
 
+void TestLights()
+{
+    const auto nearlyVec = [](const eg::Vec3& a, const eg::Vec3& b,
+                              const float tolerance) {
+        return std::abs(a.x - b.x) <= tolerance && std::abs(a.y - b.y) <= tolerance &&
+            std::abs(a.z - b.z) <= tolerance;
+    };
+    const auto dot = [](const eg::Vec3& a, const eg::Vec3& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+
+    // Euler <-> travel-direction round trips (project order X, then Y, then Z).
+    const eg::Vec3 directions[] = {
+        {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F, -1.0F}, {1.0F, 0.0F, 0.0F},
+        {0.0F, 1.0F, 0.0F}, {0.0F, -1.0F, 0.0F}, {0.3F, -0.7F, 0.65F}};
+    for (const eg::Vec3& direction : directions) {
+        const eg::Vec3 normalized =
+            eg::NormalizeOr(direction, {0.0F, 0.0F, 1.0F});
+        const eg::Vec3 roundTripped =
+            eg::DirectionFromEulerDegrees(eg::EulerDegreesFromDirection(normalized));
+        Check(nearlyVec(roundTripped, normalized, 1.0e-4F),
+              "euler direction round-trips through the helper pair");
+    }
+    Check(nearlyVec(eg::NormalizeOr({0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}),
+                    {0.0F, 1.0F, 0.0F}, 1.0e-6F),
+          "normalize falls back for zero vectors");
+
+    // Directional light creation defaults.
+    eg::Scene scene;
+    const std::uint64_t firstLightId = scene.AddDirectionalLight();
+    Check(firstLightId != 0, "directional light creation succeeds");
+    const eg::SceneObject* firstLight = scene.FindObject(firstLightId);
+    Check(firstLight != nullptr &&
+              firstLight->type == eg::ObjectType::DirectionalLight,
+          "directional light is a scene object of its type");
+    Check(firstLight->transform.position == eg::Vec3{6.0F, 6.0F, 6.0F},
+          "directional light starts at (6, 6, 6)");
+    Check(firstLight->name.starts_with("Directional Light"),
+          "directional light gets a distinct default name");
+    const eg::Vec3 expectedTravel =
+        eg::NormalizeOr({-1.0F, -1.0F, -1.0F}, {0.0F, 0.0F, 1.0F});
+    Check(nearlyVec(eg::DirectionFromEulerDegrees(firstLight->transform.rotation),
+                    expectedTravel, 1.0e-4F),
+          "new directional light aims at the world origin");
+    Check(firstLight->directionalLight.enabled &&
+              firstLight->directionalLight.shadowsEnabled &&
+              firstLight->directionalLight.shadowQuality == eg::ShadowQuality::Medium,
+          "directional light defaults are enabled with medium shadows");
+    Check(firstLight->castShadow && firstLight->receiveShadow,
+          "shadow participation defaults to on");
+
+    // Several directional lights may coexist, each with its own settings.
+    const std::uint64_t secondLightId = scene.AddDirectionalLight();
+    Check(secondLightId != 0 && secondLightId != firstLightId,
+          "a second directional light can be added");
+    eg::SceneObject* secondLight = scene.FindObject(secondLightId);
+    secondLight->directionalLight.color = {1.0F, 0.5F, 0.25F};
+    secondLight->directionalLight.intensity = 3.5F;
+    secondLight->directionalLight.shadowQuality = eg::ShadowQuality::High;
+    secondLight->directionalLight.shadowStrength = 0.4F;
+    secondLight->directionalLight.shadowBias = 0.007F;
+    const eg::DirectionalLight expectedSettings = secondLight->directionalLight;
+    const std::uint64_t duplicateId = scene.DuplicateObject(secondLightId);
+    Check(duplicateId != 0 && duplicateId != secondLightId,
+          "duplicating a directional light succeeds");
+    const eg::SceneObject* duplicate = scene.FindObject(duplicateId);
+    Check(duplicate != nullptr &&
+              duplicate->type == eg::ObjectType::DirectionalLight &&
+              duplicate->directionalLight == expectedSettings,
+          "duplicated directional light keeps its settings");
+
+    // Hemisphere add/remove with never-reused IDs.
+    const std::uint64_t hemi1 = scene.AddHemisphereLight();
+    const std::uint64_t hemi2 = scene.AddHemisphereLight();
+    Check(hemi1 != 0 && hemi2 > hemi1, "hemisphere IDs increase");
+    Check(scene.FindHemisphereLight(hemi1)->name == "Hemisphere Light" &&
+              scene.FindHemisphereLight(hemi2)->name == "Hemisphere Light 2",
+          "hemisphere lights receive uniquified names");
+    Check(scene.RemoveHemisphereLight(hemi1), "hemisphere light removal succeeds");
+    Check(!scene.RemoveHemisphereLight(hemi1),
+          "removing a missing hemisphere light fails");
+    const std::uint64_t hemi3 = scene.AddHemisphereLight();
+    Check(hemi3 > hemi2, "hemisphere IDs are never reused after removal");
+
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    Check(scene.FindObject(cubeId)->castShadow &&
+              scene.FindObject(cubeId)->receiveShadow,
+          "new objects cast and receive shadows by default");
+
+    // Hemisphere combine matches the straightforward per-light sum.
+    {
+        eg::Scene hemiScene;
+        const std::uint64_t a = hemiScene.AddHemisphereLight();
+        const std::uint64_t b = hemiScene.AddHemisphereLight();
+        const std::uint64_t disabled = hemiScene.AddHemisphereLight();
+        eg::HemisphereLight* first = hemiScene.FindHemisphereLight(a);
+        first->skyColor = {0.8F, 0.6F, 0.4F};
+        first->groundColor = {0.1F, 0.2F, 0.3F};
+        first->intensity = 2.0F;
+        first->up = eg::NormalizeOr({1.0F, 2.0F, 3.0F}, {0.0F, 1.0F, 0.0F});
+        eg::HemisphereLight* second = hemiScene.FindHemisphereLight(b);
+        second->skyColor = {0.2F, 0.3F, 0.9F};
+        second->groundColor = {0.4F, 0.1F, 0.0F};
+        second->intensity = 0.5F;
+        second->up = {0.0F, -1.0F, 0.0F};
+        hemiScene.FindHemisphereLight(disabled)->enabled = false;
+
+        const eg::HemisphereAmbient combined =
+            eg::CombineHemisphereLights(hemiScene.HemisphereLights());
+        std::uint32_t state = 12345;
+        const auto nextUnit = [&state]() {
+            state = state * 1664525U + 1013904223U;
+            return static_cast<float>(state >> 8) / 16777216.0F;
+        };
+        for (int sample = 0; sample < 64; ++sample) {
+            const eg::Vec3 normal = eg::NormalizeOr(
+                {nextUnit() * 2.0F - 1.0F, nextUnit() * 2.0F - 1.0F,
+                 nextUnit() * 2.0F - 1.0F},
+                {0.0F, 1.0F, 0.0F});
+            eg::Vec3 expected{};
+            for (const eg::HemisphereLight& light : hemiScene.HemisphereLights()) {
+                if (!light.enabled)
+                    continue;
+                const float blend = 0.5F + 0.5F * dot(normal, light.up);
+                expected.x += light.intensity *
+                    (light.groundColor.x +
+                     (light.skyColor.x - light.groundColor.x) * blend);
+                expected.y += light.intensity *
+                    (light.groundColor.y +
+                     (light.skyColor.y - light.groundColor.y) * blend);
+                expected.z += light.intensity *
+                    (light.groundColor.z +
+                     (light.skyColor.z - light.groundColor.z) * blend);
+            }
+            const eg::Vec3 actual{
+                combined.termA.x + combined.columnX.x * normal.x +
+                    combined.columnY.x * normal.y + combined.columnZ.x * normal.z,
+                combined.termA.y + combined.columnX.y * normal.x +
+                    combined.columnY.y * normal.y + combined.columnZ.y * normal.z,
+                combined.termA.z + combined.columnX.z * normal.x +
+                    combined.columnY.z * normal.y + combined.columnZ.z * normal.z};
+            Check(nearlyVec(actual, expected, 1.0e-4F),
+                  "hemisphere combine matches the per-light sum");
+        }
+        const eg::HemisphereAmbient empty = eg::CombineHemisphereLights({});
+        Check(empty.termA == eg::Vec3{} && empty.columnX == eg::Vec3{},
+              "empty hemisphere combine is zero");
+    }
+
+    // Shadow camera fitting.
+    {
+        const eg::Vec3 travel =
+            eg::NormalizeOr({0.3F, -1.0F, 0.2F}, {0.0F, -1.0F, 0.0F});
+        const eg::ShadowCameraFit fit = eg::FitShadowCamera(
+            {-5.0F, -1.0F, -5.0F}, {5.0F, 2.0F, 5.0F}, travel, 1024);
+        for (int corner = 0; corner < 8; ++corner) {
+            const eg::Vec3 point{corner & 1 ? 5.0F : -5.0F, corner & 2 ? 2.0F : -1.0F,
+                                 corner & 4 ? 5.0F : -5.0F};
+            const eg::Vec3 relative{point.x - fit.center.x, point.y - fit.center.y,
+                                    point.z - fit.center.z};
+            Check(std::abs(dot(relative, fit.right)) <= fit.halfWidth + 1.0e-3F &&
+                      std::abs(dot(relative, fit.up)) <= fit.halfHeight + 1.0e-3F,
+                  "shadow camera covers every caster bound");
+        }
+        const eg::ShadowCameraFit tiny =
+            eg::FitShadowCamera({2.0F, 2.0F, 2.0F}, {2.0F, 2.0F, 2.0F}, travel, 512);
+        Check(tiny.halfWidth >= 0.5F && tiny.halfHeight >= 0.5F &&
+                  tiny.farZ > tiny.nearZ,
+              "shadow fit respects the minimum extent");
+        Check(eg::ShadowMapSize(eg::ShadowQuality::Low) == 512 &&
+                  eg::ShadowMapSize(eg::ShadowQuality::Medium) == 1024 &&
+                  eg::ShadowMapSize(eg::ShadowQuality::High) == 2048,
+              "shadow quality map sizes are 512/1024/2048");
+
+        const eg::ShadowCameraFit base = eg::FitShadowCamera(
+            {-5.0F, -1.0F, -5.0F}, {5.0F, 2.0F, 5.0F}, travel, 1024);
+        const float texel = 2.0F * base.halfWidth / 1024.0F;
+        const float shift = texel * 0.1F;
+        const eg::Vec3 shiftedMin{-5.0F + base.right.x * shift,
+                                  -1.0F + base.right.y * shift,
+                                  -5.0F + base.right.z * shift};
+        const eg::Vec3 shiftedMax{5.0F + base.right.x * shift,
+                                  2.0F + base.right.y * shift,
+                                  5.0F + base.right.z * shift};
+        const eg::ShadowCameraFit shifted =
+            eg::FitShadowCamera(shiftedMin, shiftedMax, travel, 1024);
+        const float rightDiff =
+            std::abs(dot(shifted.center, base.right) - dot(base.center, base.right));
+        const float upDiff =
+            std::abs(dot(shifted.center, base.up) - dot(base.center, base.up));
+        Check((rightDiff <= 1.0e-4F || std::abs(rightDiff - texel) <= 1.0e-3F) &&
+                  upDiff <= 1.0e-4F,
+              "shadow fit center stays texel-snapped under tiny shifts");
+    }
+
+    // Shadow cache keys.
+    {
+        eg::Scene keyScene;
+        const std::uint64_t casterId = keyScene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t bystanderId = keyScene.AddObject(eg::ObjectType::Cube).id;
+        keyScene.FindObject(bystanderId)->castShadow = false;
+        const std::uint64_t lightA = keyScene.AddDirectionalLight();
+        const std::uint64_t lightB = keyScene.AddDirectionalLight();
+        const auto keys1 = eg::BuildDirectionalShadowKeys(keyScene);
+        Check(keys1.size() == 2, "one shadow key per directional light");
+        Check(keys1[0].casters.size() == 1 && keys1[0].casters[0].id == casterId,
+              "shadow keys list casters only");
+
+        keyScene.FindObject(bystanderId)->transform.position = {9.0F, 9.0F, 9.0F};
+        Check(eg::BuildDirectionalShadowKeys(keyScene) == keys1,
+              "moving a non-caster keeps shadow keys");
+        keyScene.FindObject(casterId)->transform.position = {1.0F, 0.0F, 0.0F};
+        Check(!(eg::BuildDirectionalShadowKeys(keyScene) == keys1),
+              "moving a caster changes shadow keys");
+
+        const auto keys2 = eg::BuildDirectionalShadowKeys(keyScene);
+        keyScene.FindObject(lightA)->directionalLight.shadowStrength = 0.3F;
+        keyScene.FindObject(lightA)->directionalLight.shadowBias = 0.01F;
+        keyScene.FindObject(casterId)->receiveShadow = false;
+        Check(eg::BuildDirectionalShadowKeys(keyScene) == keys2,
+              "sampling-only settings keep shadow keys");
+
+        keyScene.FindObject(lightA)->transform.rotation.x += 5.0F;
+        Check(!(eg::BuildDirectionalShadowKeys(keyScene) == keys2),
+              "rotating a light changes its shadow key");
+        const auto keys3 = eg::BuildDirectionalShadowKeys(keyScene);
+        keyScene.FindObject(lightB)->directionalLight.shadowQuality =
+            eg::ShadowQuality::Low;
+        Check(!(eg::BuildDirectionalShadowKeys(keyScene) == keys3),
+              "changing shadow quality changes its key");
+
+        keyScene.FindObject(casterId)->castShadow = false;
+        keyScene.FindObject(lightA)->directionalLight.shadowsEnabled = false;
+        const auto keys4 = eg::BuildDirectionalShadowKeys(keyScene);
+        Check(keys4.size() == 1 && keys4[0].lightObjectId == lightB &&
+                  keys4[0].casters.empty(),
+              "shadow key set tracks casters and shadow toggles");
+    }
+
+    // Save/load round trip with lights (several directional lights, custom
+    // hemisphere lights, object shadow flags).
+    {
+        eg::Scene source;
+        const std::uint64_t sourceCube = source.AddObject(eg::ObjectType::Cube).id;
+        source.FindObject(sourceCube)->castShadow = false;
+        source.FindObject(sourceCube)->receiveShadow = false;
+        const std::uint64_t dirA = source.AddDirectionalLight();
+        const std::uint64_t dirB = source.AddDirectionalLight();
+        eg::DirectionalLight settingsA;
+        settingsA.color = {1.0F, 0.5F, 0.25F};
+        settingsA.intensity = 3.25F;
+        settingsA.shadowQuality = eg::ShadowQuality::High;
+        settingsA.shadowStrength = 0.4F;
+        settingsA.shadowBias = 0.007F;
+        source.FindObject(dirA)->directionalLight = settingsA;
+        source.FindObject(dirB)->directionalLight.shadowsEnabled = false;
+        source.FindObject(dirB)->directionalLight.intensity = 0.75F;
+        source.FindObject(dirB)->directionalLight.shadowQuality =
+            eg::ShadowQuality::Low;
+        source.FindObject(dirB)->transform.rotation = {10.0F, 20.0F, 30.0F};
+        const std::uint64_t hemiA = source.AddHemisphereLight();
+        const std::uint64_t hemiB = source.AddHemisphereLight();
+        eg::HemisphereLight* firstHemi = source.FindHemisphereLight(hemiA);
+        firstHemi->skyColor = {0.9F, 0.8F, 0.7F};
+        firstHemi->groundColor = {0.05F, 0.06F, 0.07F};
+        firstHemi->intensity = 2.5F;
+        firstHemi->up = {1.0F, 2.0F, 3.0F};
+        source.FindHemisphereLight(hemiB)->enabled = false;
+
+        std::string encoded;
+        std::string error;
+        Check(eg::SerializeScene(source, encoded, &error),
+              "scene with lights serializes: " + error);
+        Check(encoded.find("\"hemisphereLights\"") != std::string::npos,
+              "serialized scene carries hemisphere lights");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(encoded, loaded, &error),
+              "scene with lights deserializes: " + error);
+        const eg::SceneObject* loadedCube = loaded.FindObject(sourceCube);
+        Check(loadedCube != nullptr && !loadedCube->castShadow &&
+                  !loadedCube->receiveShadow,
+              "object shadow flags round-trip");
+        const eg::SceneObject* loadedDirA = loaded.FindObject(dirA);
+        Check(loadedDirA != nullptr &&
+                  loadedDirA->type == eg::ObjectType::DirectionalLight &&
+                  nearlyVec(loadedDirA->directionalLight.color, settingsA.color,
+                            1.0e-5F) &&
+                  NearlyEqual(loadedDirA->directionalLight.intensity,
+                              settingsA.intensity) &&
+                  loadedDirA->directionalLight.shadowQuality ==
+                      settingsA.shadowQuality &&
+                  NearlyEqual(loadedDirA->directionalLight.shadowStrength,
+                              settingsA.shadowStrength) &&
+                  NearlyEqual(loadedDirA->directionalLight.shadowBias,
+                              settingsA.shadowBias),
+              "directional settings round-trip");
+        const eg::SceneObject* loadedDirB = loaded.FindObject(dirB);
+        Check(loadedDirB != nullptr && !loadedDirB->directionalLight.shadowsEnabled &&
+                  NearlyEqual(loadedDirB->directionalLight.intensity, 0.75F) &&
+                  loadedDirB->directionalLight.shadowQuality ==
+                      eg::ShadowQuality::Low &&
+                  nearlyVec(loadedDirB->transform.rotation, {10.0F, 20.0F, 30.0F},
+                            1.0e-5F),
+              "second directional light round-trips with its own settings");
+        Check(loaded.HemisphereLights().size() == 2,
+              "hemisphere lights round-trip");
+        const eg::HemisphereLight* loadedHemiA = loaded.FindHemisphereLight(hemiA);
+        Check(loadedHemiA != nullptr &&
+                  nearlyVec(loadedHemiA->skyColor, {0.9F, 0.8F, 0.7F}, 1.0e-5F) &&
+                  nearlyVec(loadedHemiA->groundColor, {0.05F, 0.06F, 0.07F},
+                            1.0e-5F) &&
+                  NearlyEqual(loadedHemiA->intensity, 2.5F) &&
+                  nearlyVec(loadedHemiA->up, {1.0F, 2.0F, 3.0F}, 1.0e-5F),
+              "hemisphere settings round-trip");
+        const eg::HemisphereLight* loadedHemiB = loaded.FindHemisphereLight(hemiB);
+        Check(loadedHemiB != nullptr && !loadedHemiB->enabled,
+              "disabled hemisphere light round-trips");
+
+        // The same bytes labeled version 7 load with defaults for the new
+        // fields (flags on, no hemisphere lights).
+        std::string asVersion7 = encoded;
+        const std::string_view version8 = "\"version\": 8";
+        if (const std::size_t at = asVersion7.find(version8); at != std::string::npos)
+            asVersion7.replace(at, version8.size(), "\"version\": 7");
+        eg::Scene legacy;
+        Check(eg::DeserializeScene(asVersion7, legacy, &error),
+              "version 7 documents still load: " + error);
+        Check(legacy.HemisphereLights().empty() &&
+                  legacy.FindObject(sourceCube) != nullptr &&
+                  legacy.FindObject(sourceCube)->castShadow,
+              "version 7 documents keep light defaults");
+    }
+
+    // Undo/redo cover lights through snapshots and object edits.
+    {
+        eg::Scene scene;
+        scene.AddObject(eg::ObjectType::Cube);
+        eg::editor::EditorHistory history;
+        const eg::editor::SceneSnapshot before = {scene.Objects(),
+                                                  scene.HemisphereLights()};
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const std::uint64_t hemiId = scene.AddHemisphereLight();
+        if (eg::HemisphereLight* hemi = scene.FindHemisphereLight(hemiId))
+            hemi->intensity = 3.0F;
+        history.PushSceneSnapshot(before,
+                                  {scene.Objects(), scene.HemisphereLights()});
+        Check(history.Undo(scene) && scene.FindObject(lightId) == nullptr &&
+                  scene.HemisphereLights().empty(),
+              "snapshot undo removes added lights");
+        Check(history.Redo(scene) && scene.FindObject(lightId) != nullptr &&
+                  scene.FindHemisphereLight(hemiId) != nullptr &&
+                  NearlyEqual(scene.FindHemisphereLight(hemiId)->intensity, 3.0F),
+              "snapshot redo restores added lights with settings");
+
+        const eg::SceneObject beforeEdit = *scene.FindObject(lightId);
+        eg::SceneObject* edited = scene.FindObject(lightId);
+        edited->directionalLight.color = {0.2F, 0.4F, 0.6F};
+        edited->castShadow = false;
+        history.PushObjectEdit(beforeEdit, *edited);
+        Check(history.Undo(scene) &&
+                  scene.FindObject(lightId)->directionalLight.color ==
+                      beforeEdit.directionalLight.color &&
+                  scene.FindObject(lightId)->castShadow,
+              "object edit undo restores light settings and flags");
+        Check(history.Redo(scene) &&
+                  scene.FindObject(lightId)->directionalLight.color.x == 0.2F &&
+                  !scene.FindObject(lightId)->castShadow,
+              "object edit redo reapplies light settings and flags");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1056,6 +1427,7 @@ int main()
     TestSceneDuplicate();
     TestObjectTemplates();
     TestModelObjects();
+    TestLights();
     TestWorldMatrix();
     TestViewportGroundIntersection();
     TestModelBoundsAndPicking();
