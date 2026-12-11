@@ -337,6 +337,8 @@ void TestObjectTemplates()
               customInstance->transform.position == eg::Vec3{},
           "library copies preserve the original material, rotation and scale");
 
+    const std::uint64_t siblingId = scene.Instantiate(customTemplate);
+    scene.FindObject(siblingId)->transform.position = {7.0F, 8.0F, 9.0F};
     eg::SceneObject* editable = scene.FindObject(customInstanceId);
     editable->material.albedoMap = "brick.png";
     editable->transform.rotation = {0.0F, 45.0F, 0.0F};
@@ -352,6 +354,12 @@ void TestObjectTemplates()
               refreshed->transform.scale == eg::Vec3{5.0F, 5.0F, 5.0F} &&
               refreshed->transform.position == eg::Vec3{},
           "instances created after a master update carry the edited settings");
+    const eg::SceneObject* sibling = scene.FindObject(siblingId);
+    Check(sibling != nullptr && sibling->material.albedoMap == "brick.png" &&
+              sibling->transform.rotation == eg::Vec3{0.0F, 45.0F, 0.0F} &&
+              sibling->transform.scale == eg::Vec3{5.0F, 5.0F, 5.0F} &&
+              sibling->transform.position == eg::Vec3{7.0F, 8.0F, 9.0F},
+          "existing copies adopt the updated master settings but keep their position");
 }
 
 void TestModelObjects()

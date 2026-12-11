@@ -135,6 +135,20 @@ bool Scene::UpdateTemplateFromObject(const std::uint64_t objectId)
     master->prototype.modelHash = object->modelHash;
     master->prototype.transform.rotation = object->transform.rotation;
     master->prototype.transform.scale = object->transform.scale;
+    // Apply the same settings to every other instance of this master, so
+    // existing copies match the original too -- not just future ones.
+    // Each copy keeps its own position and name.
+    for (SceneObject& sibling : m_objects) {
+        if (sibling.id == objectId || sibling.templateId != master->id)
+            continue;
+        sibling.type = master->prototype.type;
+        sibling.material = master->prototype.material;
+        sibling.materialSlots = master->prototype.materialSlots;
+        sibling.modelPath = master->prototype.modelPath;
+        sibling.modelHash = master->prototype.modelHash;
+        sibling.transform.rotation = master->prototype.transform.rotation;
+        sibling.transform.scale = master->prototype.transform.scale;
+    }
     return true;
 }
 
