@@ -380,7 +380,11 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
             changed = true;
         }
         if (changed) {
-            if (!m_runtimeSession.IsPlaying()) m_history.PushObjectEdit(before, *object);
+            if (!m_runtimeSession.IsPlaying()) {
+                m_history.PushObjectEdit(before, *object);
+                // Keep linked copies in sync with the edited original.
+                scene.UpdateTemplateFromObject(object->id);
+            }
             SetStatus("Material updated for " + object->name);
         }
     }
@@ -942,6 +946,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         object->transform.position = position;
         object->materialSlots = dialog.MaterialSlots();
         m_history.PushObjectEdit(before, *object);
+        scene.UpdateTemplateFromObject(object->id);
         const std::string editedName = object->name;
         dialog.Close();
         WriteStartupLog(L"Model edit apply: finished.");
@@ -1324,8 +1329,12 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         if (const SceneObject* item = scene.FindObject(before.objectId))
                             after.push_back({before.objectId, item->transform});
                     }
-                    if (!m_runtimeSession.IsPlaying())
+                    if (!m_runtimeSession.IsPlaying()) {
                         m_history.Push(m_gizmoBefore, std::move(after));
+                        // Gizmo scale/rotation edits sync to the master
+                        // (position stays per-instance).
+                        scene.UpdateTemplateFromObject(selected->id);
+                    }
                     m_gizmoBefore.clear();
                 }
                 m_gizmoWasUsing = usingGizmoAfter;
@@ -1461,8 +1470,9 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 }
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Save this object's material, rotation and size "
-                                  "as the Library master settings");
+                ImGui::SetTooltip("Apply this object's material, rotation and size "
+                                  "to its Library master and copies (edits also "
+                                  "sync automatically)");
         } else if (object->templateId == 0) {
             if (ImGui::Button("Add to Library")) {
                 const SceneObject before = *object;
@@ -2187,8 +2197,10 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
     ImGui::PopStyleVar();
     ImGui::EndChild();
     if (clearedTexture) {
-        if (!m_runtimeSession.IsPlaying())
+        if (!m_runtimeSession.IsPlaying()) {
             m_history.PushObjectEdit(frameBefore, *object);
+            scene.UpdateTemplateFromObject(object->id);
+        }
         editActivated = false;
         editCommitted = false;
         m_propertyEditActive = false;
@@ -2204,8 +2216,13 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             m_propertyEditBefore = frameBefore;
             m_propertyEditObjectId = frameBefore.id;
         }
-        if (!m_runtimeSession.IsPlaying() && m_propertyEditObjectId == object->id)
+        if (!m_runtimeSession.IsPlaying() && m_propertyEditObjectId == object->id) {
             m_history.PushObjectEdit(std::move(m_propertyEditBefore), *object);
+            // Committed edits to a linked instance update its master and
+            // sibling copies (their positions are kept), so Library
+            // copies always carry the original's current settings.
+            scene.UpdateTemplateFromObject(object->id);
+        }
         m_propertyEditActive = false;
         m_propertyEditObjectId = 0;
     }
