@@ -46,7 +46,10 @@ include(FetchContent)
 # Jolt Physics: no AVX so the editor runs on older CPUs, and the same MSVC runtime as the rest.
 foreach(jolt_option USE_STATIC_MSVC_RUNTIME_LIBRARY OVERRIDE_CXX_FLAGS INTERPROCEDURAL_OPTIMIZATION
         ENABLE_ALL_WARNINGS DEBUG_RENDERER_IN_DEBUG_AND_RELEASE PROFILER_IN_DEBUG_AND_RELEASE
-        USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD)
+        USE_AVX USE_AVX2 USE_AVX512 USE_LZCNT USE_TZCNT USE_F16C USE_FMADD
+        # GPU compute backends, install rules and extras the editor does not use.
+        JPH_USE_DX12 JPH_USE_VK JPH_USE_MTL JPH_USE_CPU_COMPUTE ENABLE_INSTALL
+        FLOATING_POINT_EXCEPTIONS_ENABLED GENERATE_DEBUG_SYMBOLS)
     set(${jolt_option} OFF CACHE BOOL "" FORCE)
 endforeach()
 FetchContent_Declare(
