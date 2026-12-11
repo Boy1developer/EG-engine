@@ -908,6 +908,44 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 ImGui::EndPopup();
             }
             ImGui::PopID();
+            // Individual copies are listed here in the Library (unlike
+            // the Objects tab, which aggregates them into one row per
+            // master). Clicking a copy selects it; double-click focuses.
+            for (const SceneObject& instance : scene.Objects()) {
+                if (instance.templateId != item.id) continue;
+                ImGui::PushID(
+                    static_cast<int>((instance.id ^ 0x40000000ULL) & 0x7fffffffULL));
+                ImGui::Indent(14.0F);
+                const bool instanceSelected =
+                    std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(),
+                              instance.id) != m_selectedObjectIds.end() ||
+                    instance.id == m_selectedObjectId;
+                if (ImGui::Selectable(instance.name.c_str(), instanceSelected)) {
+                    m_selectedObjectId = instance.id;
+                    m_selectedObjectIds = {instance.id};
+                }
+                if (ImGui::IsItemHovered() &&
+                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    Vec3 boundsCenter{};
+                    float boundsRadius = 0.5F;
+                    if (WorldBounds(instance, MakeBoundsProvider(), boundsCenter,
+                                    boundsRadius))
+                        m_camera.Focus(boundsCenter, boundsRadius);
+                    else
+                        m_camera.Focus(instance.transform.position, 0.5F);
+                }
+                const std::string countText =
+                    "(" + std::to_string(instanceCount) + ")";
+                const float countWidth = ImGui::CalcTextSize(countText.c_str()).x;
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - countWidth - 4.0F);
+                ImGui::TextUnformatted(countText.c_str());
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Instance of '%s' (%zu copies)",
+                                      item.name.c_str(), instanceCount);
+                ImGui::Unindent(14.0F);
+                ImGui::PopID();
+            }
             if (removeTemplate) {
                 scene.Templates().erase(scene.Templates().begin() +
                                         static_cast<std::ptrdiff_t>(index));
