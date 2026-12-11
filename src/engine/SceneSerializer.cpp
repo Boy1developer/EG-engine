@@ -29,7 +29,7 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 6;
+constexpr std::uint64_t kSceneFormatVersion = 7;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -520,6 +520,21 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
             result.materialSlots.push_back(std::move(slot));
         }
     }
+    if (formatVersion >= 7) {
+        const JsonValue* physicsValue = Find(*object, "physics");
+        const auto* physics = physicsValue == nullptr ? nullptr
+            : std::get_if<JsonValue::Object>(&physicsValue->value);
+        std::string body;
+        if (physics == nullptr || !ReadString(*physics, "body", body) ||
+            !ReadFloat(*physics, "mass", result.physics.mass, 0.001F, 100000.0F) ||
+            !ReadFloat(*physics, "friction", result.physics.friction, 0.0F, 10.0F) ||
+            !ReadFloat(*physics, "restitution", result.physics.restitution, 0.0F, 1.0F))
+            return false;
+        if (body == "none") result.physics.body = BodyType::None;
+        else if (body == "static") result.physics.body = BodyType::Static;
+        else if (body == "dynamic") result.physics.body = BodyType::Dynamic;
+        else return false;
+    }
     return true;
 }
 
@@ -621,7 +636,15 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
         firstSlot = false;
         if (!WriteMaterialObject(stream, slot, materialError, error)) return false;
     }
-    stream << "]}";
+    const char* body = object.physics.body == BodyType::Dynamic ? "dynamic"
+        : object.physics.body == BodyType::Static ? "static" : "none";
+    stream << "], \"physics\": {\"body\": \"" << body << "\", \"mass\": ";
+    if (!WriteFloat(stream, object.physics.mass)) return false;
+    stream << ", \"friction\": ";
+    if (!WriteFloat(stream, object.physics.friction)) return false;
+    stream << ", \"restitution\": ";
+    if (!WriteFloat(stream, object.physics.restitution)) return false;
+    stream << "}}";
     return static_cast<bool>(stream);
 }
 
@@ -720,7 +743,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != 4.0 && *version != 5.0 &&
+        *version != 4.0 && *version != 5.0 && *version != 6.0 &&
         *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;

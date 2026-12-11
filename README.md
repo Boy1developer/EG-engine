@@ -64,7 +64,7 @@ The goal of EG Engine is to let creators build 3D scenes and game logic visually
 
 **Scenes and runtime**
 
-- Versioned `.egscene` JSON files (current format: v6, loads v1–v5)
+- Versioned `.egscene` JSON files (current format: v7, loads v1–v6)
 - Up to ten recent scenes, remembered between sessions
 - Play / Pause / Stop on a copy of the scene with a fixed 60 Hz step, so Stop restores your edit scene
 
@@ -210,7 +210,7 @@ EG-engine/
 **Next**
 
 - [ ] Interactive D3D12 validation and renderer hardening (the model import/Apply/Edit flow has had a partial manual pass on D3D11; the full manual checklist is still outstanding)
-- [ ] Jolt Physics integration
+- [ ] Jolt Physics integration (first version: rigid bodies during Play; needs testing)
 - [ ] Event Sheet editing
 - [ ] Optional C++ scripting
 - [ ] Mesh and texture hot reload

@@ -1442,6 +1442,31 @@ void EditorPanels::DrawProperties(Scene& scene)
             object->transform.scale = {scale[0], scale[1], scale[2]};
         ImGui::EndTable();
     }
+    ImGui::SeparatorText("Physics");
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    PhysicsProperties& physics = object->physics;
+    int body = static_cast<int>(physics.body);
+    const bool bodyChanged = ImGui::Combo("Body", &body, "None\0Static\0Dynamic\0");
+    if (bodyChanged)
+        physics.body = static_cast<BodyType>(body);
+    // A combo choice is a complete edit, so it is recorded at once.
+    editActivated |= bodyChanged;
+    editCommitted |= bodyChanged;
+    const auto physicsValue = [&](const char* label, float& value, const float low,
+                                  const float high) {
+        ImGui::InputFloat(label, &value, 0.0F, 0.0F, "%.2f");
+        value = (std::clamp)(value, low, high);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    };
+    if (physics.body == BodyType::Dynamic)
+        physicsValue("Mass (kg)", physics.mass, 0.001F, 100000.0F);
+    if (physics.body != BodyType::None) {
+        physicsValue("Friction", physics.friction, 0.0F, 10.0F);
+        physicsValue("Bounciness", physics.restitution, 0.0F, 1.0F);
+    }
+    ImGui::EndDisabled();
+
     ImGui::SeparatorText("Material");
     bool clearedTexture = false;
     const auto textureSlot = [this, object, &clearedTexture](

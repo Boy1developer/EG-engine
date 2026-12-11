@@ -60,3 +60,10 @@ the pinned upstream source before redistributing those components.
 These notices cover dependencies directly fetched by this repository. Diligent Engine
 and its pinned submodules may include further third-party components; preserve and
 consult their upstream notices when redistributing the complete dependency tree.
+
+## Jolt Physics
+
+- Upstream: <https://github.com/jrouwe/JoltPhysics>
+- Version: tag `v5.6.0`.
+- License: MIT License.
+- Full license text: included in the upstream `LICENSE` file.
