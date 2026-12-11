@@ -592,15 +592,15 @@ public:
                 if (blendIndex == 1) {
                     blendDesc.BlendEnable = True;
                     blendDesc.SrcBlend = BLEND_FACTOR_SRC_ALPHA;
-                    blendDesc.DestBlend = BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    blendDesc.DestBlend = BLEND_FACTOR_INV_SRC_ALPHA;
                     blendDesc.SrcBlendAlpha = BLEND_FACTOR_ONE;
-                    blendDesc.DestBlendAlpha = BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    blendDesc.DestBlendAlpha = BLEND_FACTOR_INV_SRC_ALPHA;
                 } else if (blendIndex == 2) {
                     blendDesc.BlendEnable = True;
                     blendDesc.SrcBlend = BLEND_FACTOR_ONE;
-                    blendDesc.DestBlend = BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    blendDesc.DestBlend = BLEND_FACTOR_INV_SRC_ALPHA;
                     blendDesc.SrcBlendAlpha = BLEND_FACTOR_ONE;
-                    blendDesc.DestBlendAlpha = BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    blendDesc.DestBlendAlpha = BLEND_FACTOR_INV_SRC_ALPHA;
                 }
                 pipelineInfo.GraphicsPipeline.InputLayout.LayoutElements = layout;
                 pipelineInfo.GraphicsPipeline.InputLayout.NumElements = 5;
