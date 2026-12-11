@@ -91,7 +91,17 @@ void EditorCamera::SetPose(const Vec3 position, const Vec3 forward)
 void EditorCamera::Focus(const Vec3 pivot, const float boundsRadius)
 {
     m_focusTargetPivot = pivot;
-    m_orbitDistance = (std::max)(boundsRadius * 2.5F, kMinimumOrbitDistance);
+    // Fit the bounding sphere inside the vertical FOV (plus a small
+    // margin) instead of a fixed multiple of the radius: at the default
+    // 45-degree FOV the old 2.5x distance was closer than the
+    // 1/sin(22.5deg) ~= 2.61x needed for the sphere to fit, so wide
+    // models were clipped in the import preview (and the main viewport).
+    const float safeRadius =
+        std::isfinite(boundsRadius) && boundsRadius > 0.0F ? boundsRadius : 1.0F;
+    const float halfFovRadians = std::clamp(
+        m_settings.fieldOfViewDegrees * 0.5F * kPi / 180.0F, 0.05F, 1.45F);
+    const float fitDistance = safeRadius / std::sin(halfFovRadians);
+    m_orbitDistance = (std::max)(fitDistance * 1.08F, kMinimumOrbitDistance);
     m_focusTargetPosition = Subtract(m_focusTargetPivot, Multiply(Forward(), m_orbitDistance));
     m_focusAnimating = true;
 }

@@ -75,7 +75,6 @@ void ModelImportDialog::BeginImport(std::filesystem::path sourcePath)
     m_rotation = {};
     m_uniformSize = false;
     m_spin = false;
-    m_spinAngleDegrees = 0.0F;
     m_previewDragging = false;
     m_focusDone = false;
     m_applyRequested = false;
@@ -121,7 +120,6 @@ void ModelImportDialog::BeginEdit(const SceneObject& object,
     m_rotation = object.transform.rotation;
     m_uniformSize = false;
     m_spin = false;
-    m_spinAngleDegrees = 0.0F;
     m_previewDragging = false;
     m_focusDone = false;
     m_applyRequested = false;
@@ -261,8 +259,26 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
     const ImVec2 imageSize((std::max)(region.x, 64.0F),
                            (std::max)(region.y - 30.0F, 64.0F));
 
-    if (m_spin)
-        m_spinAngleDegrees += ImGui::GetIO().DeltaTime * 45.0F;
+    if (m_spin) {
+        // Turntable: orbit the preview camera around the focus pivot
+        // (the model bounds center) instead of rotating the model around
+        // its own origin. FBX pivots are often not at the bounds center,
+        // so rotating the model swung it out of the framed area -- the
+        // preview looked clipped/shifted and Spin looked broken.
+        constexpr float kDegreesToRadians = 3.14159265358979323846F / 180.0F;
+        const float yaw = m_previewCamera.Yaw() +
+            ImGui::GetIO().DeltaTime * 45.0F * kDegreesToRadians;
+        const float pitch = m_previewCamera.Pitch();
+        const float cosinePitch = std::cos(pitch);
+        const Vec3 forward{std::sin(yaw) * cosinePitch, std::sin(pitch),
+                           -std::cos(yaw) * cosinePitch};
+        const Vec3 pivot = m_previewCamera.Pivot();
+        const float distance = m_previewCamera.OrbitDistance();
+        m_previewCamera.SetPose({pivot.x - forward.x * distance,
+                                 pivot.y - forward.y * distance,
+                                 pivot.z - forward.z * distance},
+                                forward);
+    }
 
     if (m_previewTarget == eg::render::InvalidRenderTargetHandle ||
         renderer.RenderTargetTexture(m_previewTarget) == nullptr) {
@@ -281,8 +297,7 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
         preview.modelPath = PathToUtf8(m_sourcePath);
         preview.modelHash = m_sourceHash;
         preview.materialSlots = m_slots;
-        preview.transform.rotation = {m_rotation.x,
-                                      m_rotation.y + m_spinAngleDegrees, m_rotation.z};
+        preview.transform.rotation = m_rotation;
         preview.transform.scale = m_size;
         Scene previewScene;
         previewScene.Objects().push_back(preview);
