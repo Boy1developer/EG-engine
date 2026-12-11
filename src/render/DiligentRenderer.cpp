@@ -1041,6 +1041,17 @@ public:
                        RefCntAutoPtr<IShader>& newPixelShader,
                        std::array<PipelineVariant, 9>& newVariants)
     {
+        // The exe and scene.hlsl ship as a pair. A stale shader left beside
+        // a newer exe keeps old feature gates with no error anywhere, so a
+        // mismatched file fails loudly at startup (hot reloads keep the
+        // working pipeline instead, through the existing caller path).
+        if (source.find("EG_SCENE_SHADER_STAMP_V2") == std::string_view::npos) {
+            initializationError =
+                L"assets\\shaders\\scene.hlsl does not match this build "
+                L"(stale shader file). Re-extract the full artifact folder, "
+                L"exe and assets together.";
+            return false;
+        }
         ShaderCreateInfo shaderInfo;
         const std::string sourceStorage(source);
         shaderInfo.Source = sourceStorage.c_str();

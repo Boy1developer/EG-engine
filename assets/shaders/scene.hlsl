@@ -1,3 +1,4 @@
+// EG_SCENE_SHADER_STAMP_V2 (the editor refuses stale copies of this file)
 // EG Engine scene shader: Cook-Torrance PBR (GGX) with extended material
 // features (detail maps, clear coat, anisotropy, sheen, transmission,
 // parallax, triplanar, specular workflow, surface modes). Feature use is
@@ -84,6 +85,7 @@ struct VSOutput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+    float ReceiveShadow : TEXCOORD1;
 };
 
 struct PSInput {
@@ -93,6 +95,7 @@ struct PSInput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+    float ReceiveShadow : TEXCOORD1;
     bool FrontFace : SV_IsFrontFace;
 };
 
@@ -105,6 +108,7 @@ VSOutput VSMain(VSInput input) {
     output.Tangent = normalize(mul(input.Tangent, (float3x3)NormalMatrix));
     output.Bitangent = normalize(mul(input.Bitangent, (float3x3)NormalMatrix));
     output.UV = input.UV;
+    output.ReceiveShadow = ObjectFlags.x;
     return output;
 }
 
@@ -243,21 +247,27 @@ float SampleShadowMap(const int index, const float2 uv, const float compareZ)
 
 // Shadow factor (1 = fully lit) for one directional light: the sampling
 // position is pushed slightly along the surface normal (texel-scaled) to
-// avoid self-shadowing acne, then compared with the configured bias.
-// Anything outside the light's ortho volume counts as fully lit.
-float ShadowFactorForLight(const int index, const float3 worldPosition, const float3 normal)
+// avoid self-shadowing acne, then compared with a slope-scaled bias (the
+// depth error per texel grows as the surface turns away from the light, so
+// a flat configured bias acnes across large slabs). Anything outside the
+// light's ortho volume counts as fully lit.
+float ShadowFactorForLight(const int index, const float3 worldPosition,
+                           const float3 normal, const float nDotL)
 {
     float strength = saturate(DirectionalColor[index].w);
     if (strength <= 0.0)
         return 1.0;
-    float3 samplePosition = worldPosition + normal * (DirectionalShadow[index].y * 2.0);
+    const float texelSize = max(DirectionalShadow[index].y, DirectionalShadow[index].z);
+    float3 samplePosition = worldPosition + normal * (texelSize * 2.5);
+    const float slopeBias = DirectionalShadow[index].x *
+        (1.0 + (1.0 - saturate(nDotL)) * 6.0);
     float4 lightSpace = mul(float4(samplePosition, 1.0), LightViewProjection[index]);
     float3 projected = lightSpace.xyz / max(lightSpace.w, 1.0e-6);
     float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ||
         projected.z < 0.0 || projected.z > 1.0)
         return 1.0;
-    float shadow = SampleShadowMap(index, uv, projected.z - DirectionalShadow[index].x);
+    float shadow = SampleShadowMap(index, uv, projected.z - slopeBias);
     return lerp(1.0, shadow, strength);
 }
 
@@ -394,10 +404,11 @@ float4 PSMain(PSInput input) : SV_TARGET {
     float sheenStrength = max(SheenParams.r, max(SheenParams.g, SheenParams.b));
 
     // Direct lighting: one Cook-Torrance term per directional light slot.
-    // The pixel shader reads the per-object receive flag straight from the
-    // PerObject cbuffer (bound to both stages), so the gate never depends
-    // on a vertex-to-pixel varying surviving the trip across.
-    const bool receiveShadow = ObjectFlags.x > 0.5;
+    // The receive flag arrives by two paths (the PerObject cbuffer read
+    // directly here, and the TEXCOORD1 varying from the vertex shader) and
+    // both must agree to receive: if either path is ever dropped by the
+    // pipeline, the gate fails closed (lit) instead of silently receiving.
+    const bool receiveShadow = ObjectFlags.x > 0.5 && input.ReceiveShadow > 0.5;
     float3 directLight = float3(0.0, 0.0, 0.0);
     const int directionalCount = (int)LightCounts.x;
     for (int lightIndex = 0; lightIndex < 8; ++lightIndex) {
@@ -460,7 +471,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
         }
 
         float shadowFactor = receiveShadow
-            ? ShadowFactorForLight(lightIndex, input.WorldPosition, n)
+            ? ShadowFactorForLight(lightIndex, input.WorldPosition, n, nDotL)
             : 1.0;
         directLight += lightContribution * shadowFactor;
     }
