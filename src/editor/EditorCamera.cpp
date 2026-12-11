@@ -101,7 +101,15 @@ void EditorCamera::Focus(const Vec3 pivot, const float boundsRadius)
     const float halfFovRadians = std::clamp(
         m_settings.fieldOfViewDegrees * 0.5F * kPi / 180.0F, 0.05F, 1.45F);
     const float fitDistance = safeRadius / std::sin(halfFovRadians);
-    m_orbitDistance = (std::max)(fitDistance * 1.08F, kMinimumOrbitDistance);
+    float orbitDistance = fitDistance * 1.08F;
+    // Keep the bounding sphere inside the far plane: the fit distance sits
+    // ~2.8 radii away, which for large-unit models (e.g. centimeter FBX
+    // exports against the default 500-unit far clip) can push the whole
+    // model past the far plane and make it vanish instead of just clip.
+    const float farLimit = m_settings.farClip - safeRadius;
+    if (farLimit > kMinimumOrbitDistance)
+        orbitDistance = (std::min)(orbitDistance, farLimit);
+    m_orbitDistance = (std::max)(orbitDistance, kMinimumOrbitDistance);
     m_focusTargetPosition = Subtract(m_focusTargetPivot, Multiply(Forward(), m_orbitDistance));
     m_focusAnimating = true;
 }

@@ -247,6 +247,10 @@ void ModelImportDialog::FocusPreviewOnModel(const ModelData& data)
     const float dz = (data.boundsMax.z - data.boundsMin.z) * std::abs(m_size.z);
     float radius = 0.5F * std::sqrt(dx * dx + dy * dy + dz * dz);
     if (!std::isfinite(radius) || radius <= 0.0F) radius = 1.0F;
+    // Preview models can be authored in large units (e.g. centimeters):
+    // keep the far plane comfortably beyond the fit distance so the whole
+    // model stays visible instead of clipping away entirely.
+    m_previewCamera.Settings().farClip = (std::max)(500.0F, radius * 6.0F);
     m_previewCamera.Focus({centerX, centerY, centerZ}, radius);
 }
 
