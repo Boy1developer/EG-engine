@@ -120,6 +120,24 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
     return id;
 }
 
+bool Scene::UpdateTemplateFromObject(const std::uint64_t objectId)
+{
+    const SceneObject* object = FindObject(objectId);
+    if (object == nullptr || object->templateId == 0) return false;
+    ObjectTemplate* master = FindTemplate(object->templateId);
+    if (master == nullptr) return false;
+    // Settings only: position (instances spawn at the origin), name, and
+    // ids stay as they are on the master.
+    master->prototype.type = object->type;
+    master->prototype.material = object->material;
+    master->prototype.materialSlots = object->materialSlots;
+    master->prototype.modelPath = object->modelPath;
+    master->prototype.modelHash = object->modelHash;
+    master->prototype.transform.rotation = object->transform.rotation;
+    master->prototype.transform.scale = object->transform.scale;
+    return true;
+}
+
 ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId)
 {
     const auto found = std::find_if(m_templates.begin(), m_templates.end(),

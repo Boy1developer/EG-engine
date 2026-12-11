@@ -1443,6 +1443,41 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             ImGui::SetTooltip("Cannot edit objects while playing");
     }
 
+    // Library master actions: instances created from the Library carry
+    // the master's settings, so save this object's edited settings back
+    // to its master (or create a master from this object) for future
+    // copies to match the original.
+    if (!m_runtimeSession.IsPlaying()) {
+        if (object->templateId != 0 &&
+            scene.FindTemplate(object->templateId) != nullptr) {
+            if (ImGui::Button("Update Library Master")) {
+                if (scene.UpdateTemplateFromObject(object->id)) {
+                    // Masters are append-only for undo (snapshot undo
+                    // restores objects only), matching Library removal.
+                    m_history.Clear();
+                    m_propertyEditActive = false;
+                    m_propertyEditObjectId = 0;
+                    SetStatus("Updated library master from '" + object->name + "'");
+                }
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Save this object's material, rotation and size "
+                                  "as the Library master settings");
+        } else if (object->templateId == 0) {
+            if (ImGui::Button("Add to Library")) {
+                const SceneObject before = *object;
+                object->templateId = scene.FindOrCreateTemplate(*object);
+                if (object->templateId != 0) {
+                    m_history.PushObjectEdit(before, *object);
+                    SetStatus("Added '" + object->name + "' to the Library");
+                }
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Create a Library master from this object's "
+                                  "current settings");
+        }
+    }
+
     ImGui::SeparatorText("Transform");
     if (ImGui::BeginTable("TransformFields", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 72.0F);

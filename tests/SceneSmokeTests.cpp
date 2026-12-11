@@ -328,14 +328,30 @@ void TestObjectTemplates()
     Check(customTemplate != 0 && customTemplate != cubeTemplate &&
               scene.FindOrCreateTemplate(customCube) == customTemplate,
           "a customized primitive gets its own master instead of reusing the default");
-    const eg::SceneObject* customInstance =
-        scene.FindObject(scene.Instantiate(customTemplate));
+    const std::uint64_t customInstanceId = scene.Instantiate(customTemplate);
+    const eg::SceneObject* customInstance = scene.FindObject(customInstanceId);
     Check(customInstance != nullptr && customInstance->templateId == customTemplate &&
               customInstance->material == customCube.material &&
               customInstance->transform.rotation == customCube.transform.rotation &&
               customInstance->transform.scale == customCube.transform.scale &&
               customInstance->transform.position == eg::Vec3{},
           "library copies preserve the original material, rotation and scale");
+
+    eg::SceneObject* editable = scene.FindObject(customInstanceId);
+    editable->material.albedoMap = "brick.png";
+    editable->transform.rotation = {0.0F, 45.0F, 0.0F};
+    editable->transform.scale = {5.0F, 5.0F, 5.0F};
+    editable->transform.position = {9.0F, 9.0F, 9.0F};
+    Check(scene.UpdateTemplateFromObject(customInstanceId) &&
+              !scene.UpdateTemplateFromObject(9999),
+          "a linked instance can save its edited settings back to its master");
+    const eg::SceneObject* refreshed =
+        scene.FindObject(scene.Instantiate(customTemplate));
+    Check(refreshed != nullptr && refreshed->material.albedoMap == "brick.png" &&
+              refreshed->transform.rotation == eg::Vec3{0.0F, 45.0F, 0.0F} &&
+              refreshed->transform.scale == eg::Vec3{5.0F, 5.0F, 5.0F} &&
+              refreshed->transform.position == eg::Vec3{},
+          "instances created after a master update carry the edited settings");
 }
 
 void TestModelObjects()

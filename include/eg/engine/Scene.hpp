@@ -135,9 +135,15 @@ class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
     std::uint64_t FindOrCreateTemplate(ObjectType type);
-    // Model masters are unique by content hash; primitives by type.
+    // Masters are matched by type, model hash, material, slots, rotation,
+    // and scale: changed settings create a distinct master.
     std::uint64_t FindOrCreateTemplate(const SceneObject& prototype);
     std::uint64_t Instantiate(std::uint64_t templateId);
+    // Copy a linked instance's settings (material, slots, model fields,
+    // rotation, scale -- not position or name) back into its master, so
+    // future instances carry the edited settings. False when the object
+    // does not exist or is not linked to a master.
+    bool UpdateTemplateFromObject(std::uint64_t objectId);
     ObjectTemplate* FindTemplate(std::uint64_t templateId);
     const ObjectTemplate* FindTemplate(std::uint64_t templateId) const;
     bool ReplaceTemplates(std::vector<ObjectTemplate> templates);

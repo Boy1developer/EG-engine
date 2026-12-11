@@ -60,7 +60,7 @@ Right now it's a scene editor with a renderer, PBR materials, FBX import and a b
 
 ## Known problems
 
-- The object Library (master objects with linked instances) is experimental. Instances created from a master now preserve its settings (material, model slots, rotation, and scale; they spawn at the origin), and an imported model's size/rotation are recorded on its master, but editing an instance does not change the master — copies stay independent.
+- The object Library (master objects with linked instances) is experimental. Instances created from a master now preserve its settings (material, model slots, rotation, and scale; they spawn at the origin), and an imported model's size/rotation are recorded on its master. Editing an instance does not change the master by itself — use **Update Library Master** in Properties to save the edited object's settings back to its master (or **Add to Library** on an unlinked object); copies made afterwards then match the original.
 - D3D12 hasn't had a proper manual test pass.
 - Vulkan is a disabled stub.
 
