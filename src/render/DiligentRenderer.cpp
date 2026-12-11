@@ -324,7 +324,7 @@ void ComputeTangents(std::vector<Vertex>& vertices, const std::vector<Uint32>& i
             ty = ay - ny * d;
             tz = az - nz * d;
         }
-        const float tangentLength = std::max(lengthOf(tx, ty, tz), 1.0e-8F);
+        const float tangentLength = (std::max)(lengthOf(tx, ty, tz), 1.0e-8F);
         tx /= tangentLength;
         ty /= tangentLength;
         tz /= tangentLength;
@@ -339,7 +339,7 @@ void ComputeTangents(std::vector<Vertex>& vertices, const std::vector<Uint32>& i
             by = nz * tx - nx * tz;
             bz = nx * ty - ny * tx;
         }
-        const float bitangentLength = std::max(lengthOf(bx, by, bz), 1.0e-8F);
+        const float bitangentLength = (std::max)(lengthOf(bx, by, bz), 1.0e-8F);
         vertex.tangent = {tx, ty, tz};
         vertex.bitangent = {bx / bitangentLength, by / bitangentLength, bz / bitangentLength};
     }
