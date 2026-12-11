@@ -778,6 +778,31 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 else
                     m_camera.Focus(object.transform.position, 0.5F);
             }
+            if (object.templateId != 0) {
+                // Show how many copies this master has, right-aligned on
+                // the row, so linked instances read as copies of one
+                // original instead of unrelated objects.
+                const std::size_t instanceCount = static_cast<std::size_t>(std::count_if(
+                    scene.Objects().begin(), scene.Objects().end(),
+                    [&object](const SceneObject& entry) {
+                        return entry.templateId == object.templateId;
+                    }));
+                const std::string countText = "(" + std::to_string(instanceCount) + ")";
+                const float countWidth = ImGui::CalcTextSize(countText.c_str()).x;
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - countWidth - 4.0F);
+                ImGui::TextUnformatted(countText.c_str());
+                if (ImGui::IsItemHovered()) {
+                    std::string tip = "Library instance (" +
+                        std::to_string(instanceCount) + " copies)";
+                    if (const ObjectTemplate* master =
+                            scene.FindTemplate(object.templateId);
+                        master != nullptr && !master->name.empty())
+                        tip = "Instance of '" + master->name + "' (" +
+                            std::to_string(instanceCount) + " copies)";
+                    ImGui::SetTooltip("%s", tip.c_str());
+                }
+            }
             if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
                 ImGui::SetDragDropPayload("EG_SCENE_OBJECT", &object.id, sizeof(object.id));
                 ImGui::TextUnformatted(object.name.c_str());
