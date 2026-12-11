@@ -1698,7 +1698,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
     // TreeNodeEx (not the full-width CollapsingHeader) so the Reset button
     // keeps its own hit area beside the header. Open state persists per
     // session through ImGui's tree storage.
-    const auto groupSection = [&](const char* title, const bool active, auto&& resetFn) {
+    const auto groupSection = [&](const char* title, const bool active, auto&& resetFn,
+                                  auto&& contentFn) {
         ImGui::PushID(title);
         const float avail = ImGui::GetContentRegionAvail().x;
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
@@ -1720,6 +1721,10 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             ImGui::GetWindowDrawList()->AddCircleFilled(
                 {dotPos.x + 5.0F, dotPos.y + 8.0F}, 4.0F, IM_COL32(80, 180, 255, 255));
             ImGui::Dummy(ImVec2(10.0F, 16.0F));
+        }
+        if (open) {
+            contentFn();
+            ImGui::TreePop();
         }
         ImGui::PopID();
         return open;
@@ -1769,14 +1774,14 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             material.alphaCutoff != defaults.alphaCutoff ||
             material.opacity != defaults.opacity || !material.castShadows ||
             !material.receiveShadows;
-        if (groupSection("Surface", surfaceActive, [&] {
+        groupSection("Surface", surfaceActive, [&] {
                 material.surfaceType = defaults.surfaceType;
                 material.renderFace = defaults.renderFace;
                 material.alphaCutoff = defaults.alphaCutoff;
                 material.opacity = defaults.opacity;
                 material.castShadows = defaults.castShadows;
                 material.receiveShadows = defaults.receiveShadows;
-            })) {
+            }, [&] {
             static const char* surfaceItems[] = {"Opaque", "Cutout", "Fade", "Transparent"};
             int surfaceValue = static_cast<int>(material.surfaceType);
             comboEnum("Surface Type", surfaceValue, surfaceItems, 4,
@@ -1796,7 +1801,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                             "Stored for the future shadow pass (not yet rendered)");
             checkboxTracked("Receive Shadows", material.receiveShadows,
                             "Stored for the future shadow pass (not yet rendered)");
-        }
+        });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool mapsActive = !material.ormMap.empty() || !material.aoMap.empty() ||
             !material.heightMap.empty() || !material.emissiveMap.empty() ||
@@ -1805,7 +1810,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             material.aoChannel != defaults.aoChannel ||
             material.roughnessChannel != defaults.roughnessChannel ||
             material.metallicChannel != defaults.metallicChannel;
-        if (groupSection("Maps", mapsActive, [&] {
+        groupSection("Maps", mapsActive, [&] {
                 material.ormMap = defaults.ormMap;
                 material.aoMap = defaults.aoMap;
                 material.heightMap = defaults.heightMap;
@@ -1815,7 +1820,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 material.aoChannel = defaults.aoChannel;
                 material.roughnessChannel = defaults.roughnessChannel;
                 material.metallicChannel = defaults.metallicChannel;
-            })) {
+            }, [&] {
             ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
             textureSlot("ORM", "orm", material.ormMap,
                         FileDialogPurpose::ReplaceOrmMap, slotIndex,
@@ -1858,17 +1863,17 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                           "Which ORM channel holds metalness");
                 material.metallicChannel = static_cast<std::int8_t>(metallicValue - 1);
             }
-        }
+        });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool emissionActive = material.emissionEnabled &&
             (material.emissive.x + material.emissive.y + material.emissive.z > 0.0F ||
              !material.emissiveMap.empty() ||
              material.emissionIntensity != defaults.emissionIntensity);
-        if (groupSection("Emission", emissionActive, [&] {
+        groupSection("Emission", emissionActive, [&] {
                 material.emissionEnabled = defaults.emissionEnabled;
                 material.emissive = defaults.emissive;
                 material.emissionIntensity = defaults.emissionIntensity;
-            })) {
+            }, [&] {
             checkboxTracked("Enabled##emission", material.emissionEnabled,
                             "Toggle emission");
             if (material.emissionEnabled) {
@@ -1877,7 +1882,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 numericField("Intensity", material.emissionIntensity, 0.1F, 0.0F, 1000.0F,
                              "%.2f", "Emission brightness multiplier");
             }
-        }
+        });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool uvActive = material.mainTilingU != defaults.mainTilingU ||
             material.mainTilingV != defaults.mainTilingV ||
@@ -1887,7 +1892,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             material.emissiveTilingV != defaults.emissiveTilingV ||
             material.emissiveOffsetU != defaults.emissiveOffsetU ||
             material.emissiveOffsetV != defaults.emissiveOffsetV || material.triplanar;
-        if (groupSection("UV", uvActive, [&] {
+        groupSection("UV", uvActive, [&] {
                 material.mainTilingU = defaults.mainTilingU;
                 material.mainTilingV = defaults.mainTilingV;
                 material.mainOffsetU = defaults.mainOffsetU;
@@ -1898,7 +1903,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 material.emissiveOffsetV = defaults.emissiveOffsetV;
                 material.triplanar = defaults.triplanar;
                 material.triplanarSharpness = defaults.triplanarSharpness;
-            })) {
+            }, [&] {
             numericField("Main Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F,
                          "%.3f", "Repeats of the main maps horizontally");
             numericField("Main Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F,
@@ -1920,7 +1925,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             if (material.triplanar)
                 numericField("Blend Sharpness", material.triplanarSharpness, 0.25F, 0.0F, 64.0F,
                              "%.3f", "Triplanar blend sharpness");
-        }
+        });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool detailActive = !material.detailMaskMap.empty() ||
             !material.detailAlbedoMap.empty() || !material.detailNormalMap.empty() ||
@@ -1929,7 +1934,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             material.detailTilingV != defaults.detailTilingV ||
             material.detailOffsetU != defaults.detailOffsetU ||
             material.detailOffsetV != defaults.detailOffsetV;
-        if (groupSection("Detail Maps", detailActive, [&] {
+        groupSection("Detail Maps", detailActive, [&] {
                 material.detailMaskMap = defaults.detailMaskMap;
                 material.detailAlbedoMap = defaults.detailAlbedoMap;
                 material.detailNormalMap = defaults.detailNormalMap;
@@ -1938,7 +1943,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 material.detailTilingV = defaults.detailTilingV;
                 material.detailOffsetU = defaults.detailOffsetU;
                 material.detailOffsetV = defaults.detailOffsetV;
-            })) {
+            }, [&] {
             ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
             textureSlot("Detail Mask", "detailMask", material.detailMaskMap,
                         FileDialogPurpose::ReplaceDetailMaskMap, slotIndex,
@@ -1962,7 +1967,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                          "%.3f", "Detail map UV shift horizontally");
             numericField("Offset Y", material.detailOffsetV, 0.01F, -10000.0F, 10000.0F,
                          "%.3f", "Detail map UV shift vertically");
-        }
+        });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool specularActive = material.workflow != defaults.workflow ||
             !material.specularMap.empty() ||
@@ -1971,7 +1976,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             material.smoothnessSource != defaults.smoothnessSource ||
             material.invertSmoothness != defaults.invertSmoothness ||
             !material.specularHighlights || !material.environmentReflections;
-        if (groupSection("Specular", specularActive, [&] {
+        groupSection("Specular", specularActive, [&] {
                 material.workflow = defaults.workflow;
                 material.specularColor = defaults.specularColor;
                 material.specularMap = defaults.specularMap;
@@ -1980,7 +1985,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 material.invertSmoothness = defaults.invertSmoothness;
                 material.specularHighlights = defaults.specularHighlights;
                 material.environmentReflections = defaults.environmentReflections;
-            })) {
+            }, [&] {
             static const char* workflowItems[] = {"Metallic", "Specular"};
             int workflowValue = static_cast<int>(material.workflow);
             comboEnum("Workflow", workflowValue, workflowItems, 2,
@@ -2010,13 +2015,13 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                             "Enable direct specular highlights");
             checkboxTracked("Environment Reflections", material.environmentReflections,
                             "Enable environment specular reflections");
-        }
+        });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool layersActive = material.clearCoat > 0.0F ||
             material.anisotropy != 0.0F ||
             material.sheenColor.x + material.sheenColor.y + material.sheenColor.z > 0.0F ||
             material.transmission > 0.0F;
-        if (groupSection("Advanced Layers", layersActive, [&] {
+        groupSection("Advanced Layers", layersActive, [&] {
                 material.clearCoat = defaults.clearCoat;
                 material.clearCoatSmoothness = defaults.clearCoatSmoothness;
                 material.clearCoatMaskMap = defaults.clearCoatMaskMap;
@@ -2027,7 +2032,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 material.sheenRoughness = defaults.sheenRoughness;
                 material.transmission = defaults.transmission;
                 material.thickness = defaults.thickness;
-            })) {
+            }, [&] {
             // Each layer's enable state is derived from its amount/strength
             // so no extra serialized fields are needed; parameters appear
             // only while the layer is enabled.
@@ -2093,7 +2098,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 numericField("Thickness", material.thickness, 0.1F, 0.0F, 1000.0F, "%.2f",
                              "Surface thickness (attenuation)");
             }
-        }
+        });
     };
     if (object->type == ObjectType::Model) {
         ImGui::TextWrapped("Model: %s", object->modelPath.c_str());
