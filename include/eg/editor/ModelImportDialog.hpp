@@ -86,7 +86,6 @@ private:
     Vec3 m_lastSize{1.0F, 1.0F, 1.0F};
     bool m_uniformSize = false;
     bool m_spin = false;
-    bool m_previewDragging = false;
     bool m_focusDone = false;
     bool m_applyRequested = false;
     std::optional<int> m_replaceMaterialRequest;
