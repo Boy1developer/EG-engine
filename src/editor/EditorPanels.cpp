@@ -33,7 +33,7 @@ constexpr FileDialogFilter kTextureFilters[] = {
 bool IsTextureSlot(const FileDialogPurpose purpose)
 {
     return purpose >= FileDialogPurpose::ReplaceAlbedoMap &&
-           purpose <= FileDialogPurpose::ReplaceEmissiveMap;
+           purpose <= FileDialogPurpose::ReplaceClearCoatRoughnessMap;
 }
 
 std::string PathToUtf8(const std::filesystem::path& path)
@@ -354,6 +354,27 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
             case FileDialogPurpose::ReplaceEmissiveMap:
                 target->emissiveMap = selectedPath;
                 break;
+            case FileDialogPurpose::ReplaceHeightMap:
+                target->heightMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceSpecularMap:
+                target->specularMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceDetailMaskMap:
+                target->detailMaskMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceDetailAlbedoMap:
+                target->detailAlbedoMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceDetailNormalMap:
+                target->detailNormalMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceClearCoatMaskMap:
+                target->clearCoatMaskMap = selectedPath;
+                break;
+            case FileDialogPurpose::ReplaceClearCoatRoughnessMap:
+                target->clearCoatRoughnessMap = selectedPath;
+                break;
             default: break;
             }
             changed = true;
@@ -461,7 +482,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::SameLine(0.0F, 0.0F);
     ImGui::BeginChild("PropertiesPanelHost", ImVec2(m_propertiesPanelWidth, sceneHeight),
                       ImGuiChildFlags_Borders);
-    DrawProperties(frameScene);
+    DrawProperties(frameScene, renderer);
     ImGui::EndChild();
 
     const float consoleDragDelta =
@@ -1379,7 +1400,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::EndChild();
 }
 
-void EditorPanels::DrawProperties(Scene& scene)
+void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
 {
     bool editActivated = false;
     bool editCommitted = false;
@@ -1439,9 +1460,10 @@ void EditorPanels::DrawProperties(Scene& scene)
     }
     ImGui::SeparatorText("Material");
     bool clearedTexture = false;
-    const auto textureSlot = [this, object, &clearedTexture](
+    const auto textureSlot = [this, object, &clearedTexture, &renderer](
                                  const char* label, const char* id, std::string& path,
-                                 const FileDialogPurpose purpose, const int slotIndex) {
+                                 const FileDialogPurpose purpose, const int slotIndex,
+                                 const std::string& sourceFile, const bool srgb) {
         ImGui::PushID(id);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(label);
@@ -1458,6 +1480,34 @@ void EditorPanels::DrawProperties(Scene& scene)
             path.empty() ? 0.0F
                          : ImGui::CalcTextSize("X").x + framePaddingX2 + itemSpacing;
         const float buttonsWidth = replaceWidth + removeWidth;
+        // Small thumbnail preview (loaded once per path/color space and held
+        // in the editor-lifetime cache; failures cache as invalid).
+        eg::render::NativeTextureViewHandle thumbnailView = nullptr;
+        float thumbnailWidth = 0.0F;
+        if (!path.empty()) {
+            const std::string thumbKey = path + (srgb ? "#srgb" : "#linear");
+            auto found = m_textureThumbnails.find(thumbKey);
+            if (found == m_textureThumbnails.end()) {
+                eg::render::TextureHandle handle = eg::render::InvalidTextureHandle;
+                std::filesystem::path texPath = Utf8Path(path);
+                if (texPath.is_relative() && !sourceFile.empty())
+                    texPath = Utf8Path(sourceFile).parent_path() / texPath;
+                else if (texPath.is_relative()) {
+                    const std::filesystem::path sceneDir =
+                        std::filesystem::path(std::string(m_scenePath)).parent_path();
+                    if (!sceneDir.empty()) texPath = sceneDir / texPath;
+                }
+                eg::ImageData image;
+                std::string loadError;
+                if (eg::LoadImage(texPath, image, &loadError))
+                    handle = renderer.UploadTexture(thumbKey, image, srgb);
+                found = m_textureThumbnails.emplace(thumbKey, handle).first;
+            }
+            if (found->second != eg::render::InvalidTextureHandle) {
+                thumbnailView = renderer.TextureView(found->second);
+                if (thumbnailView != nullptr) thumbnailWidth = 28.0F + itemSpacing;
+            }
+        }
         const std::size_t separator = path.find_last_of("/\\");
         std::string display = path.empty()
                                   ? "None"
@@ -1465,7 +1515,7 @@ void EditorPanels::DrawProperties(Scene& scene)
                                                     ? 0
                                                     : separator + 1);
         const float textBudget =
-            (std::max)(availableWidth - buttonsWidth - itemSpacing, 10.0F);
+            (std::max)(availableWidth - buttonsWidth - thumbnailWidth - itemSpacing, 10.0F);
         bool truncated = false;
         while (display.size() > 3 &&
                ImGui::CalcTextSize((".." + display).c_str()).x > textBudget) {
@@ -1477,7 +1527,12 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::TextDisabled("%s", display.c_str());
         if (!path.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", path.c_str());
         ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonsWidth);
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonsWidth -
+                             thumbnailWidth);
+        if (thumbnailView != nullptr) {
+            ImGui::Image(reinterpret_cast<ImTextureID>(thumbnailView), ImVec2(28.0F, 28.0F));
+            ImGui::SameLine();
+        }
         if (ImGui::SmallButton("...")) {
             m_pendingMaterialObjectId = object->id;
             m_pendingMaterialSlot = slotIndex;
@@ -1495,7 +1550,8 @@ void EditorPanels::DrawProperties(Scene& scene)
         ImGui::PopID();
     };
     // Unity-style slider + numeric box on one row for 0..1 material values.
-    const auto sliderNumeric = [&](const char* label, float& value) {
+    const auto sliderNumeric = [&](const char* label, float& value, const float minimum = 0.0F,
+                                   const float maximum = 1.0F) {
         ImGui::PushID(label);
         // Responsive split of the actually available width between the
         // slider, the numeric field, and its label, so nothing is clipped
@@ -1513,15 +1569,51 @@ void EditorPanels::DrawProperties(Scene& scene)
                                     24.0F);
         }
         ImGui::SetNextItemWidth(sliderWidth);
-        ImGui::SliderFloat("##slider", &value, 0.0F, 1.0F, "%.2f");
+        ImGui::SliderFloat("##slider", &value, minimum, maximum, "%.2f");
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(inputWidth);
         ImGui::InputFloat(label, &value, 0.0F, 0.0F, "%.2f");
-        value = (std::clamp)(value, 0.0F, 1.0F);
+        value = (std::clamp)(value, minimum, maximum);
         editActivated |= ImGui::IsItemActivated();
         editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::PopID();
+    };
+    // Tracked-control helpers: every widget feeds the same
+    // activation/commit history plumbing as the transform fields.
+    const auto trackEdit = [&]() {
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+    };
+    const auto numericField = [&](const char* label, float& value, const float step,
+                                  const float minimum, const float maximum,
+                                  const char* format = "%.3f") {
+        NumericFloat(label, value, step, minimum, maximum, format);
+        trackEdit();
+    };
+    const auto colorField = [&](const char* label, Vec3& color) {
+        float values[] = {color.x, color.y, color.z};
+        if (ImGui::ColorEdit3(label, values)) color = {values[0], values[1], values[2]};
+        trackEdit();
+    };
+    const auto checkboxTracked = [&](const char* label, bool& value) {
+        ImGui::Checkbox(label, &value);
+        trackEdit();
+    };
+    const auto comboEnum = [&](const char* label, int& value, const char* const* items,
+                               const int count) {
+        ImGui::PushID(label);
+        const float width = (std::max)(ImGui::GetContentRegionAvail().x * 0.55F, 60.0F);
+        ImGui::SetNextItemWidth(width);
+        const char* preview = value >= 0 && value < count ? items[value] : "?";
+        if (ImGui::BeginCombo(label, preview)) {
+            for (int index = 0; index < count; ++index) {
+                if (ImGui::Selectable(items[index], index == value)) value = index;
+            }
+            ImGui::EndCombo();
+        }
+        trackEdit();
         ImGui::PopID();
     };
     const auto drawMaterial = [&](Material& material, const int slotIndex) {
@@ -1532,28 +1624,149 @@ void EditorPanels::DrawProperties(Scene& scene)
             QueueFileDialog(FileDialogPurpose::ReplaceMaterial);
         }
         textureSlot("Albedo", "albedo", material.albedoMap,
-                    FileDialogPurpose::ReplaceAlbedoMap, slotIndex);
+                    FileDialogPurpose::ReplaceAlbedoMap, slotIndex,
+                    material.sourceFile, true);
         textureSlot("Normal", "normal", material.normalMap,
-                    FileDialogPurpose::ReplaceNormalMap, slotIndex);
+                    FileDialogPurpose::ReplaceNormalMap, slotIndex,
+                    material.sourceFile, false);
         textureSlot("ORM", "orm", material.ormMap,
-                    FileDialogPurpose::ReplaceOrmMap, slotIndex);
+                    FileDialogPurpose::ReplaceOrmMap, slotIndex,
+                    material.sourceFile, false);
         textureSlot("Roughness", "roughness", material.roughnessMap,
-                    FileDialogPurpose::ReplaceRoughnessMap, slotIndex);
+                    FileDialogPurpose::ReplaceRoughnessMap, slotIndex,
+                    material.sourceFile, false);
         textureSlot("Metallic", "metallic", material.metallicMap,
-                    FileDialogPurpose::ReplaceMetallicMap, slotIndex);
+                    FileDialogPurpose::ReplaceMetallicMap, slotIndex,
+                    material.sourceFile, false);
         textureSlot("AO", "ao", material.aoMap,
-                    FileDialogPurpose::ReplaceAoMap, slotIndex);
+                    FileDialogPurpose::ReplaceAoMap, slotIndex,
+                    material.sourceFile, false);
         textureSlot("Emissive", "emissive", material.emissiveMap,
-                    FileDialogPurpose::ReplaceEmissiveMap, slotIndex);
+                    FileDialogPurpose::ReplaceEmissiveMap, slotIndex,
+                    material.sourceFile, true);
         ImGui::EndDisabled();
-        float materialColor[] = {material.baseColor.x, material.baseColor.y,
-                                 material.baseColor.z};
-        if (ImGui::ColorEdit3("Base Color", materialColor))
-            material.baseColor = {materialColor[0], materialColor[1], materialColor[2]};
-        editActivated |= ImGui::IsItemActivated();
-        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        colorField("Base Color", material.baseColor);
         sliderNumeric("Metallic", material.metallic);
         sliderNumeric("Roughness", material.roughness);
+
+        if (ImGui::CollapsingHeader("Surface")) {
+            static const char* surfaceItems[] = {"Opaque", "Cutout", "Fade", "Transparent"};
+            int surfaceValue = static_cast<int>(material.surfaceType);
+            comboEnum("Surface Type", surfaceValue, surfaceItems, 4);
+            material.surfaceType = static_cast<SurfaceType>(surfaceValue);
+            if (material.surfaceType == SurfaceType::Cutout)
+                sliderNumeric("Alpha Cutoff", material.alphaCutoff);
+            if (material.surfaceType != SurfaceType::Opaque)
+                sliderNumeric("Opacity", material.opacity);
+            static const char* faceItems[] = {"Front", "Back", "Both"};
+            int faceValue = static_cast<int>(material.renderFace);
+            comboEnum("Render Face", faceValue, faceItems, 3);
+            material.renderFace = static_cast<RenderFace>(faceValue);
+            checkboxTracked("Cast Shadows", material.castShadows);
+            checkboxTracked("Receive Shadows", material.receiveShadows);
+        }
+        if (ImGui::CollapsingHeader("Emission")) {
+            checkboxTracked("Enabled##emission", material.emissionEnabled);
+            colorField("Emission Color", material.emissive);
+            numericField("Intensity", material.emissionIntensity, 0.1F, 0.0F, 1000.0F, "%.2f");
+        }
+        if (ImGui::CollapsingHeader("UV")) {
+            numericField("Main Tiling X", material.mainTilingU, 0.1F, -10000.0F, 10000.0F);
+            numericField("Main Tiling Y", material.mainTilingV, 0.1F, -10000.0F, 10000.0F);
+            numericField("Main Offset X", material.mainOffsetU, 0.01F, -10000.0F, 10000.0F);
+            numericField("Main Offset Y", material.mainOffsetV, 0.01F, -10000.0F, 10000.0F);
+            numericField("Emissive Tiling X", material.emissiveTilingU, 0.1F, -10000.0F, 10000.0F);
+            numericField("Emissive Tiling Y", material.emissiveTilingV, 0.1F, -10000.0F, 10000.0F);
+            numericField("Emissive Offset X", material.emissiveOffsetU, 0.01F, -10000.0F, 10000.0F);
+            numericField("Emissive Offset Y", material.emissiveOffsetV, 0.01F, -10000.0F, 10000.0F);
+            checkboxTracked("Triplanar", material.triplanar);
+            if (material.triplanar)
+                numericField("Blend Sharpness", material.triplanarSharpness, 0.25F, 0.0F, 64.0F);
+        }
+        if (ImGui::CollapsingHeader("Detail Maps")) {
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("Detail Mask", "detailMask", material.detailMaskMap,
+                        FileDialogPurpose::ReplaceDetailMaskMap, slotIndex,
+                        material.sourceFile, false);
+            textureSlot("Detail Albedo", "detailAlbedo", material.detailAlbedoMap,
+                        FileDialogPurpose::ReplaceDetailAlbedoMap, slotIndex,
+                        material.sourceFile, true);
+            textureSlot("Detail Normal", "detailNormal", material.detailNormalMap,
+                        FileDialogPurpose::ReplaceDetailNormalMap, slotIndex,
+                        material.sourceFile, false);
+            ImGui::EndDisabled();
+            numericField("Detail Normal Scale", material.detailNormalScale, 0.05F, 0.0F, 10.0F);
+            numericField("Detail Tiling X", material.detailTilingU, 0.1F, -10000.0F, 10000.0F);
+            numericField("Detail Tiling Y", material.detailTilingV, 0.1F, -10000.0F, 10000.0F);
+            numericField("Detail Offset X", material.detailOffsetU, 0.01F, -10000.0F, 10000.0F);
+            numericField("Detail Offset Y", material.detailOffsetV, 0.01F, -10000.0F, 10000.0F);
+        }
+        if (ImGui::CollapsingHeader("Advanced")) {
+            static const char* workflowItems[] = {"Metallic", "Specular"};
+            int workflowValue = static_cast<int>(material.workflow);
+            comboEnum("Workflow", workflowValue, workflowItems, 2);
+            material.workflow = static_cast<MaterialWorkflow>(workflowValue);
+            if (material.workflow == MaterialWorkflow::Specular) {
+                colorField("Specular Color", material.specularColor);
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                textureSlot("Specular", "specular", material.specularMap,
+                            FileDialogPurpose::ReplaceSpecularMap, slotIndex,
+                            material.sourceFile, false);
+                ImGui::EndDisabled();
+            } else {
+                numericField("IOR", material.ior, 0.01F, 1.0F, 4.0F, "%.2f");
+            }
+            numericField("Normal Scale", material.normalScale, 0.05F, 0.0F, 10.0F, "%.2f");
+            numericField("Occlusion Strength", material.occlusionStrength, 0.01F, 0.0F, 1.0F,
+                         "%.2f");
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("Height", "height", material.heightMap,
+                        FileDialogPurpose::ReplaceHeightMap, slotIndex,
+                        material.sourceFile, false);
+            ImGui::EndDisabled();
+            numericField("Height Scale", material.heightScale, 0.005F, 0.0F, 1.0F, "%.3f");
+            static const char* smoothnessItems[] = {"Roughness", "Metallic Alpha", "Albedo Alpha"};
+            int smoothnessValue = static_cast<int>(material.smoothnessSource);
+            comboEnum("Smoothness Source", smoothnessValue, smoothnessItems, 3);
+            material.smoothnessSource = static_cast<SmoothnessSource>(smoothnessValue);
+            checkboxTracked("Invert Smoothness", material.invertSmoothness);
+            if (!material.ormMap.empty()) {
+                static const char* channelItems[] = {"None", "R", "G", "B"};
+                int aoValue = material.aoChannel + 1;
+                comboEnum("AO Channel", aoValue, channelItems, 4);
+                material.aoChannel = static_cast<std::int8_t>(aoValue - 1);
+                int roughnessValue = material.roughnessChannel + 1;
+                comboEnum("Roughness Channel", roughnessValue, channelItems, 4);
+                material.roughnessChannel = static_cast<std::int8_t>(roughnessValue - 1);
+                int metallicValue = material.metallicChannel + 1;
+                comboEnum("Metallic Channel", metallicValue, channelItems, 4);
+                material.metallicChannel = static_cast<std::int8_t>(metallicValue - 1);
+            }
+            checkboxTracked("Specular Highlights", material.specularHighlights);
+            checkboxTracked("Environment Reflections", material.environmentReflections);
+            numericField("Transmission", material.transmission, 0.01F, 0.0F, 1.0F, "%.2f");
+            numericField("Thickness", material.thickness, 0.1F, 0.0F, 1000.0F, "%.2f");
+        }
+        if (ImGui::CollapsingHeader("Clear Coat")) {
+            sliderNumeric("Amount", material.clearCoat);
+            sliderNumeric("Smoothness##coat", material.clearCoatSmoothness);
+            ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+            textureSlot("Coat Mask", "coatMask", material.clearCoatMaskMap,
+                        FileDialogPurpose::ReplaceClearCoatMaskMap, slotIndex,
+                        material.sourceFile, false);
+            textureSlot("Coat Roughness", "coatRoughness", material.clearCoatRoughnessMap,
+                        FileDialogPurpose::ReplaceClearCoatRoughnessMap, slotIndex,
+                        material.sourceFile, false);
+            ImGui::EndDisabled();
+        }
+        if (ImGui::CollapsingHeader("Anisotropy")) {
+            sliderNumeric("Strength", material.anisotropy, -1.0F, 1.0F);
+            numericField("Rotation", material.anisotropyRotation, 1.0F, -360.0F, 360.0F, "%.1f");
+        }
+        if (ImGui::CollapsingHeader("Sheen")) {
+            colorField("Sheen Color", material.sheenColor);
+            sliderNumeric("Roughness##sheen", material.sheenRoughness);
+        }
     };
     if (object->type == ObjectType::Model) {
         ImGui::TextWrapped("Model: %s", object->modelPath.c_str());

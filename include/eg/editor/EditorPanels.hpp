@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -38,6 +39,13 @@ enum class FileDialogPurpose {
     ReplaceMetallicMap,
     ReplaceAoMap,
     ReplaceEmissiveMap,
+    ReplaceHeightMap,
+    ReplaceSpecularMap,
+    ReplaceDetailMaskMap,
+    ReplaceDetailAlbedoMap,
+    ReplaceDetailNormalMap,
+    ReplaceClearCoatMaskMap,
+    ReplaceClearCoatRoughnessMap,
     ReplaceImportMaterial,
 };
 
@@ -61,7 +69,7 @@ private:
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
-    void DrawProperties(Scene& scene);
+    void DrawProperties(Scene& scene, eg::render::IRenderer& renderer);
     void SetStatus(std::string message);
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
@@ -97,6 +105,9 @@ private:
     std::deque<FileDialogResult> m_fileDialogResults;
     std::uint64_t m_pendingMaterialObjectId = 0;
     int m_pendingMaterialSlot = -1; // -1: primitive material; >= 0: model slot
+    // Inspector texture thumbnails, held for the editor's lifetime (keyed by
+    // resolved path + color space; InvalidTextureHandle marks load failure).
+    std::unordered_map<std::string, eg::render::TextureHandle> m_textureThumbnails;
     ModelCache m_modelCache;
     std::unordered_set<std::string> m_reportedMissingModels;
     ModelImportDialog m_importDialog;
