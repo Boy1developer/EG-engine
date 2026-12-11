@@ -228,9 +228,11 @@ private:
         if (const auto factor = MapReal(pbr.emission_factor)) emissiveFactor = *factor;
         else if (const auto factor = MapReal(fbx.emission_factor)) emissiveFactor = *factor;
         if (emissiveColor) {
-            converted.emissive = {emissiveColor->x * emissiveFactor,
-                                  emissiveColor->y * emissiveFactor,
-                                  emissiveColor->z * emissiveFactor};
+            // Keep the color unscaled; the factor becomes emissionIntensity
+            // (the shader multiplies color x intensity x map), which keeps
+            // the previous product-identical result.
+            converted.emissive = *emissiveColor;
+            converted.emissionIntensity = emissiveFactor;
         }
 
         const auto assignMap = [this](const ufbx_material_map& primary,
@@ -251,6 +253,53 @@ private:
         assignMap(pbr.metalness, nullptr, converted.metallicMap);
         assignMap(pbr.ambient_occlusion, nullptr, converted.aoMap);
         assignMap(pbr.emission_color, &fbx.emission_color, converted.emissiveMap);
+        assignMap(pbr.specular_color, &fbx.specular_color, converted.specularMap);
+        assignMap(pbr.displacement_map, &fbx.displacement, converted.heightMap);
+        assignMap(pbr.coat_factor, nullptr, converted.clearCoatMaskMap);
+
+        // Extended PBR scalars from ufbx's PBR maps (values only; textured
+        // variants of these factors are picked up as maps where noted).
+        if (const auto specular = MapVec3(pbr.specular_color))
+            converted.specularColor = *specular;
+        else if (const auto specular = MapVec3(fbx.specular_color))
+            converted.specularColor = *specular;
+        if (pbr.specular_ior.has_value && pbr.specular_ior.value_components >= 1)
+            converted.ior = (std::clamp)(static_cast<float>(pbr.specular_ior.value_real),
+                                         1.0F, 4.0F);
+        if (const auto coat = MapReal(pbr.coat_factor)) converted.clearCoat = *coat;
+        if (material->features.coat_roughness_as_glossiness.enabled) {
+            if (const auto gloss = MapReal(pbr.coat_glossiness))
+                converted.clearCoatSmoothness = *gloss;
+        } else if (const auto rough = MapReal(pbr.coat_roughness)) {
+            converted.clearCoatSmoothness = 1.0F - *rough;
+        }
+        if (const auto sheenFactor = MapReal(pbr.sheen_factor)) {
+            if (const auto sheen = MapVec3(pbr.sheen_color))
+                converted.sheenColor = {sheen->x * *sheenFactor, sheen->y * *sheenFactor,
+                                        sheen->z * *sheenFactor};
+        }
+        if (const auto sheenRoughness = MapReal(pbr.sheen_roughness))
+            converted.sheenRoughness = *sheenRoughness;
+        if (const auto anisotropy = MapReal(pbr.specular_anisotropy))
+            converted.anisotropy = *anisotropy;
+        if (const auto transmission = MapReal(pbr.transmission_factor))
+            converted.transmission = *transmission;
+        if (const auto bump = MapReal(fbx.bump_factor)) converted.normalScale = *bump;
+        if (const auto displacement = MapReal(fbx.displacement_factor))
+            converted.heightScale = *displacement * 0.05F;
+
+        // Opacity: prefer the PBR opacity map, fall back to FBX transparency.
+        std::optional<float> opacity = MapReal(pbr.opacity);
+        if (!opacity) {
+            if (const auto transparency = MapReal(fbx.transparency_factor))
+                opacity = 1.0F - *transparency;
+        }
+        if (opacity) {
+            converted.opacity = *opacity;
+            if (*opacity < 1.0F) converted.surfaceType = SurfaceType::Fade;
+        }
+        if (material->features.double_sided.enabled)
+            converted.renderFace = RenderFace::Both;
         return converted;
     }
 

@@ -124,7 +124,10 @@ bool CopyModelAssetsForImport(const ModelImportDialog& dialog,
     for (Material& slot : slots) {
         std::string* fields[] = {&slot.albedoMap, &slot.normalMap, &slot.ormMap,
                                  &slot.roughnessMap, &slot.metallicMap, &slot.aoMap,
-                                 &slot.emissiveMap};
+                                 &slot.emissiveMap, &slot.heightMap, &slot.specularMap,
+                                 &slot.detailMaskMap, &slot.detailAlbedoMap,
+                                 &slot.detailNormalMap, &slot.clearCoatMaskMap,
+                                 &slot.clearCoatRoughnessMap};
         int textureCount = 0;
         int copiedCount = 0;
         for (std::string* field : fields) {
