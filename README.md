@@ -32,7 +32,7 @@ Right now it's a scene editor with a renderer, PBR materials, FBX import and a b
 - Cube, Capsule, Sphere, Plane and Cylinder primitives
 - Edit position, rotation, scale, base color and roughness in the Properties panel. Numeric fields take typed values (click, type, Enter) and arrow keys step them
 - Click, Ctrl/Shift and box selection, with group transforms
-- Move, Rotate, Scale and Universal gizmos, Local/Global space, Pivot/Center, snapping
+- Move, Rotate, Scale and Universal gizmos, Local/Global space, Pivot/Center, snapping; the Scale gizmo (including its Z axis) changes only the object's size — position and rotation stay untouched while dragging
 - Undo/redo, duplicate, delete
 
 **Models and materials**

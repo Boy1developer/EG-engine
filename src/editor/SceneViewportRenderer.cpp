@@ -495,9 +495,27 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, flo
         float rotation[3]{};
         float scale[3]{};
         ImGuizmo::DecomposeMatrixToComponents(&objectMatrix._11, translation, rotation, scale);
-        object.transform.position = {translation[0], translation[1], translation[2]};
-        object.transform.rotation = {rotation[0], rotation[1], rotation[2]};
-        object.transform.scale = {scale[0], scale[1], scale[2]};
+        if (operation == ImGuizmo::SCALE) {
+            // A scale drag must only change size. Writing the decomposed
+            // position/rotation back as well let ImGuizmo's premultiplied
+            // scale matrix (handled in its own matrix space, while this
+            // engine feeds it row-major DirectX matrices) shift the object
+            // and disturb its rotation -- visible when dragging the Z
+            // (blue) handle. Keep position/rotation from before the drag
+            // frame and take only the per-axis scale lengths, which are
+            // convention-safe; ignore any non-finite/non-positive length.
+            const float lengths[3] = {scale[0], scale[1], scale[2]};
+            float* axes[3] = {&object.transform.scale.x, &object.transform.scale.y,
+                              &object.transform.scale.z};
+            for (int axis = 0; axis < 3; ++axis) {
+                if (std::isfinite(lengths[axis]) && lengths[axis] > 0.0F)
+                    *axes[axis] = lengths[axis];
+            }
+        } else {
+            object.transform.position = {translation[0], translation[1], translation[2]};
+            object.transform.rotation = {rotation[0], rotation[1], rotation[2]};
+            object.transform.scale = {scale[0], scale[1], scale[2]};
+        }
     }
     return changed;
 }
