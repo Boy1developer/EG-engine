@@ -13,6 +13,8 @@
 
 namespace eg {
 
+class Scene;
+
 enum class ShadowQuality : std::uint8_t { Low = 0, Medium = 1, High = 2 };
 
 // Shadow map edge length in pixels for each quality level.
