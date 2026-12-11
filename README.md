@@ -43,6 +43,7 @@ Right now it's a scene editor with a renderer, PBR materials, FBX import and a b
 - Imported FBX files and textures are copied to `assets/models/` next to the scene
 
 **Viewport**
+- The viewport is rendered through [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine), not raw Direct3D: Diligent creates the device, context and swap chain and draws the scene and the editor UI, with Direct3D 11 / Direct3D 12 as the native backends underneath. The Stats overlay shows the active backend, e.g. `Diligent Engine / Direct3D 11`
 - Fly, orbit, pan, zoom and focus camera
 - Perspective and orthographic views, view orientation gizmo, world grid
 - Overlay with FPS, frame time, draw calls and backend
@@ -54,7 +55,7 @@ Right now it's a scene editor with a renderer, PBR materials, FBX import and a b
 - Play / Pause / Stop runs a copy of the scene at a fixed 60 Hz, so Stop puts your edit scene back
 
 **Rendering**
-- Built on [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine)
+- Built on [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine): the viewport scene and the editor UI are drawn through Diligent, with Direct3D 11 or Direct3D 12 running as the native backend underneath — there is no separate raw Direct3D rendering path
 - Direct3D 11 is the default. Direct3D 12 builds in CI but I haven't tested it interactively yet
 - Scene shaders hot reload. If a shader fails to compile, the old pipeline stays active
 
@@ -102,6 +103,8 @@ python -m pip install --user ziglang ninja
 The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR` before running the script if you want a different folder.
 
 ### Picking a renderer
+
+The startup picker, the `--renderer` flag and the `EG_ENGINE_RENDERER_BACKEND` environment variable all select which Diligent backend to use (Direct3D 11 or Direct3D 12 underneath); every rendering path goes through Diligent.
 
 To skip the startup picker, use a flag or an environment variable:
 
