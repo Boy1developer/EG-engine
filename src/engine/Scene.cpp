@@ -246,6 +246,31 @@ bool Scene::UpdateTemplateFromObject(const std::uint64_t objectId)
     return true;
 }
 
+bool Scene::SyncTemplateMaterialFromObject(const std::uint64_t objectId)
+{
+    const SceneObject* object = FindObject(objectId);
+    if (object == nullptr || object->templateId == 0) return false;
+    ObjectTemplate* master = FindTemplate(object->templateId);
+    if (master == nullptr) return false;
+    // Material settings only: rotation and scale stay per-instance (the
+    // master prototype keeps its own rotation/scale for new instances).
+    master->prototype.type = object->type;
+    master->prototype.material = object->material;
+    master->prototype.materialSlots = object->materialSlots;
+    master->prototype.modelPath = object->modelPath;
+    master->prototype.modelHash = object->modelHash;
+    for (SceneObject& sibling : m_objects) {
+        if (sibling.id == objectId || sibling.templateId != master->id)
+            continue;
+        sibling.type = master->prototype.type;
+        sibling.material = master->prototype.material;
+        sibling.materialSlots = master->prototype.materialSlots;
+        sibling.modelPath = master->prototype.modelPath;
+        sibling.modelHash = master->prototype.modelHash;
+    }
+    return true;
+}
+
 ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId)
 {
     const auto found = std::find_if(m_templates.begin(), m_templates.end(),

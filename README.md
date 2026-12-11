@@ -85,8 +85,11 @@ cannot be built with it today. Those are roadmap items, not current features.
 - **Add to Library** in Properties turns an object into a master; the
   Library tab lists masters with their instances. Instances carry the
   master's material, model slots, rotation, and scale (they spawn at the
-  origin). Editing an instance saves its settings to the master and applies
-  them to its copies, which keep their own positions and names. The Objects
+  origin). Editing an instance's material saves it to the master and
+  applies it to its copies. Position, rotation, and scale are per-instance:
+  changing them affects only that copy. **Update Library Master** in
+  Properties publishes an instance's rotation and scale to the master and
+  copies on demand. The Objects
   list shows one row per master with its copy count; the Library tab lists
   every copy on its own row (click selects it, double-click focuses it).
   The Library is experimental.

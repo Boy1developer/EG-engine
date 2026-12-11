@@ -1040,6 +1040,71 @@ void TestSceneSerialization()
     std::filesystem::remove(path, ignored);
 }
 
+void TestInstanceTransformIndependence()
+{
+    eg::Scene scene;
+    const std::uint64_t originalId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* original = scene.FindObject(originalId);
+    original->material.albedoMap = "brick.png";
+    original->transform.rotation = {10.0F, 20.0F, 30.0F};
+    original->transform.scale = {2.0F, 2.0F, 2.0F};
+    original->transform.position = {1.0F, 0.0F, 0.0F};
+    const std::uint64_t templateId = scene.FindOrCreateTemplate(*original);
+    Check(templateId != 0, "instance independence fixture creates a master");
+    const std::uint64_t instanceId = scene.Instantiate(templateId);
+    Check(instanceId != 0, "instance independence fixture instantiates a copy");
+    const eg::SceneObject* fresh = scene.FindObject(instanceId);
+    Check(fresh->transform.rotation == eg::Vec3{10.0F, 20.0F, 30.0F} &&
+              fresh->material.albedoMap == "brick.png",
+          "new instances start from the master settings");
+
+    // Transform edits are per-instance now: the editor makes no sync call
+    // for them at all, so diverging transforms simply stay divergent.
+    scene.FindObject(instanceId)->transform.rotation = {45.0F, 0.0F, 0.0F};
+    scene.FindObject(instanceId)->transform.scale = {3.0F, 1.0F, 1.0F};
+    scene.FindObject(instanceId)->transform.position = {5.0F, 5.0F, 5.0F};
+    Check(scene.FindObject(originalId)->transform.rotation ==
+              eg::Vec3{10.0F, 20.0F, 30.0F},
+          "instance rotation edits do not leak to the original");
+
+    // Material-only sync: material reaches master and original, every
+    // transform stays where it was.
+    scene.FindObject(instanceId)->material.albedoMap = "stone.png";
+    Check(scene.SyncTemplateMaterialFromObject(instanceId),
+          "material sync reports a linked instance");
+    Check(scene.FindTemplate(templateId)->prototype.material.albedoMap == "stone.png",
+          "master adopts the synced material");
+    Check(scene.FindObject(originalId)->material.albedoMap == "stone.png",
+          "sibling adopts the synced material");
+    Check(scene.FindObject(originalId)->transform.rotation ==
+              eg::Vec3{10.0F, 20.0F, 30.0F} &&
+              scene.FindObject(originalId)->transform.scale ==
+                  eg::Vec3{2.0F, 2.0F, 2.0F} &&
+              scene.FindObject(originalId)->transform.position ==
+                  eg::Vec3{1.0F, 0.0F, 0.0F},
+          "material sync leaves sibling transforms alone");
+    Check(scene.FindTemplate(templateId)->prototype.transform.rotation ==
+              eg::Vec3{10.0F, 20.0F, 30.0F},
+          "material sync leaves the master rotation alone");
+    Check(!scene.SyncTemplateMaterialFromObject(originalId),
+          "material sync refuses unlinked objects");
+
+    // The explicit full sync (Update Library Master) still publishes
+    // rotation/scale everywhere, while positions stay per-instance.
+    Check(scene.UpdateTemplateFromObject(instanceId),
+          "full sync reports a linked instance");
+    Check(scene.FindObject(originalId)->transform.rotation ==
+              eg::Vec3{45.0F, 0.0F, 0.0F} &&
+              scene.FindObject(originalId)->transform.scale ==
+                  eg::Vec3{3.0F, 1.0F, 1.0F} &&
+              scene.FindObject(originalId)->transform.position ==
+                  eg::Vec3{1.0F, 0.0F, 0.0F},
+          "full sync publishes rotation/scale but keeps positions");
+    Check(scene.FindTemplate(templateId)->prototype.transform.rotation ==
+              eg::Vec3{45.0F, 0.0F, 0.0F},
+          "full sync updates the master rotation");
+}
+
 void TestLights()
 {
     const auto nearlyVec = [](const eg::Vec3& a, const eg::Vec3& b,
@@ -1426,6 +1491,7 @@ int main()
     TestObjectTypeNames();
     TestSceneDuplicate();
     TestObjectTemplates();
+    TestInstanceTransformIndependence();
     TestModelObjects();
     TestLights();
     TestWorldMatrix();

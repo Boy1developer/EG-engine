@@ -146,10 +146,17 @@ public:
     // Copy a linked instance's settings (material, slots, model fields,
     // rotation, scale -- not position or name) back into its master, and
     // apply them to every other instance of that master, so existing and
-    // future copies match the edited original. The editor calls this
-    // automatically after instance edits commit. False when the object
-    // does not exist or is not linked to a master.
+    // future copies match the edited original. The editor calls this only
+    // on demand (Update Library Master); automatic edit commits sync
+    // material only (see below). False when the object does not exist or
+    // is not linked to a master.
     bool UpdateTemplateFromObject(std::uint64_t objectId);
+    // Material-only version of the above: copies material, slots and model
+    // fields (not rotation or scale) to the master and sibling copies. The
+    // editor calls this automatically when an instance's material edits
+    // commit; transforms stay per-instance unless explicitly published
+    // with UpdateTemplateFromObject. False when unlinked.
+    bool SyncTemplateMaterialFromObject(std::uint64_t objectId);
     ObjectTemplate* FindTemplate(std::uint64_t templateId);
     const ObjectTemplate* FindTemplate(std::uint64_t templateId) const;
     bool ReplaceTemplates(std::vector<ObjectTemplate> templates);

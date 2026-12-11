@@ -399,8 +399,9 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         if (changed) {
             if (!m_runtimeSession.IsPlaying()) {
                 m_history.PushObjectEdit(before, *object);
-                // Keep linked copies in sync with the edited original.
-                scene.UpdateTemplateFromObject(object->id);
+                // Keep linked copies' materials in sync with the edited
+                // original (transforms stay per-instance).
+                scene.SyncTemplateMaterialFromObject(object->id);
             }
             SetStatus("Material updated for " + object->name);
         }
@@ -1338,7 +1339,9 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         object->transform.position = position;
         object->materialSlots = dialog.MaterialSlots();
         m_history.PushObjectEdit(before, *object);
-        scene.UpdateTemplateFromObject(object->id);
+        // Slots sync to linked copies; the dialog's rotation/size stay on
+        // this object only (transforms are per-instance).
+        scene.SyncTemplateMaterialFromObject(object->id);
         const std::string editedName = object->name;
         dialog.Close();
         WriteStartupLog(L"Model edit apply: finished.");
@@ -1884,9 +1887,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     }
                     if (!m_runtimeSession.IsPlaying()) {
                         m_history.Push(m_gizmoBefore, std::move(after));
-                        // Gizmo scale/rotation edits sync to the master
-                        // (position stays per-instance).
-                        scene.UpdateTemplateFromObject(selected->id);
+                        // Gizmo edits are transform-only and stay on this
+                        // instance: position, rotation, and scale are
+                        // per-instance by design (Update Library Master
+                        // publishes them explicitly when wanted).
                     }
                     m_gizmoBefore.clear();
                 }
@@ -2061,8 +2065,9 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Apply this object's material, rotation and size "
-                                  "to its Library master and copies (edits also "
-                                  "sync automatically)");
+                                  "to its Library master and copies (material "
+                                  "edits also sync automatically; rotation and "
+                                  "size only sync from here)");
         } else if (object->templateId == 0) {
             if (ImGui::Button("Add to Library")) {
                 const SceneObject before = *object;
@@ -2797,7 +2802,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
     if (clearedTexture) {
         if (!m_runtimeSession.IsPlaying()) {
             m_history.PushObjectEdit(frameBefore, *object);
-            scene.UpdateTemplateFromObject(object->id);
+            scene.SyncTemplateMaterialFromObject(object->id);
         }
         editActivated = false;
         editCommitted = false;
@@ -2815,11 +2820,19 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             m_propertyEditObjectId = frameBefore.id;
         }
         if (!m_runtimeSession.IsPlaying() && m_propertyEditObjectId == object->id) {
+            const bool materialChanged =
+                !(m_propertyEditBefore.material == object->material) ||
+                !(m_propertyEditBefore.materialSlots == object->materialSlots) ||
+                m_propertyEditBefore.modelPath != object->modelPath ||
+                m_propertyEditBefore.modelHash != object->modelHash;
             m_history.PushObjectEdit(std::move(m_propertyEditBefore), *object);
-            // Committed edits to a linked instance update its master and
-            // sibling copies (their positions are kept), so Library
-            // copies always carry the original's current settings.
-            scene.UpdateTemplateFromObject(object->id);
+            if (materialChanged) {
+                // Material edits to a linked instance update its master and
+                // sibling copies. Transform edits (position, rotation,
+                // scale) stay on this instance only; Update Library Master
+                // publishes them explicitly.
+                scene.SyncTemplateMaterialFromObject(object->id);
+            }
         }
         m_propertyEditActive = false;
         m_propertyEditObjectId = 0;
