@@ -893,10 +893,12 @@ public:
                                  defaultViews[9], defaultViews[10]};
         if (ITextureView* view = loadTexture(material.albedoMap, true, 0)) views[0] = view;
         if (ITextureView* view = loadTexture(material.normalMap, false, 1)) views[1] = view;
-        if (!material.ormMap.empty()) {
-            if (ITextureView* view = loadTexture(material.ormMap, false, 2)) views[2] = view;
-        } else if (!material.roughnessMap.empty() || !material.metallicMap.empty() ||
-                   !material.aoMap.empty()) {
+        // Separate channel maps take precedence over the packed ORM map:
+        // when any separate map is assigned, channels are packed from them
+        // (missing channels use the scalar defaults); ORM is the fallback.
+        const bool hasSeparateMaps = !material.roughnessMap.empty() ||
+            !material.metallicMap.empty() || !material.aoMap.empty();
+        if (hasSeparateMaps) {
             eg::ImageData channelImages[3];
             const std::string* channelPaths[] = {
                 &material.aoMap, &material.roughnessMap, &material.metallicMap};
@@ -925,6 +927,8 @@ public:
                 if (binding.textures[2] != InvalidTextureHandle)
                     views[2] = static_cast<ITextureView*>(TextureView(binding.textures[2]));
             }
+        } else if (!material.ormMap.empty()) {
+            if (ITextureView* view = loadTexture(material.ormMap, false, 2)) views[2] = view;
         }
         if (ITextureView* view = loadTexture(material.emissiveMap, true, 3)) views[3] = view;
         if (ITextureView* view = loadTexture(material.heightMap, false, 4)) views[4] = view;
