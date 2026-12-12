@@ -594,6 +594,7 @@ public:
     std::array<float, 8> lightShadowBias{};
     std::array<float, 8> lightShadowTexelX{};
     std::array<float, 8> lightShadowTexelY{};
+    std::array<float, 8> lightShadowMapSizes{};
     std::array<XMFLOAT4X4, 8> lightViewProjections{};
     static constexpr const char* kShadowTextureNames[8] = {
         "ShadowMap0", "ShadowMap1", "ShadowMap2", "ShadowMap3",
@@ -893,6 +894,7 @@ public:
             XMStoreFloat4x4(&matrix, XMMatrixIdentity());
         lightShadowTexelX.fill(0.0F);
         lightShadowTexelY.fill(0.0F);
+        lightShadowMapSizes.fill(0.0F);
 
         // Slot ids come from PrepareLights (scene order, capped at 8), so
         // slot lookup is a tiny linear scan over that prepared array.
@@ -1014,6 +1016,7 @@ public:
                 entry.hasKey = true;
             }
             currentShadowViews[slot] = entry.shaderView;
+            lightShadowMapSizes[slot] = static_cast<float>(mapSize);
         }
 
         bool viewsChanged = false;
@@ -1062,7 +1065,7 @@ public:
         // a newer exe keeps old feature gates with no error anywhere, so a
         // mismatched file fails loudly at startup (hot reloads keep the
         // working pipeline instead, through the existing caller path).
-        if (source.find("EG_SCENE_SHADER_STAMP_V2") == std::string_view::npos) {
+        if (source.find("EG_SCENE_SHADER_STAMP_V3") == std::string_view::npos) {
             initializationError =
                 L"assets\\shaders\\scene.hlsl does not match this build "
                 L"(stale shader file). Re-extract the full artifact folder, "
@@ -1206,14 +1209,17 @@ public:
                 IShaderResourceVariable* shadowSamplerVariable =
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "ShadowSampler");
                 if (materialConstantsVariable == nullptr || frameConstantsVariable == nullptr ||
-                    samplerVariable == nullptr || shadowSamplerVariable == nullptr) {
+                    samplerVariable == nullptr) {
                     initializationError = L"The scene pipeline is missing a PBR constant or sampler binding.";
                     return false;
                 }
                 materialConstantsVariable->Set(materialConstants);
                 frameConstantsVariable->Set(frameConstants);
                 samplerVariable->Set(materialSampler);
-                shadowSamplerVariable->Set(shadowSampler);
+                // Optional: the pixel shader compares shadow depth via Load,
+                // so the compiler may strip the comparison sampler entirely.
+                if (shadowSamplerVariable != nullptr)
+                    shadowSamplerVariable->Set(shadowSampler);
                 variant.pipeline->CreateShaderResourceBinding(&variant.defaultResources, true);
                 if (!variant.defaultResources) {
                     initializationError = L"Diligent could not bind the PBR scene resources.";
@@ -2084,7 +2090,8 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         frameConstants.directionalColor[index] = m_impl->lightColors[index];
         frameConstants.directionalShadow[index] = {m_impl->lightShadowBias[index],
                                                    m_impl->lightShadowTexelX[index],
-                                                   m_impl->lightShadowTexelY[index], 0.0F};
+                                                   m_impl->lightShadowTexelY[index],
+                                                   m_impl->lightShadowMapSizes[index]};
         frameConstants.lightViewProjection[index] = m_impl->lightViewProjections[index];
     }
     frameConstants.lightCounts = {static_cast<float>(m_impl->directionalLightCount),

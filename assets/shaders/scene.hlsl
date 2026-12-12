@@ -1,4 +1,4 @@
-// EG_SCENE_SHADER_STAMP_V2 (the editor refuses stale copies of this file)
+// EG_SCENE_SHADER_STAMP_V3 (the editor refuses stale copies of this file)
 // EG Engine scene shader: Cook-Torrance PBR (GGX) with extended material
 // features (detail maps, clear coat, anisotropy, sheen, transmission,
 // parallax, triplanar, specular workflow, surface modes). Feature use is
@@ -42,7 +42,7 @@ cbuffer PerFrame : register(b2) {
     float4 AmbientColumnZ;
     float4 DirectionalDirection[8]; // xyz: toward the light, w: intensity (0 = off)
     float4 DirectionalColor[8];     // rgb: light color, w: shadow strength
-    float4 DirectionalShadow[8];    // x: depth bias, y/z: world texel size
+    float4 DirectionalShadow[8];    // x: depth bias, y/z: world texel size, w: shadow map size (px, 0 = no live map)
     float4 LightCounts;             // x: directional slots in use
     float4 Exposure;
     float4x4 LightViewProjection[8];
@@ -227,22 +227,43 @@ float3 SampleTriplanarNormal(float3 worldPosition, float3 n, float3 weights,
     return normalize(wx * weights.x + wy * weights.y + wz * weights.z);
 }
 
-// One hardware comparison sample against a directional light's shadow map.
-// Slots without a live shadow map are bound to a dummy depth texture and
-// their strength is 0, so they never reach the sample.
-float SampleShadowMap(const int index, const float2 uv, const float compareZ)
+// Stored depth at one texel of a directional light's shadow map. The
+// comparison is done manually on Load values (lit when the receiver depth
+// is not behind the stored occluder depth): hardware SampleCmp returned a
+// constant 0 with this depth format/sampler setup on the test hardware,
+// while Load reads the rendered depth back correctly.
+float LoadShadowDepth(const int index, const int2 texel)
 {
     switch (index) {
-    case 0: return ShadowMap0.SampleCmp(ShadowSampler, uv, compareZ);
-    case 1: return ShadowMap1.SampleCmp(ShadowSampler, uv, compareZ);
-    case 2: return ShadowMap2.SampleCmp(ShadowSampler, uv, compareZ);
-    case 3: return ShadowMap3.SampleCmp(ShadowSampler, uv, compareZ);
-    case 4: return ShadowMap4.SampleCmp(ShadowSampler, uv, compareZ);
-    case 5: return ShadowMap5.SampleCmp(ShadowSampler, uv, compareZ);
-    case 6: return ShadowMap6.SampleCmp(ShadowSampler, uv, compareZ);
-    case 7: return ShadowMap7.SampleCmp(ShadowSampler, uv, compareZ);
+    case 0: return ShadowMap0.Load(int3(texel, 0));
+    case 1: return ShadowMap1.Load(int3(texel, 0));
+    case 2: return ShadowMap2.Load(int3(texel, 0));
+    case 3: return ShadowMap3.Load(int3(texel, 0));
+    case 4: return ShadowMap4.Load(int3(texel, 0));
+    case 5: return ShadowMap5.Load(int3(texel, 0));
+    case 6: return ShadowMap6.Load(int3(texel, 0));
+    case 7: return ShadowMap7.Load(int3(texel, 0));
     }
     return 1.0;
+}
+
+// Shadow visibility (1 = lit) for one directional light: a manual 2x2 PCF
+// over Load taps, matching the earlier hardware comparison-filter intent.
+// Slots without a live shadow map have size 0 and count as fully lit (their
+// strength is 0 as well, so they normally never reach the sample).
+float SampleShadowMap(const int index, const float2 uv, const float compareZ)
+{
+    const float mapSize = DirectionalShadow[index].w;
+    if (mapSize < 1.0)
+        return 1.0;
+    const int2 maxTexel = int2(mapSize - 1.0, mapSize - 1.0);
+    const int2 baseTexel = int2(floor(uv * mapSize - 0.5));
+    float lit = 0.0;
+    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
+    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
+    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
+    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
+    return lit * 0.25;
 }
 
 // Shadow factor (1 = fully lit) for one directional light: the sampling
