@@ -364,15 +364,20 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 **Next**
 
-1. **Physics and components**
+1. **Project system** — in progress on the `save-system-integration` branch
+   - [ ] Project folders with a `.egproj` manifest (scenes, imported assets, materials, and settings in one folder, paths relative to the project root)
+   - [ ] New/Open/Save/Save As projects and switching between them without restarting
+   - [ ] Multiple scenes per project, and converting loose `.egscene` files
+   - [ ] Top bar redesign with a project switcher
+2. **Physics and components**
    - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
    - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
    - [ ] Rigid body and collider components, built on the component system
    - [ ] Physics runs only in Play mode; Stop restores the edit scene
-2. **Event Sheets**
+3. **Event Sheets**
    - [ ] Visual, condition-and-action logic attached to objects and scenes
    - [ ] Built on components, with events for input, collisions, and timers
-3. **Preview window**
+4. **Preview window**
    - [ ] Run the scene in a separate, dockable window instead of the editor viewport
    - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
    - [ ] Keeps the editor viewport free for editing while the scene runs
