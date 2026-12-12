@@ -1065,7 +1065,7 @@ public:
         // a newer exe keeps old feature gates with no error anywhere, so a
         // mismatched file fails loudly at startup (hot reloads keep the
         // working pipeline instead, through the existing caller path).
-        if (source.find("EG_SCENE_SHADER_STAMP_V3") == std::string_view::npos) {
+        if (source.find("EG_SCENE_SHADER_STAMP_V4") == std::string_view::npos) {
             initializationError =
                 L"assets\\shaders\\scene.hlsl does not match this build "
                 L"(stale shader file). Re-extract the full artifact folder, "

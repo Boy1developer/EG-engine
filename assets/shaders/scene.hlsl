@@ -1,4 +1,4 @@
-// EG_SCENE_SHADER_STAMP_V3 (the editor refuses stale copies of this file)
+// EG_SCENE_SHADER_STAMP_V4 (the editor refuses stale copies of this file)
 // EG Engine scene shader: Cook-Torrance PBR (GGX) with extended material
 // features (detail maps, clear coat, anisotropy, sheen, transmission,
 // parallax, triplanar, specular workflow, surface modes). Feature use is
@@ -257,13 +257,19 @@ float SampleShadowMap(const int index, const float2 uv, const float compareZ)
     if (mapSize < 1.0)
         return 1.0;
     const int2 maxTexel = int2(mapSize - 1.0, mapSize - 1.0);
-    const int2 baseTexel = int2(floor(uv * mapSize - 0.5));
+    const float2 texelCoord = uv * mapSize - 0.5;
+    const int2 baseTexel = int2(floor(texelCoord));
+    const float2 fracCoord = texelCoord - float2(baseTexel);
     float lit = 0.0;
-    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
-    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
-    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
-    lit += (compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0;
-    return lit * 0.25;
+    lit += (1.0 - fracCoord.x) * (1.0 - fracCoord.y) *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    lit += fracCoord.x * (1.0 - fracCoord.y) *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    lit += (1.0 - fracCoord.x) * fracCoord.y *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    lit += fracCoord.x * fracCoord.y *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    return lit;
 }
 
 // Shadow factor (1 = fully lit) for one directional light: the sampling
@@ -279,9 +285,9 @@ float ShadowFactorForLight(const int index, const float3 worldPosition,
     if (strength <= 0.0)
         return 1.0;
     const float texelSize = max(DirectionalShadow[index].y, DirectionalShadow[index].z);
-    float3 samplePosition = worldPosition + normal * (texelSize * 2.5);
+    float3 samplePosition = worldPosition + normal * (texelSize * 2.0);
     const float slopeBias = DirectionalShadow[index].x *
-        (1.0 + (1.0 - saturate(nDotL)) * 6.0);
+        (1.0 + (1.0 - saturate(nDotL)) * 1.5);
     float4 lightSpace = mul(float4(samplePosition, 1.0), LightViewProjection[index]);
     float3 projected = lightSpace.xyz / max(lightSpace.w, 1.0e-6);
     float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
