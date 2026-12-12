@@ -588,6 +588,7 @@ public:
     RefCntAutoPtr<ITextureView> dummyShadowView;
     RefCntAutoPtr<ISampler> shadowSampler;
     RefCntAutoPtr<IPipelineState> shadowPipeline;
+    RefCntAutoPtr<IShaderResourceBinding> shadowResources;
     RefCntAutoPtr<IBuffer> shadowObjectConstants;
     std::array<std::uint64_t, 8> lightSlotObjectIds{};
     std::array<float, 8> lightShadowBias{};
@@ -657,7 +658,9 @@ public:
         samplerDesc.AddressU = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressV = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressW = TEXTURE_ADDRESS_CLAMP;
-        samplerDesc.ComparisonFunc = COMPARISON_FUNC_LESS_EQUAL;
+        // SampleCmp passes (returns 1 = lit) when the stored occluder depth
+        // is not closer than the receiver depth passed as the compare value.
+        samplerDesc.ComparisonFunc = COMPARISON_FUNC_GREATER_EQUAL;
         device->CreateSampler(samplerDesc, &shadowSampler);
         if (!shadowSampler)
             return false;
@@ -712,6 +715,12 @@ public:
         if (constantsVariable == nullptr)
             return false;
         constantsVariable->Set(shadowObjectConstants);
+        // Static PSO resources are copied into an SRB and only take effect
+        // once that SRB is committed; without this the depth pass would run
+        // with whatever binding index 0 was last committed for the scene.
+        shadowPipeline->CreateShaderResourceBinding(&shadowResources, true);
+        if (!shadowResources)
+            return false;
         return true;
     }
 
@@ -793,9 +802,11 @@ public:
     void RenderShadowMap(ShadowMapEntry& entry, const eg::Scene& scene,
                          const XMMATRIX& lightViewProjection)
     {
-        if (!shadowPipeline || !entry.depthView)
+        if (!shadowPipeline || !shadowResources || !entry.depthView)
             return;
         context->SetPipelineState(shadowPipeline);
+        context->CommitShaderResources(shadowResources,
+                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         context->SetRenderTargets(0, nullptr, entry.depthView,
                                   RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         const Viewport viewport{entry.size, entry.size};
@@ -2363,6 +2374,7 @@ void DiligentRenderer::Shutdown()
     m_impl->dummyShadowView.Release();
     m_impl->dummyShadowTexture.Release();
     m_impl->shadowSampler.Release();
+    m_impl->shadowResources.Release();
     m_impl->shadowPipeline.Release();
     m_impl->shadowObjectConstants.Release();
     m_impl->ClearMeshes();
