@@ -364,14 +364,26 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 **Next**
 
+1. **Physics and components**
+   - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
+   - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
+   - [ ] Rigid body and collider components, built on the component system
+   - [ ] Physics runs only in Play mode; Stop restores the edit scene
+2. **Event Sheets**
+   - [ ] Visual, condition-and-action logic attached to objects and scenes
+   - [ ] Built on components, with events for input, collisions, and timers
+3. **Preview window**
+   - [ ] Run the scene in a separate, dockable window instead of the editor viewport
+   - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
+   - [ ] Keeps the editor viewport free for editing while the scene runs
+
+**Renderer**
+
 - [ ] Test D3D12 properly and harden the renderer (model import/Apply/Edit has only had a partial manual pass on D3D11)
 - [ ] Image-based lighting (skybox/environment textures) to replace the gradient ambient approximation
-- [ ] Behavior system (reusable per-object behaviors, editable in the inspector)
-- [ ] Physics
 
 **Later**
 
-- [ ] Event Sheets
 - [ ] Optional C++ scripting
 - [ ] Mesh and texture hot reload
 - [ ] Library thumbnails
