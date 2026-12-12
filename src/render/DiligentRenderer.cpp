@@ -698,8 +698,14 @@ public:
         if (!shadowVertexShader)
             return false;
 
-        constexpr LayoutElement shadowLayout[] = {
+        // The shadow pass reuses the full scene vertex buffers, so its input
+        // layout must declare the real vertex stride: with the auto stride
+        // Diligent tight-packs the single position element to 12 bytes and
+        // the GPU reads normals/UVs/tangents as positions, rasterizing
+        // garbage triangles into the shadow map (false shadow wedges).
+        LayoutElement shadowLayout[] = {
             {"ATTRIB", 0, 0, 3, VT_FLOAT32, False}};
+        shadowLayout[0].Stride = static_cast<Uint32>(sizeof(Vertex));
         GraphicsPipelineStateCreateInfo pipelineInfo;
         pipelineInfo.PSODesc.Name = "EG shadow depth pipeline";
         pipelineInfo.GraphicsPipeline.NumRenderTargets = 0;
