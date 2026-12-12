@@ -374,13 +374,13 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
    - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
    - [ ] Rigid body and collider components, built on the component system
    - [ ] Physics runs only in Play mode; Stop restores the edit scene
-3. **Event Sheets**
-   - [ ] Visual, condition-and-action logic attached to objects and scenes
-   - [ ] Built on components, with events for input, collisions, and timers
-4. **Preview window**
+3. **Preview window**
    - [ ] Run the scene in a separate, dockable window instead of the editor viewport
    - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
    - [ ] Keeps the editor viewport free for editing while the scene runs
+4. **Event Sheets**
+   - [ ] Visual, condition-and-action logic attached to objects and scenes
+   - [ ] Built on components, with events for input, collisions, and timers
 
 **Renderer**
 
