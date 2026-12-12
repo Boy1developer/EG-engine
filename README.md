@@ -223,6 +223,29 @@ hierarchy, templates, undo/redo, camera input guards, image loading, and
 the light/shadow math. A second test binary guards renderer backend
 naming. CI runs both on every push to `main`.
 
+### Verifying visual or runtime fixes
+
+A green CI build is not the same as a working editor, so visual and
+runtime fixes are verified interactively before they are called done:
+
+1. Download the Release CI artifact for the exact commit under test
+   (see [Build instructions](#build-instructions)) and extract the full
+   folder — executable plus `assets` — not just `EGEngine.exe`.
+2. Reproduce the problem in a small controlled scene with known object
+   transforms and settings, and capture the editor viewport.
+3. Compute what should happen independently (for example, project the
+   scene through the light/shadow math) and compare it with what the GPU
+   shows. If the math predicts one thing and the screen shows another,
+   the bug is in GPU data or binding, not in the math.
+4. Measure the result numerically — sample pixel colors at named points
+   (lit surface, caster, shadow) against baselines with the feature
+   turned off — instead of judging a screenshot by eye alone.
+5. Check the wiring before tuning parameters: committed shader-resource
+   bindings, bound samplers, input-layout strides matching the vertex
+   format, and the pipeline state for the pass being drawn.
+6. After the fix, repeat the same reproduction scenes on a fresh CI
+   artifact for the fix commit. Only then is the fix considered verified.
+
 ## Project layout
 
 Dependencies are Dear ImGui (editor UI), ImGuizmo (gizmos), DirectXMath,
