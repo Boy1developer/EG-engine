@@ -658,12 +658,16 @@ public:
         samplerDesc.AddressU = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressV = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressW = TEXTURE_ADDRESS_CLAMP;
-        // SampleCmp passes (returns 1 = lit) when the stored occluder depth
-        // is not closer than the receiver depth passed as the compare value.
-        samplerDesc.ComparisonFunc = COMPARISON_FUNC_GREATER_EQUAL;
+        // SampleCmp passes (returns 1 = lit) when the receiver depth passed
+        // as the compare value is not behind the stored occluder depth.
+        samplerDesc.ComparisonFunc = COMPARISON_FUNC_LESS_EQUAL;
         device->CreateSampler(samplerDesc, &shadowSampler);
         if (!shadowSampler)
             return false;
+        // Attach the comparison sampler to the depth views as well as the
+        // shader variable: SampleCmp must never fall back to a missing or
+        // non-comparison sampler slot (which reads back as constant 0).
+        dummyShadowView->SetSampler(shadowSampler);
 
         BufferDesc bufferDesc;
         bufferDesc.Name = "EG shadow object constants";
@@ -743,6 +747,8 @@ public:
             return false;
         entry.depthView = entry.texture->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
         entry.shaderView = entry.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+        if (entry.shaderView != nullptr && shadowSampler != nullptr)
+            entry.shaderView->SetSampler(shadowSampler);
         entry.size = size;
         entry.hasKey = false;
         return entry.depthView != nullptr && entry.shaderView != nullptr;
