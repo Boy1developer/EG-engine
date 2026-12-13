@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -428,16 +430,179 @@ std::string RebasingReference(const std::string& reference,
     return relative.has_value() ? *relative : reference;
 }
 
+constexpr std::string Material::* kMaterialPathFields[] = {
+    &Material::albedoMap, &Material::normalMap, &Material::ormMap, &Material::roughnessMap,
+    &Material::metallicMap, &Material::aoMap, &Material::emissiveMap, &Material::sourceFile,
+    &Material::specularMap, &Material::heightMap, &Material::detailMaskMap,
+    &Material::detailAlbedoMap, &Material::detailNormalMap, &Material::clearCoatMaskMap,
+    &Material::clearCoatRoughnessMap};
+
+std::filesystem::path AbsoluteLexical(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+    if (ec)
+        absolute = path;
+    return absolute.lexically_normal();
+}
+
+bool FolderContainsManifest(const std::filesystem::path& folder)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_directory(folder, ec))
+        return false;
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+        if (!ec && entry.path().extension() == ".egproj")
+            return true;
+    }
+    return false;
+}
+
+bool CreateProjectFolders(const std::filesystem::path& folder, std::string* error)
+{
+    const std::filesystem::path subfolders[] = {folder / "scenes", folder / "assets" / "models",
+                                                folder / "assets" / "materials",
+                                                folder / "settings"};
+    std::error_code ec;
+    for (const auto& subfolder : subfolders) {
+        std::filesystem::create_directories(subfolder, ec);
+        if (ec) {
+            SetError(error, "Could not create project folder " + PathToUtf8(subfolder) + ": " +
+                                ec.message());
+            return false;
+        }
+    }
+    return true;
+}
+
+std::filesystem::path UniqueChildPath(const std::filesystem::path& directory,
+                                      const std::filesystem::path& desiredName)
+{
+    std::error_code ec;
+    std::filesystem::path candidate = directory / desiredName;
+    if (!std::filesystem::exists(candidate, ec))
+        return candidate;
+    const std::string stem = PathToUtf8(desiredName.stem());
+    const std::string extension = PathToUtf8(desiredName.extension());
+    for (int suffix = 2; suffix < 10000; ++suffix) {
+        candidate = directory / Utf8Path(stem + " " + std::to_string(suffix) + extension);
+        if (!std::filesystem::exists(candidate, ec))
+            return candidate;
+    }
+    return candidate;
+}
+
+bool WriteTextFileAtomically(const std::filesystem::path& target, const std::string& contents,
+                             std::string* error, const char* description)
+{
+    std::error_code ec;
+    const std::filesystem::path parent = target.parent_path();
+    if (!parent.empty() && !std::filesystem::exists(parent, ec)) {
+        ec.clear();
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            SetError(error, std::string("Could not create folder ") + PathToUtf8(parent) + ": " +
+                                ec.message());
+            return false;
+        }
+    }
+
+    std::filesystem::path temporary = target;
+    temporary += ".tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            SetError(error, std::string("Could not open temporary ") + description +
+                                " file for writing: " + PathToUtf8(temporary));
+            return false;
+        }
+        stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+        stream.flush();
+        if (!stream) {
+            stream.close();
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            SetError(error, std::string("Failed to write ") + description +
+                                " file: " + PathToUtf8(temporary));
+            return false;
+        }
+    }
+
+    std::filesystem::path backup = target;
+    backup += ".bak";
+    bool haveBackup = false;
+    if (std::filesystem::exists(target, ec)) {
+        ec.clear();
+        std::error_code ignored;
+        std::filesystem::remove(backup, ignored);
+        std::filesystem::rename(target, backup, ec);
+        if (ec) {
+            std::filesystem::remove(temporary, ignored);
+            SetError(error, std::string("Could not set aside the previous ") + description +
+                                " file " + PathToUtf8(target) + ": " + ec.message());
+            return false;
+        }
+        haveBackup = true;
+    }
+
+    std::filesystem::rename(temporary, target, ec);
+    if (ec) {
+        std::error_code ignored;
+        if (haveBackup)
+            std::filesystem::rename(backup, target, ignored);
+        std::filesystem::remove(temporary, ignored);
+        SetError(error, std::string("Could not replace ") + description + " file " +
+                            PathToUtf8(target) + ": " + ec.message());
+        return false;
+    }
+
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool WriteFloat(std::ostream& stream, const float value)
+{
+    if (!std::isfinite(value))
+        return false;
+    stream << std::setprecision(std::numeric_limits<float>::max_digits10) << value;
+    return static_cast<bool>(stream);
+}
+
+bool WriteVec3(std::ostream& stream, const Vec3& value)
+{
+    stream.put('[');
+    if (!WriteFloat(stream, value.x))
+        return false;
+    stream.put(',');
+    if (!WriteFloat(stream, value.y))
+        return false;
+    stream.put(',');
+    if (!WriteFloat(stream, value.z))
+        return false;
+    stream.put(']');
+    return static_cast<bool>(stream);
+}
+
+bool ReadVec3Value(const JsonValue& value, Vec3& result)
+{
+    const auto* array = std::get_if<JsonValue::Array>(&value.value);
+    if (array == nullptr || array->size() != 3)
+        return false;
+    float components[3] = {};
+    for (std::size_t index = 0; index < 3; ++index) {
+        const auto* number = std::get_if<double>(&(*array)[index].value);
+        if (number == nullptr || !std::isfinite(*number))
+            return false;
+        components[index] = static_cast<float>(*number);
+    }
+    result = {components[0], components[1], components[2]};
+    return true;
+}
+
 void RebaseMaterialPaths(Material& material, const std::filesystem::path& sceneDirectory,
                          const std::filesystem::path& projectRoot)
 {
-    constexpr std::string Material::* pathFields[] = {
-        &Material::albedoMap, &Material::normalMap, &Material::ormMap, &Material::roughnessMap,
-        &Material::metallicMap, &Material::aoMap, &Material::emissiveMap, &Material::sourceFile,
-        &Material::specularMap, &Material::heightMap, &Material::detailMaskMap,
-        &Material::detailAlbedoMap, &Material::detailNormalMap, &Material::clearCoatMaskMap,
-        &Material::clearCoatRoughnessMap};
-    for (std::string Material::* field : pathFields)
+    for (std::string Material::* field : kMaterialPathFields)
         material.*field = RebasingReference(material.*field, sceneDirectory, projectRoot);
 }
 
@@ -678,28 +843,12 @@ bool CreateProject(const std::filesystem::path& folderPath, Project& project, st
         return false;
     }
 
-    if (std::filesystem::exists(folder, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-            if (!ec && entry.path().extension() == ".egproj") {
-                SetError(error, "Folder already contains a project manifest: " +
-                                    PathToUtf8(entry.path()));
-                return false;
-            }
-        }
-        ec.clear();
+    if (FolderContainsManifest(folder)) {
+        SetError(error, "Folder already contains a project manifest: " + PathToUtf8(folder) + ".");
+        return false;
     }
-
-    const std::filesystem::path subfolders[] = {folder / "scenes", folder / "assets" / "models",
-                                                folder / "assets" / "materials",
-                                                folder / "settings"};
-    for (const auto& subfolder : subfolders) {
-        std::filesystem::create_directories(subfolder, ec);
-        if (ec) {
-            SetError(error, "Could not create project folder " + PathToUtf8(subfolder) + ": " +
-                                ec.message());
-            return false;
-        }
-    }
+    if (!CreateProjectFolders(folder, error))
+        return false;
 
     const Scene emptyScene;
     if (!SaveScene(emptyScene, folder / "scenes" / "Main.egscene", error))
@@ -842,6 +991,390 @@ void RebaseScenePathsToProjectRoot(Scene& scene, const std::filesystem::path& sc
         RebaseObjectPaths(object, sceneDirectory, projectRoot);
     for (ObjectTemplate& objectTemplate : scene.Templates())
         RebaseObjectPaths(objectTemplate.prototype, sceneDirectory, projectRoot);
+}
+
+bool SerializeEditorSettings(const EditorSettings& settings, std::string& output,
+                             std::string* error)
+{
+    std::string lastScene;
+    if (!settings.lastScene.empty()) {
+        const auto normalized = NormalizeProjectRelativePath(settings.lastScene);
+        if (!normalized.has_value()) {
+            SetError(error, "Editor settings lastScene '" + settings.lastScene +
+                                "' is not a valid project-relative path.");
+            return false;
+        }
+        lastScene = *normalized;
+    }
+
+    std::ostringstream stream;
+    bool firstField = true;
+    const auto beginField = [&]() {
+        stream << (firstField ? "{\n" : ",\n") << "  ";
+        firstField = false;
+    };
+
+    beginField();
+    stream << "\"format\": \"egeditor-settings\"";
+    beginField();
+    stream << "\"version\": 1";
+    if (settings.hasCamera) {
+        beginField();
+        stream << "\"camera\": {\"position\": ";
+        if (!WriteVec3(stream, settings.cameraPosition)) {
+            SetError(error, "Editor settings camera position is not finite.");
+            return false;
+        }
+        stream << ", \"forward\": ";
+        if (!WriteVec3(stream, settings.cameraForward)) {
+            SetError(error, "Editor settings camera forward is not finite.");
+            return false;
+        }
+        stream << ", \"pivot\": ";
+        if (!WriteVec3(stream, settings.cameraPivot)) {
+            SetError(error, "Editor settings camera pivot is not finite.");
+            return false;
+        }
+        stream.put('}');
+    }
+    beginField();
+    stream << "\"showGrid\": " << (settings.showGrid ? "true" : "false");
+    beginField();
+    stream << "\"snapEnabled\": " << (settings.snapEnabled ? "true" : "false");
+    beginField();
+    stream << "\"gizmoMode\": ";
+    WriteEscaped(stream, settings.gizmoMode);
+    if (!lastScene.empty()) {
+        beginField();
+        stream << "\"lastScene\": ";
+        WriteEscaped(stream, lastScene);
+    }
+    stream << "\n}\n";
+    if (!stream) {
+        SetError(error, "Failed while writing editor settings.");
+        return false;
+    }
+    output = stream.str();
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool DeserializeEditorSettings(const std::string_view input, EditorSettings& settings,
+                               std::string* error)
+{
+    JsonParser parser(input);
+    JsonValue root;
+    std::string parseError;
+    if (!parser.Parse(root, parseError)) {
+        SetError(error, "Invalid editor settings JSON: " + parseError);
+        return false;
+    }
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr) {
+        SetError(error, "Editor settings root must be a JSON object.");
+        return false;
+    }
+
+    std::string format;
+    if (!ReadOptionalString(*object, "format", format, error))
+        return false;
+    if (format != "egeditor-settings") {
+        SetError(error, "File is not an EG Engine editor settings document.");
+        return false;
+    }
+
+    const JsonValue* versionValue = Find(*object, "version");
+    const auto* versionNumber =
+        versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
+    if (versionNumber == nullptr) {
+        SetError(error, "Editor settings are missing a numeric version.");
+        return false;
+    }
+    if (*versionNumber != 1.0) {
+        SetError(error, "Unsupported editor settings version.");
+        return false;
+    }
+
+    EditorSettings result;
+    const auto readBool = [&](const std::string_view key, bool& target) {
+        const JsonValue* value = Find(*object, key);
+        if (value == nullptr)
+            return true;
+        const auto* flag = std::get_if<bool>(&value->value);
+        if (flag == nullptr) {
+            SetError(error, "Editor settings field '" + std::string(key) +
+                                "' must be a boolean.");
+            return false;
+        }
+        target = *flag;
+        return true;
+    };
+    if (!readBool("showGrid", result.showGrid) || !readBool("snapEnabled", result.snapEnabled))
+        return false;
+
+    std::string gizmoMode;
+    if (!ReadOptionalString(*object, "gizmoMode", gizmoMode, error))
+        return false;
+    if (!gizmoMode.empty()) {
+        if (gizmoMode != "hand" && gizmoMode != "translate" && gizmoMode != "rotate" &&
+            gizmoMode != "scale" && gizmoMode != "universal") {
+            SetError(error, "Editor settings gizmoMode '" + gizmoMode + "' is not supported.");
+            return false;
+        }
+        result.gizmoMode = gizmoMode;
+    }
+
+    std::string lastScene;
+    if (!ReadOptionalString(*object, "lastScene", lastScene, error))
+        return false;
+    if (!lastScene.empty()) {
+        const auto normalized = NormalizeProjectRelativePath(lastScene);
+        if (!normalized.has_value()) {
+            SetError(error, "Editor settings lastScene '" + lastScene +
+                                "' is not a valid project-relative path.");
+            return false;
+        }
+        result.lastScene = *normalized;
+    }
+
+    const JsonValue* cameraValue = Find(*object, "camera");
+    if (cameraValue != nullptr) {
+        const auto* camera = std::get_if<JsonValue::Object>(&cameraValue->value);
+        if (camera == nullptr) {
+            SetError(error, "Editor settings field 'camera' must be an object.");
+            return false;
+        }
+        const auto readCameraVec3 = [&](const std::string_view key, Vec3& target) {
+            const JsonValue* value = Find(*camera, key);
+            if (value == nullptr || !ReadVec3Value(*value, target)) {
+                SetError(error, "Editor settings camera field '" + std::string(key) +
+                                    "' must be an array of three numbers.");
+                return false;
+            }
+            return true;
+        };
+        if (!readCameraVec3("position", result.cameraPosition) ||
+            !readCameraVec3("forward", result.cameraForward) ||
+            !readCameraVec3("pivot", result.cameraPivot))
+            return false;
+        result.hasCamera = true;
+    }
+
+    settings = std::move(result);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool SaveEditorSettings(const EditorSettings& settings, const std::filesystem::path& path,
+                        std::string* error)
+{
+    std::string document;
+    if (!SerializeEditorSettings(settings, document, error))
+        return false;
+    return WriteTextFileAtomically(path, document, error, "editor settings");
+}
+
+bool LoadEditorSettings(const std::filesystem::path& path, EditorSettings& settings,
+                        std::string* error)
+{
+    constexpr std::uintmax_t kMaximumSettingsBytes = 1024U * 1024U;
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError) {
+        SetError(error, "Could not read editor settings size: " + sizeError.message());
+        return false;
+    }
+    if (fileSize == 0 || fileSize > kMaximumSettingsBytes) {
+        SetError(error, "Editor settings file is empty or exceeds the 1 MiB limit.");
+        return false;
+    }
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        SetError(error, "Could not open editor settings file: " + PathToUtf8(path));
+        return false;
+    }
+    std::string document((std::istreambuf_iterator<char>(stream)),
+                         std::istreambuf_iterator<char>());
+    if (stream.bad()) {
+        SetError(error, "Failed while reading editor settings file: " + PathToUtf8(path));
+        return false;
+    }
+    return DeserializeEditorSettings(document, settings, error);
+}
+
+bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
+                               const std::filesystem::path& destinationFolder, Project& project,
+                               std::string* error)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(sceneFile, ec)) {
+        SetError(error, "Scene file does not exist: " + PathToUtf8(sceneFile));
+        return false;
+    }
+    const std::filesystem::path sourceAbsolute = AbsoluteLexical(sceneFile);
+    const std::filesystem::path destination = AbsoluteLexical(destinationFolder);
+    if (IsPathInsideDirectory(destination, sourceAbsolute)) {
+        SetError(error, "The scene file is already inside the destination folder.");
+        return false;
+    }
+    const std::string folderName = PathToUtf8(destination.filename());
+    if (!IsSafeProjectFileName(folderName)) {
+        SetError(error, "Project folder name '" + folderName + "' is not a safe file name.");
+        return false;
+    }
+    if (FolderContainsManifest(destination)) {
+        SetError(error, "Destination folder already contains a project manifest: " +
+                            PathToUtf8(destination) + ".");
+        return false;
+    }
+    const bool destinationExisted = std::filesystem::exists(destination, ec);
+    ec.clear();
+    if (destinationExisted && !std::filesystem::is_directory(destination, ec)) {
+        ec.clear();
+        SetError(error, "Destination exists and is not a folder: " + PathToUtf8(destination));
+        return false;
+    }
+
+    Scene scene;
+    if (!LoadScene(sourceAbsolute, scene, error))
+        return false;
+
+    const auto abortConversion = [&]() {
+        if (!destinationExisted) {
+            std::error_code ignored;
+            std::filesystem::remove_all(destination, ignored);
+        }
+        return false;
+    };
+
+    if (!CreateProjectFolders(destination, error))
+        return abortConversion();
+
+    const std::filesystem::path sourceDirectory = sourceAbsolute.parent_path();
+    const std::filesystem::path modelsDirectory = destination / "assets" / "models";
+    const std::filesystem::path texturesDirectory = modelsDirectory / "textures";
+    std::filesystem::create_directories(texturesDirectory, ec);
+    if (ec) {
+        SetError(error, "Could not create the textures folder " + PathToUtf8(texturesDirectory) +
+                            ": " + ec.message());
+        return abortConversion();
+    }
+
+    const auto copyInto =
+        [&](const std::filesystem::path& resolved,
+            const std::filesystem::path& directory) -> std::optional<std::string> {
+        const std::filesystem::path target = UniqueChildPath(directory, resolved.filename());
+        std::error_code copyError;
+        std::filesystem::copy_file(resolved, target, copyError);
+        if (copyError)
+            return std::nullopt;
+        return MakeProjectRelativePath(destination, target);
+    };
+
+    const auto resolveTexture =
+        [&](const Material& material,
+            const std::string& reference) -> std::optional<std::filesystem::path> {
+        const std::filesystem::path stored = Utf8Path(reference);
+        if (stored.is_absolute())
+            return stored;
+        if (!material.sourceFile.empty()) {
+            std::filesystem::path source = Utf8Path(material.sourceFile);
+            if (!source.is_absolute())
+                source = sourceDirectory / source;
+            const std::filesystem::path beside = source.parent_path() / stored;
+            std::error_code existsError;
+            if (std::filesystem::is_regular_file(beside, existsError))
+                return beside;
+        }
+        return sourceDirectory / stored;
+    };
+
+    const auto convertMaterial = [&](Material& material) -> bool {
+        bool allCopied = true;
+        for (std::string Material::* field : kMaterialPathFields) {
+            if (field == &Material::sourceFile)
+                continue;
+            std::string& reference = material.*field;
+            if (reference.empty())
+                continue;
+            const auto resolved = resolveTexture(material, reference);
+            std::error_code existsError;
+            if (!resolved.has_value() ||
+                !std::filesystem::is_regular_file(*resolved, existsError)) {
+                allCopied = false;
+                continue;
+            }
+            const auto copied = copyInto(*resolved, texturesDirectory);
+            if (!copied.has_value()) {
+                SetError(error, "Could not copy texture " + PathToUtf8(*resolved) + " into " +
+                                    PathToUtf8(texturesDirectory) + ".");
+                return false;
+            }
+            reference = *copied;
+        }
+        if (allCopied)
+            material.sourceFile.clear();
+        return true;
+    };
+
+    const auto convertObject = [&](SceneObject& object) -> bool {
+        if (!object.modelPath.empty()) {
+            std::filesystem::path resolved = Utf8Path(object.modelPath);
+            if (!resolved.is_absolute())
+                resolved = sourceDirectory / resolved;
+            std::error_code existsError;
+            if (std::filesystem::is_regular_file(resolved, existsError)) {
+                const auto copied = copyInto(resolved, modelsDirectory);
+                if (!copied.has_value()) {
+                    SetError(error, "Could not copy model " + PathToUtf8(resolved) + " into " +
+                                        PathToUtf8(modelsDirectory) + ".");
+                    return false;
+                }
+                object.modelPath = *copied;
+            }
+        }
+        if (!convertMaterial(object.material))
+            return false;
+        for (Material& slot : object.materialSlots) {
+            if (!convertMaterial(slot))
+                return false;
+        }
+        return true;
+    };
+
+    for (SceneObject& object : scene.Objects()) {
+        if (!convertObject(object))
+            return abortConversion();
+    }
+    for (ObjectTemplate& objectTemplate : scene.Templates()) {
+        if (!convertObject(objectTemplate.prototype))
+            return abortConversion();
+    }
+
+    const std::filesystem::path destinationScene =
+        UniqueChildPath(destination / "scenes", sourceAbsolute.filename());
+    const std::string destinationSceneRelative =
+        MakeProjectRelativePath(destination, destinationScene)
+            .value_or(PathToUtf8(std::filesystem::path("scenes") /
+                                 destinationScene.filename()));
+    if (!SaveScene(scene, destinationScene, error))
+        return abortConversion();
+
+    Project created;
+    created.rootPath = destination;
+    created.manifestPath = destination / Utf8Path(folderName + ".egproj");
+    created.name = folderName;
+    created.engineVersion = std::string(kEngineVersion);
+    created.created = UtcNowIso8601();
+    created.modified = created.created;
+    created.startupScene = destinationSceneRelative;
+    created.scenes = {destinationSceneRelative};
+    if (!SaveProject(created, error))
+        return abortConversion();
+
+    project = std::move(created);
+    if (error != nullptr) error->clear();
+    return true;
 }
 
 } // namespace eg

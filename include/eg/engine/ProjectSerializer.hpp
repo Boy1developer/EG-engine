@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/EditorSettings.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 
@@ -35,6 +36,16 @@ std::string CurrentUtcTimestamp();
 // when the folder already contains a .egproj manifest.
 bool CreateProject(const std::filesystem::path& folderPath, Project& project,
                    std::string* error = nullptr);
+
+// Converts a loose scene file into a project in destinationFolder: creates
+// the standard layout, copies the scene into scenes/, copies referenced
+// models and textures into assets/, rewrites references to project-relative
+// form, and writes a manifest whose startup scene is the converted scene.
+// The source scene file is never modified. References whose files cannot be
+// found are kept verbatim (best effort, like the importer today).
+bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
+                               const std::filesystem::path& destinationFolder, Project& project,
+                               std::string* error = nullptr);
 
 // Rewrites a scene's stored path references (model paths, material texture
 // paths, material source files, including library master prototypes) from

@@ -1895,6 +1895,117 @@ void TestProjectSystem()
     Check(rebasedModel->materialSlots[0].normalMap == "assets/models/textures/normal.png",
           "model material slot paths rebase too");
     std::filesystem::remove_all(phase3Root, ignored);
+
+    // Phase 5: editor settings round trip and loose-scene conversion.
+    eg::EditorSettings settings;
+    settings.hasCamera = true;
+    settings.cameraPosition = {1.0F, 2.0F, 3.0F};
+    settings.cameraForward = {0.0F, -0.5F, -0.8660254F};
+    settings.cameraPivot = {0.0F, 1.0F, 0.0F};
+    settings.showGrid = false;
+    settings.snapEnabled = true;
+    settings.gizmoMode = "rotate";
+    settings.lastScene = "scenes/Level 2.egscene";
+    std::string settingsText;
+    Check(eg::SerializeEditorSettings(settings, settingsText, &error),
+          "editor settings serialize: " + error);
+    eg::EditorSettings settingsLoaded;
+    Check(eg::DeserializeEditorSettings(settingsText, settingsLoaded, &error),
+          "editor settings deserialize: " + error);
+    Check(settingsLoaded.hasCamera && settingsLoaded.showGrid == settings.showGrid &&
+              settingsLoaded.snapEnabled == settings.snapEnabled &&
+              settingsLoaded.gizmoMode == settings.gizmoMode &&
+              settingsLoaded.lastScene == settings.lastScene &&
+              NearlyEqual(settingsLoaded.cameraPosition.x, 1.0F) &&
+              NearlyEqual(settingsLoaded.cameraPosition.y, 2.0F) &&
+              NearlyEqual(settingsLoaded.cameraPosition.z, 3.0F) &&
+              NearlyEqual(settingsLoaded.cameraForward.y, -0.5F) &&
+              NearlyEqual(settingsLoaded.cameraPivot.y, 1.0F),
+          "editor settings round trip preserves every field");
+    Check(!eg::DeserializeEditorSettings("{oops", settingsLoaded, &error),
+          "corrupt editor settings are rejected");
+    Check(!eg::DeserializeEditorSettings(R"({"format":"other","version":1})", settingsLoaded,
+                                         &error),
+          "a wrong editor-settings format is rejected");
+    Check(eg::DeserializeEditorSettings(
+              R"({"format":"egeditor-settings","version":1,"futureField":42})", settingsLoaded,
+              &error) &&
+              !settingsLoaded.hasCamera && settingsLoaded.showGrid,
+          "unknown settings keys are ignored with defaults kept");
+
+    const std::filesystem::path looseRoot =
+        std::filesystem::temp_directory_path() / "eg_project_convert_loose";
+    std::filesystem::remove_all(looseRoot, ignored);
+    std::filesystem::create_directories(looseRoot / "assets" / "models" / "textures", ignored);
+    std::filesystem::create_directories(looseRoot / "assets" / "materials", ignored);
+    {
+        std::ofstream fbx(looseRoot / "assets" / "models" / "quad.fbx", std::ios::binary);
+        fbx << "fbx-bytes";
+        std::ofstream brick(looseRoot / "assets" / "materials" / "brick.png", std::ios::binary);
+        brick << "brick";
+        std::ofstream stone(looseRoot / "assets" / "models" / "textures" / "stone.png",
+                            std::ios::binary);
+        stone << "stone";
+    }
+    eg::Scene looseScene;
+    const std::uint64_t looseModelId = looseScene.AddObject(eg::ObjectType::Model).id;
+    eg::SceneObject* looseModel = looseScene.FindObject(looseModelId);
+    looseModel->modelPath = "assets/models/quad.fbx";
+    looseModel->materialSlots.push_back(eg::Material{});
+    looseModel->materialSlots[0].sourceFile =
+        eg::PathToUtf8(looseRoot / "assets" / "materials" / "wood.egmat");
+    looseModel->materialSlots[0].albedoMap = "brick.png";
+    const std::uint64_t looseCubeId = looseScene.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* looseCube = looseScene.FindObject(looseCubeId);
+    looseCube->material.albedoMap = "assets/models/textures/stone.png";
+    const std::filesystem::path looseScenePath = looseRoot / "level.egscene";
+    Check(eg::SaveScene(looseScene, looseScenePath, &error),
+          "loose fixture scene saves: " + error);
+    std::string originalLooseText;
+    {
+        std::ifstream input(looseScenePath, std::ios::binary);
+        originalLooseText.assign((std::istreambuf_iterator<char>(input)),
+                                 std::istreambuf_iterator<char>());
+    }
+    const std::filesystem::path convertedFolder =
+        std::filesystem::temp_directory_path() / "ConvertedGame";
+    std::filesystem::remove_all(convertedFolder, ignored);
+    eg::Project converted;
+    Check(eg::ConvertSceneFileToProject(looseScenePath, convertedFolder, converted, &error),
+          "a loose scene converts to a project: " + error);
+    Check(converted.DisplayName() == "ConvertedGame" &&
+              converted.startupScene == "scenes/level.egscene",
+          "the converted project is named after its folder with the converted scene as startup");
+    std::string afterConversionText;
+    {
+        std::ifstream input(looseScenePath, std::ios::binary);
+        afterConversionText.assign((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    }
+    Check(afterConversionText == originalLooseText,
+          "conversion never modifies the original scene");
+    Check(std::filesystem::exists(convertedFolder / "assets" / "models" / "quad.fbx") &&
+              std::filesystem::exists(convertedFolder / "assets" / "models" / "textures" /
+                                      "brick.png") &&
+              std::filesystem::exists(convertedFolder / "assets" / "models" / "textures" /
+                                      "stone.png"),
+          "conversion copies models and textures into the project");
+    eg::Scene convertedScene;
+    Check(eg::LoadScene(convertedFolder / "scenes" / "level.egscene", convertedScene, &error),
+          "the converted scene loads: " + error);
+    const eg::SceneObject* convertedModel = &convertedScene.Objects()[0];
+    Check(convertedModel->modelPath == "assets/models/quad.fbx" &&
+              convertedModel->materialSlots[0].albedoMap == "assets/models/textures/brick.png" &&
+              convertedModel->materialSlots[0].sourceFile.empty(),
+          "converted references are project-relative and the material anchor is cleared");
+    const eg::SceneObject* convertedCube = &convertedScene.Objects()[1];
+    Check(convertedCube->material.albedoMap == "assets/models/textures/stone.png",
+          "primitive material textures convert too");
+    eg::Project convertedLoaded;
+    Check(eg::LoadProject(converted.manifestPath, convertedLoaded, &error),
+          "the converted project opens: " + error);
+    std::filesystem::remove_all(looseRoot, ignored);
+    std::filesystem::remove_all(convertedFolder, ignored);
 }
 
 } // namespace

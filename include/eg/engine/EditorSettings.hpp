@@ -1,0 +1,33 @@
+#pragma once
+
+#include <eg/engine/Scene.hpp>
+
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+namespace eg {
+
+// Per-project editor settings stored in settings/editor.json: camera pose,
+// viewport toggles, gizmo mode, and the last scene that was open.
+struct EditorSettings {
+    bool hasCamera = false;
+    Vec3 cameraPosition{};
+    Vec3 cameraForward{};
+    Vec3 cameraPivot{};
+    bool showGrid = true;
+    bool snapEnabled = false;
+    std::string gizmoMode = "translate"; // hand | translate | rotate | scale | universal
+    std::string lastScene;               // Project-relative; empty = manifest startup scene.
+};
+
+bool SerializeEditorSettings(const EditorSettings& settings, std::string& output,
+                             std::string* error = nullptr);
+bool DeserializeEditorSettings(std::string_view input, EditorSettings& settings,
+                               std::string* error = nullptr);
+bool SaveEditorSettings(const EditorSettings& settings, const std::filesystem::path& path,
+                        std::string* error = nullptr);
+bool LoadEditorSettings(const std::filesystem::path& path, EditorSettings& settings,
+                        std::string* error = nullptr);
+
+} // namespace eg
