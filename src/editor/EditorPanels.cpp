@@ -1249,13 +1249,16 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
         !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
+    // repeat=false: holding a shortcut key must not fire the action over
+    // and over (each save rewrites the file and appends a console line).
     const bool saveShortcut =
-        shortcutAllowed && command && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S);
+        shortcutAllowed && command && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false);
     const bool saveAsShortcut =
-        shortcutAllowed && command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S);
-    const bool openShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
+        shortcutAllowed && command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false);
+    const bool openShortcut =
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O, false);
     const bool newProjectShortcut =
-        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_N);
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_N, false);
 
     const auto doSave = [&]() {
         // First save of a scene that has no file yet: let the user pick where
@@ -1778,8 +1781,12 @@ void EditorPanels::DrawAddLightPopup(Scene& scene)
 
 void EditorPanels::SetStatus(std::string message)
 {
-    m_status = std::move(message);
-    m_consoleMessages.push_back(m_status);
+    m_status = message;
+    // Never flood the console with the same line back to back (a repeated
+    // action or a per-frame warning would otherwise fill the log).
+    if (!m_consoleMessages.empty() && m_consoleMessages.back() == message)
+        return;
+    m_consoleMessages.push_back(std::move(message));
     if (m_consoleMessages.size() > 100)
         m_consoleMessages.pop_front();
 }
@@ -2400,7 +2407,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         m_camera.Focus(selected->transform.position, 0.5F);
                 }
             }
-            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P))
+            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P, false))
                 m_camera.ToggleProjection();
             input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
             input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
@@ -2412,7 +2419,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_camera.Update(input);
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
-            if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
+            if (command && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
                 if (scene.FindObject(m_selectedObjectId) != nullptr) {
                     const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t copyId = scene.DuplicateObject(m_selectedObjectId);
@@ -2424,7 +2431,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     }
                 }
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
                 const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
                     ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
                 const SceneSnapshot before = CaptureSceneSnapshot(scene);
@@ -2652,8 +2659,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (ImGui::IsKeyPressed(ImGuiKey_T))
                 m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
                                                            : GizmoMode::Universal;
-            if (!command && ImGui::IsKeyPressed(ImGuiKey_L)) m_localSpace = !m_localSpace;
-            if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_L, false)) m_localSpace = !m_localSpace;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
             if (m_gizmoMode != GizmoMode::Hand) {
