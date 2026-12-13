@@ -1433,9 +1433,9 @@ void TestLights()
         // The same bytes labeled version 7 load with defaults for the new
         // fields (flags on, no hemisphere lights).
         std::string asVersion7 = encoded;
-        const std::string_view version8 = "\"version\": 8";
-        if (const std::size_t at = asVersion7.find(version8); at != std::string::npos)
-            asVersion7.replace(at, version8.size(), "\"version\": 7");
+        const std::string_view version9 = "\"version\": 9";
+        if (const std::size_t at = asVersion7.find(version9); at != std::string::npos)
+            asVersion7.replace(at, version9.size(), "\"version\": 7");
         eg::Scene legacy;
         Check(eg::DeserializeScene(asVersion7, legacy, &error),
               "version 7 documents still load: " + error);
