@@ -428,8 +428,8 @@ void TestModelObjects()
     std::string encoded;
     std::string error;
     Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
-    Check(encoded.find("\"version\": 8") != std::string::npos,
-          "model data is written as scene format version 8");
+    Check(encoded.find("\"version\": 9") != std::string::npos,
+          "model data is written as scene format version 9");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
     const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
@@ -441,7 +441,7 @@ void TestModelObjects()
           loadedInstance->templateId == crateTemplate &&
           loaded.Templates().size() == 3 &&
           loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
-          "model objects, slots, masters and links round-trip through version 8");
+          "model objects, slots, masters and links round-trip through version 9");
 
     const std::filesystem::path fixture =
         std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
@@ -904,8 +904,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 8") != std::string::npos,
-          "library masters and links are written as scene format version 8");
+    Check(encoded.find("\"version\": 9") != std::string::npos,
+          "library masters and links are written as scene format version 9");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -1714,6 +1714,59 @@ void TestProjectSystem()
     Check(!eg::LoadProject(projectDir / "does-not-exist.egproj", missing, &error),
           "loading a missing manifest fails cleanly");
     std::filesystem::remove_all(projectDir, ignored);
+
+    // Scene format v9 (Phase 2): current scenes write version 9, while a
+    // version 8 document loads unchanged and re-saves to v9 with identical
+    // content. The serializer stores paths verbatim; resolving them against
+    // the project root instead of the scene file lands with the editor
+    // wiring in Phase 3.
+    eg::Scene versionSource;
+    const std::uint64_t cubeId = versionSource.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* cube = versionSource.FindObject(cubeId);
+    cube->material.albedoMap = "assets/models/textures/brick.png";
+    const std::uint64_t masterId = versionSource.FindOrCreateTemplate(*cube);
+    cube->templateId = masterId;
+    const std::uint64_t lightId = versionSource.AddDirectionalLight();
+    eg::SceneObject* sun = versionSource.FindObject(lightId);
+    sun->directionalLight.intensity = 2.5F;
+    sun->castShadow = false;
+
+    std::string versionNine;
+    Check(eg::SerializeScene(versionSource, versionNine, &error),
+          "scene serializes for the version 9 test: " + error);
+    Check(versionNine.find("\"version\": 9") != std::string::npos,
+          "scenes are written as format version 9");
+
+    std::string versionEight = versionNine;
+    const std::size_t versionTag = versionEight.find("\"version\": 9");
+    Check(versionTag != std::string::npos, "the version 9 tag is present to forge a v8 twin");
+    versionEight.replace(versionTag, std::string("\"version\": 9").size(), "\"version\": 8");
+
+    eg::Scene fromLegacy;
+    Check(eg::DeserializeScene(versionEight, fromLegacy, &error),
+          "version 8 scenes remain loadable: " + error);
+    std::string resaved;
+    Check(eg::SerializeScene(fromLegacy, resaved, &error),
+          "a legacy scene re-saves cleanly: " + error);
+    Check(resaved.find("\"version\": 9") != std::string::npos,
+          "legacy scenes are rewritten as version 9 on save");
+    Check(resaved == versionNine,
+          "legacy load then save reproduces the original document exactly");
+
+    eg::Scene reloaded;
+    Check(eg::DeserializeScene(resaved, reloaded, &error),
+          "the rewritten version 9 scene loads again: " + error);
+    Check(reloaded.Objects().size() == 2 && reloaded.Templates().size() == 1,
+          "the rewritten scene keeps its objects, light and library master");
+    const eg::SceneObject* roundTrippedCube = reloaded.Objects()[0];
+    Check(roundTrippedCube->material.albedoMap == "assets/models/textures/brick.png" &&
+              roundTrippedCube->templateId == reloaded.Templates()[0].id,
+          "materials and library links survive the legacy rewrite");
+    const eg::SceneObject* roundTrippedSun = reloaded.Objects()[1];
+    Check(roundTrippedSun->type == eg::ObjectType::DirectionalLight &&
+              NearlyEqual(roundTrippedSun->directionalLight.intensity, 2.5F) &&
+              !roundTrippedSun->castShadow,
+          "light settings survive the legacy rewrite");
 }
 
 } // namespace

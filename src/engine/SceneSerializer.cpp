@@ -29,7 +29,9 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 8;
+// v9: stored asset paths are relative to the project root. The loader keeps
+// reading v1-v8, whose paths stay relative to the scene file as before.
+constexpr std::uint64_t kSceneFormatVersion = 9;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -1081,7 +1083,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
         *version != 4.0 && *version != 5.0 && *version != 6.0 && *version != 7.0 &&
-        *version != static_cast<double>(kSceneFormatVersion))) {
+        *version != 8.0 && *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
