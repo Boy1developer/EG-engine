@@ -1758,14 +1758,14 @@ void TestProjectSystem()
           "the rewritten version 9 scene loads again: " + error);
     Check(reloaded.Objects().size() == 2 && reloaded.Templates().size() == 1,
           "the rewritten scene keeps its objects, light and library master");
-    const eg::SceneObject* roundTrippedCube = reloaded.Objects()[0];
-    Check(roundTrippedCube->material.albedoMap == "assets/models/textures/brick.png" &&
-              roundTrippedCube->templateId == reloaded.Templates()[0].id,
+    const eg::SceneObject& roundTrippedCube = reloaded.Objects()[0];
+    Check(roundTrippedCube.material.albedoMap == "assets/models/textures/brick.png" &&
+              roundTrippedCube.templateId == reloaded.Templates()[0].id,
           "materials and library links survive the legacy rewrite");
-    const eg::SceneObject* roundTrippedSun = reloaded.Objects()[1];
-    Check(roundTrippedSun->type == eg::ObjectType::DirectionalLight &&
-              NearlyEqual(roundTrippedSun->directionalLight.intensity, 2.5F) &&
-              !roundTrippedSun->castShadow,
+    const eg::SceneObject& roundTrippedSun = reloaded.Objects()[1];
+    Check(roundTrippedSun.type == eg::ObjectType::DirectionalLight &&
+              NearlyEqual(roundTrippedSun.directionalLight.intensity, 2.5F) &&
+              !roundTrippedSun.castShadow,
           "light settings survive the legacy rewrite");
 }
 
