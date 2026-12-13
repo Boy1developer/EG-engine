@@ -32,7 +32,7 @@ std::string LeafName(const std::string& utf8Path)
 
 std::string LowerExtension(const std::filesystem::path& path)
 {
-    std::string extension = path.extension().string();
+    std::string extension = PathToUtf8(path.extension());
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](const unsigned char character) {
                        return static_cast<char>(std::tolower(character));

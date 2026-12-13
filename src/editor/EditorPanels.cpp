@@ -407,7 +407,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         }
         bool changed = false;
         if (result->purpose == FileDialogPurpose::ReplaceMaterial) {
-            std::string extension = result->path->extension().string();
+            std::string extension = PathToUtf8(result->path->extension());
             std::transform(extension.begin(), extension.end(), extension.begin(),
                 [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
             if (extension == ".egmat") {
@@ -697,7 +697,7 @@ bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
 {
     std::string error;
     if (!m_hasProject) {
-        if (!SaveScene(scene, m_scenePath, &error)) {
+        if (!SaveScene(scene, Utf8Path(m_scenePath), &error)) {
             SetStatus(error);
             return false;
         }
@@ -708,8 +708,7 @@ bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
                 std::filesystem::absolute(Utf8Path(m_scenePath), ec);
             m_looseSceneAbsolutePath = ec ? Utf8Path(m_scenePath) : savedPath;
         }
-        m_openSceneVersion =
-            ReadSceneFormatVersion(std::filesystem::path(std::string(m_scenePath))).value_or(9);
+        m_openSceneVersion = ReadSceneFormatVersion(Utf8Path(m_scenePath)).value_or(9);
         SetStatus(std::string("Saved ") + m_scenePath);
         return true;
     }
@@ -1099,7 +1098,7 @@ std::filesystem::path EditorPanels::CurrentSceneDirectory() const
             return absolute->parent_path();
         return m_project.rootPath;
     }
-    return std::filesystem::path(std::string(m_scenePath)).parent_path();
+    return Utf8Path(m_scenePath).parent_path();
 }
 
 std::filesystem::path EditorPanels::AssetBaseDirectory() const
@@ -1227,7 +1226,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     EnsureRecentProjectsLoaded();
     const auto recordRecentScene = [this]() {
         const auto storage = RecentScenesStoragePath();
-        if (!storage.empty()) m_recentScenes.Record(m_scenePath, storage);
+        if (!storage.empty()) m_recentScenes.Record(Utf8Path(m_scenePath), storage);
     };
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
@@ -1276,7 +1275,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             } else {
                 SetStatus("Scene path is invalid: " + *relative);
             }
-        } else if (LoadScene(m_scenePath, scene, &m_status)) {
+        } else if (LoadScene(Utf8Path(m_scenePath), scene, &m_status)) {
             DetachProject();
             recordRecentScene();
             m_history.Clear();
@@ -2163,8 +2162,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     if (m_hasProject)
         EnsureProjectRelativeReferences(scene);
     const std::filesystem::path sceneDirectory =
-        m_hasProject ? m_project.rootPath
-                     : std::filesystem::path(std::string(m_scenePath)).parent_path();
+        m_hasProject ? m_project.rootPath : Utf8Path(m_scenePath).parent_path();
     std::string relativeModelPath;
     std::vector<Material> slots;
     std::string error;
@@ -3014,7 +3012,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                     texPath = Utf8Path(sourceFile).parent_path() / texPath;
                 else if (texPath.is_relative()) {
                     const std::filesystem::path sceneDir =
-                        std::filesystem::path(std::string(m_scenePath)).parent_path();
+                        Utf8Path(m_scenePath).parent_path();
                     if (!sceneDir.empty()) texPath = sceneDir / texPath;
                 }
                 eg::ImageData image;

@@ -211,6 +211,24 @@ void TestRecentScenes()
     eg::editor::RecentScenes loaded;
     Check(loaded.Load(storage) && loaded.Paths() == recent.Paths(),
           "recent scene list persists and reloads from disk");
+
+    // Non-ASCII folder names (Arabic, UTF-8 bytes D9 85 D8 AD D8 B1 D9 83
+    // D9 8A) must round-trip as UTF-8. The old ANSI storage called
+    // path.string(), which throws for characters outside the system code
+    // page and crashed the editor right after a dialog save.
+    const auto arabicDir = root / eg::Utf8Path("\xD9\x85\xD8\xAD\xD8\xB1\xD9\x83\xD9\x8A");
+    std::filesystem::create_directories(arabicDir);
+    const auto arabicScene = arabicDir / "scene.egscene";
+    std::ofstream(arabicScene) << "{}";
+    eg::editor::RecentScenes arabicRecent;
+    Check(arabicRecent.Record(arabicScene, storage),
+          "scene in a non-ASCII folder is recorded without throwing");
+    Check(!arabicRecent.Paths().empty() &&
+              arabicRecent.Paths().front() == eg::PathToUtf8(arabicScene),
+          "recent scene path is stored as UTF-8");
+    eg::editor::RecentScenes arabicLoaded;
+    Check(arabicLoaded.Load(storage) && arabicLoaded.Paths() == arabicRecent.Paths(),
+          "non-ASCII recent scene path reloads from disk");
     std::filesystem::remove_all(root);
 }
 

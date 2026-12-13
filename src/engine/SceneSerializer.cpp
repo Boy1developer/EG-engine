@@ -1,4 +1,5 @@
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
 #include <algorithm>
@@ -1485,13 +1486,13 @@ bool SaveMaterial(const MaterialDocument& material, const std::filesystem::path&
     if (!SerializeMaterial(material, contents, error)) return false;
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (!stream) {
-        SetError(error, "Could not open material file for writing: " + path.string());
+        SetError(error, "Could not open material file for writing: " + PathToUtf8(path));
         return false;
     }
     stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
     stream.flush();
     if (!stream) {
-        SetError(error, "Failed while writing material file: " + path.string());
+        SetError(error, "Failed while writing material file: " + PathToUtf8(path));
         return false;
     }
     if (error != nullptr) error->clear();
@@ -1510,12 +1511,12 @@ bool LoadMaterial(const std::filesystem::path& path, MaterialDocument& material,
     }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        SetError(error, "Could not open material file: " + path.string());
+        SetError(error, "Could not open material file: " + PathToUtf8(path));
         return false;
     }
     std::string contents((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (stream.bad()) {
-        SetError(error, "Failed while reading material file: " + path.string());
+        SetError(error, "Failed while reading material file: " + PathToUtf8(path));
         return false;
     }
     return DeserializeMaterial(contents, material, error);
@@ -1605,7 +1606,7 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
     {
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
         if (!stream) {
-            SetError(error, "Could not open temporary scene file for writing: " + temporary.string());
+            SetError(error, "Could not open temporary scene file for writing: " + PathToUtf8(temporary));
             return false;
         }
         stream.write(document.data(), static_cast<std::streamsize>(document.size()));
@@ -1614,7 +1615,7 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
             stream.close();
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            SetError(error, "Failed to write the scene file: " + temporary.string());
+            SetError(error, "Failed to write the scene file: " + PathToUtf8(temporary));
             return false;
         }
     }
@@ -1656,12 +1657,12 @@ bool LoadScene(const std::filesystem::path& path, Scene& scene, std::string* err
     }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        SetError(error, "Could not open scene file: " + path.string());
+        SetError(error, "Could not open scene file: " + PathToUtf8(path));
         return false;
     }
     std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (stream.bad()) {
-        SetError(error, "Failed while reading the scene file: " + path.string());
+        SetError(error, "Failed while reading the scene file: " + PathToUtf8(path));
         return false;
     }
     return DeserializeScene(document, scene, error);
