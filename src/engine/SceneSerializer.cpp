@@ -1562,6 +1562,40 @@ bool PackOrmImage(const ImageData* ao, const ImageData* roughness, const ImageDa
     return true;
 }
 
+std::optional<std::uint64_t> PeekSceneFormatVersion(const std::string_view input)
+{
+    JsonValue root;
+    std::string parseError;
+    if (!JsonParser(input).Parse(root, parseError))
+        return std::nullopt;
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr)
+        return std::nullopt;
+    const JsonValue* versionValue = Find(*object, "version");
+    if (versionValue == nullptr)
+        return std::nullopt;
+    const auto* version = std::get_if<double>(&versionValue->value);
+    if (version == nullptr || !std::isfinite(*version) || std::floor(*version) != *version ||
+        *version < 0.0)
+        return std::nullopt;
+    return static_cast<std::uint64_t>(*version);
+}
+
+std::optional<std::uint64_t> ReadSceneFormatVersion(const std::filesystem::path& path)
+{
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError || fileSize > kMaximumDocumentBytes)
+        return std::nullopt;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream)
+        return std::nullopt;
+    std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    if (stream.bad())
+        return std::nullopt;
+    return PeekSceneFormatVersion(document);
+}
+
 bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::string* error)
 {
     std::string document;

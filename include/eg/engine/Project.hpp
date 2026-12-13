@@ -4,12 +4,17 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace eg {
 
 // Manifest format written by this build. The loader refuses newer versions.
 inline constexpr std::uint32_t kCurrentProjectFormatVersion = 1;
+
+// Engine version stamped into new manifests. Matches project(VERSION) in
+// CMakeLists.txt; bump both together.
+inline constexpr std::string_view kEngineVersion = "0.1.0";
 
 // In-memory project: the data stored in the .egproj manifest plus the
 // on-disk locations it was loaded from / will be saved to. Paths inside

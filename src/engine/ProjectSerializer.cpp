@@ -1,9 +1,12 @@
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/SceneSerializer.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -386,6 +389,67 @@ bool NormalizeScenes(const std::vector<std::string>& scenes,
     return true;
 }
 
+std::string UtcNowIso8601()
+{
+    using namespace std::chrono;
+    const auto totalSeconds =
+        duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    const long long days = totalSeconds / 86400;
+    const long long daySeconds = totalSeconds % 86400;
+    // Civil-from-days conversion (Howard Hinnant's public-domain algorithm).
+    const long long z = days + 719468;
+    const long long era = z / 146097;
+    const long long dayOfEra = z - era * 146097;
+    const long long yearOfEra =
+        (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
+    long long year = yearOfEra + era * 400;
+    const long long dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+    const long long monthPrime = (5 * dayOfYear + 2) / 153;
+    const long long day = dayOfYear - (153 * monthPrime + 2) / 5 + 1;
+    const long long month = monthPrime < 10 ? monthPrime + 3 : monthPrime - 9;
+    year += (month <= 2) ? 1 : 0;
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", year,
+                  month, day, daySeconds / 3600, (daySeconds % 3600) / 60, daySeconds % 60);
+    return buffer;
+}
+
+std::string RebasingReference(const std::string& reference,
+                              const std::filesystem::path& sceneDirectory,
+                              const std::filesystem::path& projectRoot)
+{
+    if (reference.empty())
+        return reference;
+    const std::filesystem::path stored = Utf8Path(reference);
+    const std::filesystem::path absolute =
+        stored.is_absolute() ? stored : sceneDirectory / stored;
+    const std::optional<std::string> relative =
+        MakeProjectRelativePath(projectRoot, absolute);
+    return relative.has_value() ? *relative : reference;
+}
+
+void RebaseMaterialPaths(Material& material, const std::filesystem::path& sceneDirectory,
+                         const std::filesystem::path& projectRoot)
+{
+    constexpr std::string Material::* pathFields[] = {
+        &Material::albedoMap, &Material::normalMap, &Material::ormMap, &Material::roughnessMap,
+        &Material::metallicMap, &Material::aoMap, &Material::emissiveMap, &Material::sourceFile,
+        &Material::specularMap, &Material::heightMap, &Material::detailMaskMap,
+        &Material::detailAlbedoMap, &Material::detailNormalMap, &Material::clearCoatMaskMap,
+        &Material::clearCoatRoughnessMap};
+    for (const std::string Material::* field : pathFields)
+        material.*field = RebasingReference(material.*field, sceneDirectory, projectRoot);
+}
+
+void RebaseObjectPaths(SceneObject& object, const std::filesystem::path& sceneDirectory,
+                       const std::filesystem::path& projectRoot)
+{
+    object.modelPath = RebasingReference(object.modelPath, sceneDirectory, projectRoot);
+    RebaseMaterialPaths(object.material, sceneDirectory, projectRoot);
+    for (Material& slot : object.materialSlots)
+        RebaseMaterialPaths(slot, sceneDirectory, projectRoot);
+}
+
 } // namespace
 
 bool SerializeProject(const Project& project, std::string& output, std::string* error)
@@ -593,6 +657,66 @@ bool DeserializeProject(const std::string_view input, Project& project, std::str
     return true;
 }
 
+bool CreateProject(const std::filesystem::path& folderPath, Project& project, std::string* error)
+{
+    if (folderPath.empty()) {
+        SetError(error, "Project folder path is empty.");
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::path folder = std::filesystem::absolute(folderPath, ec).lexically_normal();
+    if (ec)
+        folder = folderPath;
+    const std::string folderName = PathToUtf8(folder.filename());
+    if (!IsSafeProjectFileName(folderName)) {
+        SetError(error, "Project folder name '" + folderName + "' is not a safe file name.");
+        return false;
+    }
+
+    if (std::filesystem::exists(folder, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+            if (!ec && entry.path().extension() == ".egproj") {
+                SetError(error, "Folder already contains a project manifest: " +
+                                    PathToUtf8(entry.path()));
+                return false;
+            }
+        }
+        ec.clear();
+    }
+
+    const std::filesystem::path subfolders[] = {folder / "scenes", folder / "assets" / "models",
+                                                folder / "assets" / "materials",
+                                                folder / "settings"};
+    for (const auto& subfolder : subfolders) {
+        std::filesystem::create_directories(subfolder, ec);
+        if (ec) {
+            SetError(error, "Could not create project folder " + PathToUtf8(subfolder) + ": " +
+                                ec.message());
+            return false;
+        }
+    }
+
+    const Scene emptyScene;
+    if (!SaveScene(emptyScene, folder / "scenes" / "Main.egscene", error))
+        return false;
+
+    Project created;
+    created.rootPath = folder;
+    created.manifestPath = folder / Utf8Path(folderName + ".egproj");
+    created.name = folderName;
+    created.engineVersion = std::string(kEngineVersion);
+    created.created = UtcNowIso8601();
+    created.modified = created.created;
+    created.startupScene = "scenes/Main.egscene";
+    created.scenes = {"scenes/Main.egscene"};
+    if (!SaveProject(created, error))
+        return false;
+
+    project = std::move(created);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
 bool SaveProject(const Project& project, std::string* error)
 {
     if (project.manifestPath.empty()) {
@@ -704,6 +828,15 @@ bool LoadProject(const std::filesystem::path& manifestPath, Project& project, st
     project = std::move(loaded);
     if (error != nullptr) error->clear();
     return true;
+}
+
+void RebaseScenePathsToProjectRoot(Scene& scene, const std::filesystem::path& sceneDirectory,
+                                   const std::filesystem::path& projectRoot)
+{
+    for (SceneObject& object : scene.Objects())
+        RebaseObjectPaths(object, sceneDirectory, projectRoot);
+    for (ObjectTemplate& objectTemplate : scene.Templates())
+        RebaseObjectPaths(objectTemplate.prototype, sceneDirectory, projectRoot);
 }
 
 } // namespace eg

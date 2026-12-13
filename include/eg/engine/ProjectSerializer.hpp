@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/Project.hpp>
+#include <eg/engine/Scene.hpp>
 
 #include <filesystem>
 #include <string>
@@ -23,5 +24,20 @@ bool SaveProject(const Project& project, std::string* error = nullptr);
 // Loads and validates a manifest, filling in rootPath and manifestPath.
 bool LoadProject(const std::filesystem::path& manifestPath, Project& project,
                  std::string* error = nullptr);
+
+// Creates a new project inside folderPath (which may not exist yet): the
+// standard layout (scenes/, assets/models/, assets/materials/, settings/),
+// an empty startup scene, and a manifest named after the folder. Refused
+// when the folder already contains a .egproj manifest.
+bool CreateProject(const std::filesystem::path& folderPath, Project& project,
+                   std::string* error = nullptr);
+
+// Rewrites a scene's stored path references (model paths, material texture
+// paths, material source files, including library master prototypes) from
+// scene-relative to project-relative form by resolving each reference
+// against sceneDirectory and re-expressing it against projectRoot.
+// References that land outside the project are left unchanged.
+void RebaseScenePathsToProjectRoot(Scene& scene, const std::filesystem::path& sceneDirectory,
+                                   const std::filesystem::path& projectRoot);
 
 } // namespace eg

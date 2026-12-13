@@ -7,6 +7,7 @@
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
 #include <eg/engine/Project.hpp>
+#include <eg/engine/ProjectCopy.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/RuntimeSession.hpp>
@@ -1767,6 +1768,133 @@ void TestProjectSystem()
               NearlyEqual(roundTrippedSun.directionalLight.intensity, 2.5F) &&
               !roundTrippedSun.castShadow,
           "light settings survive the legacy rewrite");
+
+    // Phase 3 engine operations: scene-version peeking, project creation,
+    // folder copying for Save As, and legacy path rebasing.
+    Check(eg::PeekSceneFormatVersion(versionNine) == std::optional<std::uint64_t>{9},
+          "the current scene version peeks as 9");
+    Check(eg::PeekSceneFormatVersion(versionEight) == std::optional<std::uint64_t>{8},
+          "a legacy scene version peeks as 8");
+    Check(!eg::PeekSceneFormatVersion("not json").has_value(), "garbage has no scene version");
+    Check(!eg::PeekSceneFormatVersion(R"({"format":"eg-engine-scene"})").has_value(),
+          "a missing version has no scene version");
+
+    const std::filesystem::path phase3Root =
+        std::filesystem::temp_directory_path() / "eg_project_phase3";
+    std::filesystem::remove_all(phase3Root, ignored);
+    const std::filesystem::path newProjectFolder = phase3Root / "MyGame";
+    eg::Project created;
+    Check(eg::CreateProject(newProjectFolder, created, &error),
+          "a project layout can be created: " + error);
+    Check(std::filesystem::is_directory(newProjectFolder / "scenes") &&
+              std::filesystem::is_directory(newProjectFolder / "assets" / "models") &&
+              std::filesystem::is_directory(newProjectFolder / "assets" / "materials") &&
+              std::filesystem::is_directory(newProjectFolder / "settings"),
+          "project creation makes the standard folders");
+    Check(created.DisplayName() == "MyGame", "the created project is named after its folder");
+    Check(created.startupScene == "scenes/Main.egscene" && created.scenes.size() == 1U,
+          "the created project registers its startup scene");
+    Check(created.created.size() == 20U && created.created[4] == '-' &&
+              created.created[10] == 'T' && created.created.back() == 'Z',
+          "creation stamps an ISO-8601 UTC timestamp");
+    eg::Project createdLoaded;
+    Check(eg::LoadProject(created.manifestPath, createdLoaded, &error),
+          "the created project loads back: " + error);
+    eg::Scene emptyStartup;
+    Check(eg::LoadScene(newProjectFolder / "scenes" / "Main.egscene", emptyStartup, &error) &&
+              emptyStartup.Objects().empty(),
+          "the created startup scene is a loadable empty scene: " + error);
+    eg::Project duplicateProject;
+    Check(!eg::CreateProject(newProjectFolder, duplicateProject, &error),
+          "creating a project over an existing manifest is refused");
+
+    {
+        std::ofstream note(newProjectFolder / "assets" / "models" / "note.txt",
+                           std::ios::binary);
+        note << "hello";
+        std::filesystem::create_directories(newProjectFolder / ".egcache", ignored);
+        std::ofstream junk(newProjectFolder / ".egcache" / "junk.bin", std::ios::binary);
+        junk << "junk";
+        std::filesystem::create_directories(newProjectFolder / "keepme", ignored);
+        std::ofstream keep(newProjectFolder / "keepme" / "x.txt", std::ios::binary);
+        keep << "keep";
+    }
+    const std::filesystem::path copyFolder = phase3Root / "MyGame Copy";
+    Check(eg::CopyProjectFolder(newProjectFolder, copyFolder, &error),
+          "a project folder copies to a new location: " + error);
+    Check(std::filesystem::exists(copyFolder / "assets" / "models" / "note.txt"),
+          "the copy includes assets");
+    Check(std::filesystem::exists(copyFolder / "keepme" / "x.txt"),
+          "the copy includes unknown folders");
+    Check(!std::filesystem::exists(copyFolder / ".egcache"),
+          "the copy excludes the .egcache folder");
+    std::filesystem::path stagingPath = copyFolder;
+    stagingPath += ".staging";
+    Check(!std::filesystem::exists(stagingPath),
+          "no staging folder is left behind after copying");
+    eg::Project copied;
+    Check(eg::LoadProject(copyFolder / "MyGame.egproj", copied, &error) &&
+              copied.scenes == created.scenes,
+          "the copied project opens with the same scenes: " + error);
+    const std::filesystem::path movedFolder = phase3Root / "Moved";
+    std::filesystem::rename(copyFolder, movedFolder, ignored);
+    eg::Project moved;
+    Check(eg::LoadProject(movedFolder / "MyGame.egproj", moved, &error) &&
+              moved.startupScene == "scenes/Main.egscene",
+          "a moved project still opens: " + error);
+    Check(!eg::CopyProjectFolder(newProjectFolder, newProjectFolder / "inside", &error),
+          "copying a project into itself is rejected");
+    Check(!eg::CopyProjectFolder(newProjectFolder, newProjectFolder, &error),
+          "copying a project onto itself is rejected");
+    const std::filesystem::path occupiedFolder = phase3Root / "Occupied";
+    std::filesystem::create_directories(occupiedFolder, ignored);
+    {
+        std::ofstream blocker(occupiedFolder / "file.txt", std::ios::binary);
+        blocker << "x";
+    }
+    Check(!eg::CopyProjectFolder(newProjectFolder, occupiedFolder, &error),
+          "copying onto a non-empty folder is rejected");
+    Check(std::filesystem::exists(occupiedFolder / "file.txt"),
+          "a rejected copy leaves the destination untouched");
+    Check(std::filesystem::exists(newProjectFolder / "assets" / "models" / "note.txt"),
+          "copying leaves the source project untouched");
+
+    eg::Scene legacyPaths;
+    const std::uint64_t legacyCubeId = legacyPaths.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* legacyCube = legacyPaths.FindObject(legacyCubeId);
+    legacyCube->modelPath = "..\\assets\\models\\quad.fbx";
+    legacyCube->material.albedoMap = "../assets/models/textures/brick.png";
+    legacyCube->material.sourceFile = "assets/materials/wood.egmat";
+    const std::uint64_t legacyMaster = legacyPaths.FindOrCreateTemplate(*legacyCube);
+    legacyCube->templateId = legacyMaster;
+    const std::uint64_t legacyModelId = legacyPaths.AddObject(eg::ObjectType::Model).id;
+    eg::SceneObject* legacyModel = legacyPaths.FindObject(legacyModelId);
+    legacyModel->materialSlots.push_back(eg::Material{});
+    const std::filesystem::path outsideFile =
+        std::filesystem::temp_directory_path() / "eg_outside_material.egmat";
+    legacyModel->materialSlots[0].sourceFile = eg::PathToUtf8(outsideFile);
+    legacyModel->materialSlots[0].normalMap = "../assets/models/textures/normal.png";
+
+    eg::RebaseScenePathsToProjectRoot(legacyPaths, newProjectFolder / "scenes",
+                                      newProjectFolder);
+    const eg::SceneObject* rebasedCube = legacyPaths.FindObject(legacyCubeId);
+    Check(rebasedCube->modelPath == "assets/models/quad.fbx",
+          "scene-relative model paths rebase to the project root");
+    Check(rebasedCube->material.albedoMap == "assets/models/textures/brick.png",
+          "scene-relative texture paths rebase to the project root");
+    Check(rebasedCube->material.sourceFile == "scenes/assets/materials/wood.egmat",
+          "scene-relative material paths rebase without changing the target file");
+    const eg::ObjectTemplate* legacyTemplate = legacyPaths.FindTemplate(legacyMaster);
+    Check(legacyTemplate != nullptr &&
+              legacyTemplate->prototype.material.albedoMap ==
+                  "assets/models/textures/brick.png",
+          "library master paths rebase too");
+    const eg::SceneObject* rebasedModel = legacyPaths.FindObject(legacyModelId);
+    Check(rebasedModel->materialSlots[0].sourceFile == eg::PathToUtf8(outsideFile),
+          "references outside the project are left untouched by rebasing");
+    Check(rebasedModel->materialSlots[0].normalMap == "assets/models/textures/normal.png",
+          "model material slot paths rebase too");
+    std::filesystem::remove_all(phase3Root, ignored);
 }
 
 } // namespace
