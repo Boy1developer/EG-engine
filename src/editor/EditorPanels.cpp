@@ -43,6 +43,7 @@ constexpr FileDialogFilter kMaterialFilters[] = {
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
+constexpr FileDialogFilter kSceneSaveFilters[] = {{L"EG Engine Scenes", L"*.egscene"}};
 
 // Whether directional light objects appear in the Objects list. Flip to
 // hide their rows (lights stay editable from the Add Light window and the
@@ -334,6 +335,17 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
         return;
     const FileDialogPurpose purpose = m_pendingFileDialogs.front();
     m_pendingFileDialogs.pop_front();
+    if (purpose == FileDialogPurpose::SaveLooseScene) {
+        std::string leaf = eg::PathToUtf8(Utf8Path(m_scenePath).filename());
+        if (leaf.empty())
+            leaf = "scene.egscene";
+        m_projectDialogResult = FileDialogResult{
+            purpose,
+            SaveFileDialog(ownerWindow, L"Save Scene",
+                           std::span<const FileDialogFilter>(kSceneSaveFilters),
+                           Utf8ToWide(leaf))};
+        return;
+    }
     if (purpose == FileDialogPurpose::NewProjectFolder ||
         purpose == FileDialogPurpose::OpenProjectFile ||
         purpose == FileDialogPurpose::SaveAsFolder ||
@@ -513,7 +525,7 @@ void EditorPanels::ProcessProjectDialogResults(Scene& scene, eg::render::IRender
         return;
     FileDialogResult result = std::move(*m_projectDialogResult);
     m_projectDialogResult.reset();
-    if (!result.path.has_value())
+    if (!result.path.has_value() && result.purpose != FileDialogPurpose::SaveLooseScene)
         return;
     switch (result.purpose) {
     case FileDialogPurpose::OpenProjectFile:
@@ -537,6 +549,52 @@ void EditorPanels::ProcessProjectDialogResults(Scene& scene, eg::render::IRender
     case FileDialogPurpose::ConvertProjectFolder:
         StageConvertLooseScene(*result.path, scene);
         break;
+    case FileDialogPurpose::SaveLooseScene: {
+        const auto cancelSaveDialogForSwitch = [&]() {
+            m_saveDialogForSwitch = false;
+            m_pendingSwitch.reset();
+            m_switchDecision = SwitchDecision::Pending;
+            m_unsavedPromptRequested = false;
+            m_unsavedPromptShown = false;
+        };
+        if (!result.path.has_value()) {
+            if (m_saveDialogForSwitch) {
+                cancelSaveDialogForSwitch();
+                SetStatus("Save cancelled - switch cancelled");
+            } else {
+                SetStatus("Save cancelled");
+            }
+            break;
+        }
+        std::string error;
+        if (!SaveScene(scene, *result.path, &error)) {
+            SetStatus(error);
+            if (m_saveDialogForSwitch)
+                cancelSaveDialogForSwitch();
+            break;
+        }
+        m_looseSceneAbsolutePath = *result.path;
+        std::snprintf(m_scenePath, sizeof(m_scenePath), "%s",
+                      eg::PathToUtf8(*result.path).c_str());
+        NoteSceneSaved(scene);
+        m_openSceneVersion = 9;
+        {
+            const auto storage = RecentScenesStoragePath();
+            if (!storage.empty())
+                m_recentScenes.Record(*result.path, storage);
+        }
+        SetStatus("Saved " + eg::PathToUtf8(*result.path));
+        if (m_saveDialogForSwitch) {
+            m_saveDialogForSwitch = false;
+            PendingProjectSwitch pending = std::move(*m_pendingSwitch);
+            m_pendingSwitch.reset();
+            m_switchDecision = SwitchDecision::Pending;
+            m_unsavedPromptRequested = false;
+            m_unsavedPromptShown = false;
+            FinalizeSwitch(std::move(pending), scene, renderer, ownerWindow);
+        }
+        break;
+    }
     default:
         break;
     }
@@ -556,10 +614,20 @@ void EditorPanels::ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& ren
         SetStatus("Switch cancelled");
         return;
     }
-    if (decision == SwitchDecision::Save && !SaveCurrentSceneAndProject(scene)) {
-        // The save already reported why it failed; stay on the current scene.
-        m_pendingSwitch.reset();
-        return;
+    if (decision == SwitchDecision::Save) {
+        if (!m_hasProject &&
+            (m_looseSceneAbsolutePath.empty() || m_scenePath[0] == '\0')) {
+            // First save: pick a location first, then resume the switch.
+            m_saveDialogForSwitch = true;
+            m_switchDecision = SwitchDecision::Pending;
+            QueueFileDialog(FileDialogPurpose::SaveLooseScene);
+            return;
+        }
+        if (!SaveCurrentSceneAndProject(scene)) {
+            // The save already reported why it failed; stay on the current scene.
+            m_pendingSwitch.reset();
+            return;
+        }
     }
     PendingProjectSwitch pending = std::move(*m_pendingSwitch);
     m_pendingSwitch.reset();
@@ -569,6 +637,8 @@ void EditorPanels::ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& ren
 void EditorPanels::DrawUnsavedChangesPrompt()
 {
     if (!m_pendingSwitch.has_value() || m_switchDecision != SwitchDecision::Pending)
+        return;
+    if (m_saveDialogForSwitch)
         return;
     if (!m_unsavedPromptRequested) {
         ImGui::OpenPopup("UnsavedChanges");
@@ -632,6 +702,12 @@ bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
             return false;
         }
         NoteSceneSaved(scene);
+        {
+            std::error_code ec;
+            const std::filesystem::path savedPath =
+                std::filesystem::absolute(Utf8Path(m_scenePath), ec);
+            m_looseSceneAbsolutePath = ec ? Utf8Path(m_scenePath) : savedPath;
+        }
         m_openSceneVersion =
             ReadSceneFormatVersion(std::filesystem::path(std::string(m_scenePath))).value_or(9);
         SetStatus(std::string("Saved ") + m_scenePath);
@@ -1165,6 +1241,14 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_N);
 
     const auto doSave = [&]() {
+        // First save of a scene that has no file yet: let the user pick where
+        // it lives. Later saves go straight back to that path.
+        if (!m_hasProject &&
+            (m_looseSceneAbsolutePath.empty() || m_scenePath[0] == '\0')) {
+            QueueFileDialog(FileDialogPurpose::SaveLooseScene);
+            SetStatus("Choose where to save the scene");
+            return;
+        }
         if (SaveCurrentSceneAndProject(scene) && !m_hasProject)
             recordRecentScene();
     };

@@ -54,6 +54,7 @@ enum class FileDialogPurpose {
     OpenProjectFile,
     SaveAsFolder,
     ConvertProjectFolder,
+    SaveLooseScene,
 };
 
 struct FileDialogResult {
@@ -190,6 +191,7 @@ private:
     SwitchDecision m_switchDecision = SwitchDecision::Pending;
     bool m_unsavedPromptRequested = false;
     bool m_unsavedPromptShown = false;
+    bool m_saveDialogForSwitch = false;
     std::uintptr_t m_ownerWindow = 0;
     RecentProjects m_recentProjects;
     bool m_recentProjectsLoaded = false;
