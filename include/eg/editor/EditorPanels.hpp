@@ -8,6 +8,7 @@
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/ModelCache.hpp>
 #include <eg/editor/ModelImportDialog.hpp>
+#include <eg/editor/RecentProjects.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -116,7 +117,9 @@ private:
     void PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
                        eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
     void DetachProject();
-    void UpdateWindowTitle(std::uintptr_t ownerWindow);
+    void UpdateWindowTitle(std::uintptr_t ownerWindow, bool dirty);
+    void EnsureRecentProjectsLoaded();
+    void RecordRecentProject(const std::filesystem::path& manifestPath);
     std::filesystem::path CurrentSceneDirectory() const;
     std::filesystem::path AssetBaseDirectory() const;
     void ApplyMaterialDialogResults(Scene& scene);
@@ -179,6 +182,10 @@ private:
     bool m_unsavedPromptRequested = false;
     bool m_unsavedPromptShown = false;
     std::uintptr_t m_ownerWindow = 0;
+    RecentProjects m_recentProjects;
+    bool m_recentProjectsLoaded = false;
+    bool m_frameDirty = false;
+    std::string m_lastWindowTitle;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
     float m_selectionStartX = 0.0F;

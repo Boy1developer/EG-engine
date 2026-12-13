@@ -204,6 +204,14 @@ std::filesystem::path RecentScenesStoragePath()
     return std::filesystem::path(appData) / "EGEngine" / "recent-scenes.txt";
 }
 
+std::filesystem::path RecentProjectsStoragePath()
+{
+    const char* appData = std::getenv("APPDATA");
+    if (appData == nullptr || appData[0] == '\0')
+        return {};
+    return std::filesystem::path(appData) / "EGEngine" / "recent-projects.txt";
+}
+
 float DrawSplitter(const char* id, const ImVec2 size, const bool vertical)
 {
     ImGui::InvisibleButton(id, size);
@@ -811,10 +819,8 @@ void EditorPanels::ApplyProjectSwitch(eg::Project&& project, Scene&& loadedScene
         ResolveProjectPath(m_project.rootPath, sceneRelative).value_or(std::filesystem::path{});
     NoteSceneSaved(scene);
     std::snprintf(m_scenePath, sizeof(m_scenePath), "%s", sceneRelative.c_str());
-    const auto storage = RecentScenesStoragePath();
-    if (!storage.empty())
-        m_recentScenes.Record(m_project.manifestPath, storage);
-    UpdateWindowTitle(ownerWindow);
+    RecordRecentProject(m_project.manifestPath);
+    UpdateWindowTitle(ownerWindow, false);
     SetStatus("Opened project '" + m_project.DisplayName() + "'");
 }
 
@@ -859,10 +865,8 @@ void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& sce
     m_currentSceneAbsolutePath =
         ResolveProjectPath(m_project.rootPath, m_currentSceneRelative)
             .value_or(std::filesystem::path{});
-    const auto storage = RecentScenesStoragePath();
-    if (!storage.empty())
-        m_recentScenes.Record(m_project.manifestPath, storage);
-    UpdateWindowTitle(ownerWindow);
+    RecordRecentProject(m_project.manifestPath);
+    UpdateWindowTitle(ownerWindow, false);
     SetStatus("Saved project copy to " + eg::PathToUtf8(folder));
 }
 
@@ -871,19 +875,41 @@ void EditorPanels::DetachProject()
     m_hasProject = false;
     m_currentSceneRelative.clear();
     m_currentSceneAbsolutePath.clear();
-    UpdateWindowTitle(m_ownerWindow);
+    UpdateWindowTitle(m_ownerWindow, false);
 }
 
-void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow)
+void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const bool dirty)
 {
+    std::string title =
+        m_hasProject ? ("EG Engine - " + m_project.DisplayName()) : "EG Engine";
+    if (dirty)
+        title += " *";
+    if (title == m_lastWindowTitle)
+        return;
+    m_lastWindowTitle = title;
 #ifdef _WIN32
-    const std::wstring title =
-        m_hasProject ? (L"EG Engine - " + Utf8ToWide(m_project.DisplayName()))
-                     : std::wstring(L"EG Engine");
-    SetWindowTextW(reinterpret_cast<HWND>(ownerWindow), title.c_str());
+    SetWindowTextW(reinterpret_cast<HWND>(ownerWindow), Utf8ToWide(title).c_str());
 #else
     (void)ownerWindow;
 #endif
+}
+
+void EditorPanels::EnsureRecentProjectsLoaded()
+{
+    if (m_recentProjectsLoaded)
+        return;
+    const auto storage = RecentProjectsStoragePath();
+    if (!storage.empty())
+        m_recentProjects.Load(storage);
+    m_recentProjectsLoaded = true;
+}
+
+void EditorPanels::RecordRecentProject(const std::filesystem::path& manifestPath)
+{
+    EnsureRecentProjectsLoaded();
+    const auto storage = RecentProjectsStoragePath();
+    if (!storage.empty())
+        m_recentProjects.Record(manifestPath, storage);
 }
 
 std::filesystem::path EditorPanels::CurrentSceneDirectory() const
@@ -934,6 +960,8 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings;
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
+    m_frameDirty = IsSceneDirty(scene);
+    UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene);
     DrawUnsavedChangesPrompt();
     m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
@@ -1017,6 +1045,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         if (!storage.empty()) m_recentScenes.Load(storage);
         m_recentScenesLoaded = true;
     }
+    EnsureRecentProjectsLoaded();
     const auto recordRecentScene = [this]() {
         const auto storage = RecentScenesStoragePath();
         if (!storage.empty()) m_recentScenes.Record(m_scenePath, storage);
@@ -1024,24 +1053,29 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
         !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
-    const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
-    const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
+    const bool saveShortcut =
+        shortcutAllowed && command && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S);
+    const bool saveAsShortcut =
+        shortcutAllowed && command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S);
+    const bool openShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
+    const bool newProjectShortcut =
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_N);
 
-    const float scenePathWidth = std::clamp(ImGui::GetContentRegionAvail().x * 0.24F,
-                                             128.0F, 250.0F);
-    ToolbarFlow toolbar;
-    ImGui::SetNextItemWidth(scenePathWidth);
-    ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
-    toolbar.Record();
-    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-    toolbar.Place(52.0F);
-    if (ImGui::Button("Save") || saveShortcut) {
+    const auto doSave = [&]() {
         if (SaveCurrentSceneAndProject(scene) && !m_hasProject)
             recordRecentScene();
-    }
-    toolbar.Record();
-    toolbar.Place(52.0F);
-    if ((ImGui::Button("Load") || loadShortcut) && m_scenePath[0] != '\0') {
+    };
+    const auto doSaveAs = [&]() {
+        if (m_hasProject)
+            QueueFileDialog(FileDialogPurpose::SaveAsFolder);
+        else
+            SetStatus("Open a project before using Save As.");
+    };
+    const auto doOpenProject = [&]() { QueueFileDialog(FileDialogPurpose::OpenProjectFile); };
+    const auto doNewProject = [&]() { QueueFileDialog(FileDialogPurpose::NewProjectFolder); };
+    const auto doLoad = [&]() {
+        if (m_scenePath[0] == '\0')
+            return;
         const std::filesystem::path requested = Utf8Path(m_scenePath);
         if (HasProjectManifestExtension(requested)) {
             StageOpenProject(requested, scene);
@@ -1068,10 +1102,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         } else {
             SetStatus(m_status);
         }
-    }
-    toolbar.Record();
-    toolbar.Place(96.0F);
-    if (ImGui::Button("New Scene")) {
+    };
+    const auto doNewScene = [&]() {
         if (m_hasProject) {
             PendingProjectSwitch pending;
             pending.kind = PendingProjectSwitch::Kind::NewSceneInProject;
@@ -1089,57 +1121,93 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             m_openSceneVersion = 9;
             SetStatus("New scene");
         }
-    }
-    toolbar.Record();
-    const auto projectButtonWidth = [](const char* label) {
-        return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F + 6.0F;
     };
-    toolbar.Place(projectButtonWidth("New Project"));
-    if (ImGui::Button("New Project"))
-        QueueFileDialog(FileDialogPurpose::NewProjectFolder);
-    toolbar.Record();
-    toolbar.Place(projectButtonWidth("Open Project"));
-    if (ImGui::Button("Open Project"))
-        QueueFileDialog(FileDialogPurpose::OpenProjectFile);
-    toolbar.Record();
-    toolbar.Place(projectButtonWidth("Save As"));
-    if (ImGui::Button("Save As")) {
-        if (m_hasProject)
-            QueueFileDialog(FileDialogPurpose::SaveAsFolder);
-        else
-            SetStatus("Open a project before using Save As.");
+    if (saveShortcut)
+        doSave();
+    if (saveAsShortcut)
+        doSaveAs();
+    if (openShortcut)
+        doOpenProject();
+    if (newProjectShortcut)
+        doNewProject();
+
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const auto buttonWidth = [](const char* label) {
+        return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
+    };
+    const float wLoad = buttonWidth("Load");
+    const float wNewSceneBtn = buttonWidth("New Scene");
+    const float wNewProjectBtn = buttonWidth("New Project");
+    const float wOpenProjectBtn = buttonWidth("Open Project");
+    const float wSaveAsBtn = buttonWidth("Save As");
+    const float wSaveBtn = buttonWidth("Save");
+    const float rightGroupWidth =
+        wNewSceneBtn + wNewProjectBtn + wOpenProjectBtn + wSaveAsBtn + wSaveBtn + spacing * 4.0F;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float sceneFieldWidth = std::clamp(available * 0.24F, 128.0F, 250.0F);
+    float comboWidth = std::clamp(available * 0.23F, 160.0F, 300.0F);
+    bool collapseRightGroup = false;
+    if (sceneFieldWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
+        available) {
+        comboWidth =
+            std::max(140.0F, available - sceneFieldWidth - wLoad - spacing * 4.0F - rightGroupWidth);
+        if (sceneFieldWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
+            available)
+            collapseRightGroup = true;
     }
-    toolbar.Record();
-    toolbar.Place(132.0F);
-    const bool recentScenesOpen = ImGui::BeginCombo("Recent", "Recent scenes");
-    toolbar.Record();
-    if (recentScenesOpen) {
-        for (const std::string& path : m_recentScenes.Paths()) {
-            const bool selected = path == m_scenePath;
-            if (ImGui::Selectable(path.c_str(), selected)) {
-                if (HasProjectManifestExtension(Utf8Path(path))) {
-                    StageOpenProject(Utf8Path(path), scene);
-                } else {
-                    if (m_hasProject)
-                        DetachProject();
-                    std::snprintf(m_scenePath, sizeof(m_scenePath), "%s", path.c_str());
-                    if (LoadScene(m_scenePath, scene, &m_status)) {
-                        m_history.Clear();
-                        m_selectedObjectId = 0;
-                        m_selectedObjectIds.clear();
-                        NoteSceneSaved(scene);
-                        m_openSceneVersion =
-                            ReadSceneFormatVersion(Utf8Path(path)).value_or(9);
-                        SetStatus(std::string("Loaded ") + m_scenePath);
-                    } else {
-                        SetStatus(m_status);
-                    }
-                }
-            }
+    const float rightWidth = collapseRightGroup ? buttonWidth("...") : rightGroupWidth;
+    ImGui::SetNextItemWidth(sceneFieldWidth);
+    ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    if (ImGui::Button("Load", ImVec2(wLoad, 0.0F)))
+        doLoad();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(comboWidth);
+    const std::string comboPreview = m_hasProject ? m_project.DisplayName() : "Recent projects";
+    if (ImGui::BeginCombo("##ProjectSwitcher", comboPreview.c_str())) {
+        for (const std::filesystem::path& recent : m_recentProjects.Paths()) {
+            const bool selected = m_hasProject && recent == m_project.manifestPath;
+            if (ImGui::Selectable(eg::PathToUtf8(recent.stem()).c_str(), selected))
+                StageOpenProject(recent, scene);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", eg::PathToUtf8(recent).c_str());
         }
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - rightWidth);
+    if (!collapseRightGroup) {
+        if (ImGui::Button("New Scene", ImVec2(wNewSceneBtn, 0.0F)))
+            doNewScene();
+        ImGui::SameLine();
+        if (ImGui::Button("New Project", ImVec2(wNewProjectBtn, 0.0F)))
+            doNewProject();
+        ImGui::SameLine();
+        if (ImGui::Button("Open Project", ImVec2(wOpenProjectBtn, 0.0F)))
+            doOpenProject();
+        ImGui::SameLine();
+        if (ImGui::Button("Save As", ImVec2(wSaveAsBtn, 0.0F)))
+            doSaveAs();
+        ImGui::SameLine();
+        if (ImGui::Button("Save", ImVec2(wSaveBtn, 0.0F)))
+            doSave();
+    } else if (ImGui::BeginMenu("...")) {
+        if (ImGui::MenuItem("New Scene"))
+            doNewScene();
+        if (ImGui::MenuItem("New Project"))
+            doNewProject();
+        if (ImGui::MenuItem("Open Project"))
+            doOpenProject();
+        if (ImGui::MenuItem("Save As"))
+            doSaveAs();
+        if (ImGui::MenuItem("Save"))
+            doSave();
+        ImGui::EndMenu();
+    }
     ImGui::EndDisabled();
+    ImGui::NewLine();
+    ToolbarFlow toolbar;
     if (!m_runtimeSession.IsPlaying()) {
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
@@ -1174,10 +1242,23 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
         toolbar.Record();
     }
-    if (!m_status.empty()) {
-        const float statusWidth = ImGui::CalcTextSize(m_status.c_str()).x;
-        toolbar.Place(statusWidth);
-        ImGui::TextDisabled("%s", m_status.c_str());
+    {
+        std::string statusText;
+        if (m_hasProject) {
+            statusText = "Project " + m_project.DisplayName();
+            if (m_frameDirty)
+                statusText += " *";
+        }
+        if (!m_status.empty()) {
+            if (!statusText.empty())
+                statusText += "  |  ";
+            statusText += m_status;
+        }
+        if (!statusText.empty()) {
+            const float statusWidth = ImGui::CalcTextSize(statusText.c_str()).x;
+            toolbar.Place(statusWidth);
+            ImGui::TextDisabled("%s", statusText.c_str());
+        }
     }
     // Add Light sits at the far right of the toolbar row, past the status.
     {
