@@ -135,13 +135,12 @@ discards them.
 
 ### Viewport and rendering
 
-- The viewport is rendered through
-  [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine), not
-  raw Direct3D: Diligent creates the device, context, and swap chain and
-  draws the scene and the editor UI, with Direct3D 11 / Direct3D 12 as the
-  native backends underneath. The Stats overlay shows the active backend,
-  e.g. `Diligent Engine / Direct3D 11`. There is no separate raw Direct3D
-  rendering path.
+- [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) is
+  responsible for rendering the editor's main viewport: it creates the
+  device, context, and swap chain, and draws the scene and the editor UI,
+  with Direct3D 11 / Direct3D 12 as the native backends underneath — there
+  is no separate raw Direct3D rendering path. The Stats overlay shows the
+  active backend, e.g. `Diligent Engine / Direct3D 11`.
 - Fly, orbit, pan, zoom, and focus camera; perspective and orthographic
   views; view orientation gizmo; world grid; FPS/frame-time/draw-call
   overlay; resizable Objects, Scene, Properties, and Console panels.
