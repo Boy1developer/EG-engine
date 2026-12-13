@@ -159,6 +159,10 @@ discards them.
   recent projects and switches between them without restarting. Switching
   with unsaved changes asks first (Save / Discard / Cancel), and the window
   title shows the project name with a `*` while the scene is dirty.
+  **Open** accepts both `.egproj` manifests and loose `.egscene` files.
+- The first save of a loose scene opens a Save dialog to choose where it
+  lives; later saves go straight back to that path, and referenced models
+  and textures are copied beside it (`assets/models/`).
 - Multiple scenes per project: **New Scene** adds one, and the scene combo
   in the viewport header switches between them.
 - Loose `.egscene` files still work (current format v9, asset paths
