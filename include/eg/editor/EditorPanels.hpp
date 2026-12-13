@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/EditorSettings.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/RuntimeSession.hpp>
@@ -52,6 +53,7 @@ enum class FileDialogPurpose {
     NewProjectFolder,
     OpenProjectFile,
     SaveAsFolder,
+    ConvertProjectFolder,
 };
 
 struct FileDialogResult {
@@ -92,6 +94,7 @@ private:
         std::string sceneRelative;
         std::filesystem::path folder;
         std::uint64_t sceneVersion = 9;
+        std::optional<eg::EditorSettings> editorSettings;
     };
     enum class SwitchDecision { Pending, Save, Discard, Cancel };
 
@@ -110,8 +113,14 @@ private:
     void ApplyProjectSwitch(eg::Project&& project, Scene&& loadedScene,
                             const std::string& sceneRelative, std::uint64_t sceneVersion,
                             Scene& scene, eg::render::IRenderer& renderer,
-                            std::uintptr_t ownerWindow);
+                            std::uintptr_t ownerWindow,
+                            const std::optional<eg::EditorSettings>& editorSettings);
     void StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene);
+    void StageProjectOpen(eg::Project&& project, const Scene& scene);
+    void StageConvertLooseScene(const std::filesystem::path& folder, const Scene& scene);
+    eg::EditorSettings CaptureEditorSettings() const;
+    void ApplyEditorSettings(const eg::EditorSettings& settings);
+    void WriteCurrentProjectSettings() const;
     void StageProjectSceneSwitch(const std::filesystem::path& sceneAbsolute,
                                  const std::string& sceneRelative, const Scene& scene);
     void PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
@@ -186,6 +195,9 @@ private:
     bool m_recentProjectsLoaded = false;
     bool m_frameDirty = false;
     std::string m_lastWindowTitle;
+    std::filesystem::path m_looseSceneAbsolutePath;
+    std::string m_projectIniPath;
+    const std::string m_looseIniPath = "imgui.ini";
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
     float m_selectionStartX = 0.0F;
