@@ -43,6 +43,8 @@ constexpr FileDialogFilter kMaterialFilters[] = {
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
+constexpr FileDialogFilter kOpenFilters[] = {{L"EG Engine Projects", L"*.egproj"},
+                                             {L"EG Engine Scenes", L"*.egscene"}};
 constexpr FileDialogFilter kSceneSaveFilters[] = {{L"EG Engine Scenes", L"*.egscene"}};
 
 // Whether directional light objects appear in the Objects list. Flip to
@@ -91,6 +93,14 @@ bool HasProjectManifestExtension(const std::filesystem::path& path)
     std::transform(extension.begin(), extension.end(), extension.begin(),
                    [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return extension == ".egproj";
+}
+
+bool HasSceneFileExtension(const std::filesystem::path& path)
+{
+    std::string extension = PathToUtf8(path.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension == ".egscene";
 }
 
 // Stored form for a user-picked file inside the project: project-relative
@@ -352,8 +362,8 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
         purpose == FileDialogPurpose::ConvertProjectFolder) {
         std::optional<std::filesystem::path> picked;
         if (purpose == FileDialogPurpose::OpenProjectFile) {
-            picked = OpenFileDialog(ownerWindow, L"Open EG Engine Project",
-                                    std::span<const FileDialogFilter>(kProjectFilters));
+            picked = OpenFileDialog(ownerWindow, L"Open EG Engine Project or Scene",
+                                    std::span<const FileDialogFilter>(kOpenFilters));
         } else {
             const wchar_t* folderTitle =
                 purpose == FileDialogPurpose::NewProjectFolder
@@ -529,7 +539,10 @@ void EditorPanels::ProcessProjectDialogResults(Scene& scene, eg::render::IRender
         return;
     switch (result.purpose) {
     case FileDialogPurpose::OpenProjectFile:
-        StageOpenProject(*result.path, scene);
+        if (HasSceneFileExtension(*result.path))
+            StageOpenLooseSceneFile(*result.path, scene);
+        else
+            StageOpenProject(*result.path, scene);
         break;
     case FileDialogPurpose::NewProjectFolder: {
         const std::string folderName = eg::PathToUtf8(result.path->filename());
@@ -765,6 +778,23 @@ void EditorPanels::RequestSwitch(PendingProjectSwitch&& pending, const Scene& sc
     m_unsavedPromptShown = false;
 }
 
+void EditorPanels::StageOpenLooseSceneFile(const std::filesystem::path& scenePath,
+                                           const Scene& scene)
+{
+    Scene loaded;
+    std::string error;
+    if (!LoadScene(scenePath, loaded, &error)) {
+        SetStatus("Could not open scene: " + error);
+        return;
+    }
+    PendingProjectSwitch pending;
+    pending.kind = PendingProjectSwitch::Kind::OpenLooseScene;
+    pending.folder = scenePath;
+    pending.scene = std::move(loaded);
+    pending.sceneVersion = ReadSceneFormatVersion(scenePath).value_or(9);
+    RequestSwitch(std::move(pending), scene);
+}
+
 void EditorPanels::StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene)
 {
     eg::Project project;
@@ -867,6 +897,10 @@ void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
                            pending.sceneRelative, pending.sceneVersion, scene, renderer,
                            ownerWindow, pending.editorSettings);
         break;
+    case PendingProjectSwitch::Kind::OpenLooseScene:
+        ApplyLooseSceneOpen(std::move(pending.scene), pending.folder, scene, renderer,
+                             ownerWindow);
+        break;
     case PendingProjectSwitch::Kind::NewProject: {
         eg::Project created;
         std::string error;
@@ -966,6 +1000,46 @@ void EditorPanels::ApplyProjectSwitch(
     RecordRecentProject(m_project.manifestPath);
     UpdateWindowTitle(ownerWindow, false);
     SetStatus("Opened project '" + m_project.DisplayName() + "'");
+}
+
+void EditorPanels::ApplyLooseSceneOpen(Scene&& loadedScene,
+                                       const std::filesystem::path& scenePath, Scene& scene,
+                                       eg::render::IRenderer& renderer,
+                                       const std::uintptr_t ownerWindow)
+{
+    WriteCurrentProjectSettings();
+    if (m_runtimeSession.IsPlaying())
+        m_runtimeSession.Stop();
+    m_selectedObjectId = 0;
+    m_selectedObjectIds.clear();
+    m_propertyEditActive = false;
+    m_propertyEditObjectId = 0;
+    m_history.Clear();
+    m_modelCache.Clear(renderer);
+    for (const auto& entry : m_textureThumbnails) {
+        if (entry.second != eg::render::InvalidTextureHandle)
+            renderer.ReleaseTexture(entry.second);
+    }
+    m_textureThumbnails.clear();
+    m_reportedMissingModels.clear();
+
+    scene = std::move(loadedScene);
+    DetachProject();
+    std::error_code ec;
+    m_looseSceneAbsolutePath = std::filesystem::absolute(scenePath, ec);
+    if (ec)
+        m_looseSceneAbsolutePath = scenePath;
+    m_openSceneVersion = ReadSceneFormatVersion(m_looseSceneAbsolutePath).value_or(9);
+    NoteSceneSaved(scene);
+    std::snprintf(m_scenePath, sizeof(m_scenePath), "%s",
+                  eg::PathToUtf8(m_looseSceneAbsolutePath).c_str());
+    {
+        const auto storage = RecentScenesStoragePath();
+        if (!storage.empty())
+            m_recentScenes.Record(m_looseSceneAbsolutePath, storage);
+    }
+    UpdateWindowTitle(ownerWindow, false);
+    SetStatus(std::string("Loaded ") + m_scenePath);
 }
 
 void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& scene,

@@ -88,7 +88,7 @@ private:
     // A validated project/scene switch waiting for the unsaved-changes
     // decision (or ready to finalize on the next processed frame).
     struct PendingProjectSwitch {
-        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject };
+        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject, OpenLooseScene };
         Kind kind = Kind::OpenProject;
         eg::Project project{};
         Scene scene{};
@@ -117,6 +117,10 @@ private:
                             std::uintptr_t ownerWindow,
                             const std::optional<eg::EditorSettings>& editorSettings);
     void StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene);
+    void StageOpenLooseSceneFile(const std::filesystem::path& scenePath, const Scene& scene);
+    void ApplyLooseSceneOpen(Scene&& loadedScene, const std::filesystem::path& scenePath,
+                             Scene& scene, eg::render::IRenderer& renderer,
+                             const std::uintptr_t ownerWindow);
     void StageProjectOpen(eg::Project&& project, const Scene& scene);
     void StageConvertLooseScene(const std::filesystem::path& folder, const Scene& scene);
     eg::EditorSettings CaptureEditorSettings() const;
