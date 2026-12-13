@@ -437,7 +437,7 @@ void RebaseMaterialPaths(Material& material, const std::filesystem::path& sceneD
         &Material::specularMap, &Material::heightMap, &Material::detailMaskMap,
         &Material::detailAlbedoMap, &Material::detailNormalMap, &Material::clearCoatMaskMap,
         &Material::clearCoatRoughnessMap};
-    for (const std::string Material::* field : pathFields)
+    for (std::string Material::* field : pathFields)
         material.*field = RebasingReference(material.*field, sceneDirectory, projectRoot);
 }
 
