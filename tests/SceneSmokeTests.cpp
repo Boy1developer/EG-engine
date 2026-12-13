@@ -6,6 +6,9 @@
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/Project.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
@@ -21,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <string_view>
 #include <type_traits>
@@ -1479,6 +1483,239 @@ void TestLights()
     }
 }
 
+void TestProjectSystem()
+{
+    // Non-ASCII fixture names written as UTF-8 hex escapes so the source
+    // stays ASCII-only (MSVC reads narrow literals in the system code page
+    // without /utf-8): Arabic for "my project", "the main scene", "test".
+    const std::string arabicProjectName = "\xD9\x85\xD8\xB4\xD8\xB1\xD9\x88\xD8\xB9\xD9\x8A";
+    const std::string arabicSceneName =
+        "\xD8\xA7\xD9\x84\xD9\x85\xD8\xB4\xD9\x87\xD8\xAF \xD8\xA7\xD9\x84\xD8\xB1\xD8\xA6\xD9\x8A\xD8\xB3\xD9\x8A";
+    const std::string arabicTestWord = "\xD8\xA7\xD8\xAE\xD8\xAA\xD8\xA8\xD8\xA7\xD8\xB1";
+
+    const auto normalized = [](const std::string_view path) {
+        const auto result = eg::NormalizeProjectRelativePath(path);
+        return result.has_value() ? *result : std::string{"<invalid>"};
+    };
+    Check(normalized("scenes/Main.egscene") == "scenes/Main.egscene",
+          "project paths keep their normalized form");
+    Check(normalized("scenes\\Main.egscene") == "scenes/Main.egscene",
+          "backslashes become forward slashes");
+    Check(normalized("./scenes/./Main.egscene") == "scenes/Main.egscene",
+          "dot segments are removed");
+    Check(normalized("scenes/sub/../Main.egscene") == "scenes/Main.egscene",
+          "dot-dot inside the root resolves");
+    Check(normalized("a/b/../../c.egscene") == "c.egscene",
+          "dot-dot at the root boundary resolves");
+    Check(!eg::NormalizeProjectRelativePath("").has_value(), "empty paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath(".").has_value(), "the bare dot is rejected");
+    Check(!eg::NormalizeProjectRelativePath("..").has_value(), "the bare dot-dot is rejected");
+    Check(!eg::NormalizeProjectRelativePath("../escape.egscene").has_value(),
+          "paths escaping the root are rejected");
+    Check(!eg::NormalizeProjectRelativePath("a/../../escape.egscene").has_value(),
+          "paths escaping after a descent are rejected");
+    Check(!eg::NormalizeProjectRelativePath("/absolute.egscene").has_value(),
+          "rooted paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("\\absolute.egscene").has_value(),
+          "backslash-rooted paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("C:/escape.egscene").has_value(),
+          "drive paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("C:\\escape.egscene").has_value(),
+          "drive backslash paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("//server/share/file.egscene").has_value(),
+          "UNC paths are rejected");
+    Check(normalized("scenes/" + arabicSceneName + ".egscene") ==
+              "scenes/" + arabicSceneName + ".egscene",
+          "non-ASCII scene names survive normalization");
+
+    Check(eg::IsSafeProjectFileName("MyGame"), "plain names are safe file names");
+    Check(eg::IsSafeProjectFileName("My Game"), "spaces inside a name are fine");
+    Check(eg::IsSafeProjectFileName(arabicProjectName), "non-ASCII names are safe file names");
+    Check(eg::IsSafeProjectFileName("console"), "names starting with a reserved word are fine");
+    Check(!eg::IsSafeProjectFileName(""), "empty names are unsafe");
+    Check(!eg::IsSafeProjectFileName(" "), "blank names are unsafe");
+    Check(!eg::IsSafeProjectFileName("."), "dot names are unsafe");
+    Check(!eg::IsSafeProjectFileName(".."), "dot-dot names are unsafe");
+    Check(!eg::IsSafeProjectFileName("a/b"), "separators are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("a\\b"), "backslash separators are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("a:b"), "colons are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("a*b"), "asterisks are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("CON"), "reserved device names are unsafe");
+    Check(!eg::IsSafeProjectFileName("con.txt"), "reserved device names stay unsafe with extensions");
+    Check(!eg::IsSafeProjectFileName("COM1"), "reserved port names are unsafe");
+    Check(!eg::IsSafeProjectFileName("name."), "trailing dots are unsafe");
+    Check(!eg::IsSafeProjectFileName("name "), "trailing spaces are unsafe");
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg_project_path_test";
+    const auto resolved = eg::ResolveProjectPath(root, "scenes/Main.egscene");
+    Check(resolved.has_value(), "valid relative paths resolve against the root");
+    Check(eg::PathToUtf8(*resolved) == eg::PathToUtf8(root / "scenes" / "Main.egscene"),
+          "resolved paths are root-joined");
+    Check(!eg::ResolveProjectPath(root, "../escape.egscene").has_value(),
+          "escaping relative paths do not resolve");
+    const auto relative = eg::MakeProjectRelativePath(root, root / "scenes" / "Main.egscene");
+    Check(relative.has_value() && *relative == "scenes/Main.egscene",
+          "absolute paths inside the root become project-relative");
+    Check(!eg::MakeProjectRelativePath(root, root).has_value(),
+          "the root itself has no relative form");
+    const std::filesystem::path outside =
+        std::filesystem::temp_directory_path() / "eg_project_outside_test" / "file.egscene";
+    Check(!eg::MakeProjectRelativePath(root, outside).has_value(),
+          "paths outside the root are refused");
+    Check(eg::IsPathInsideDirectory(root, root / "a" / "b"),
+          "descendant paths are inside the directory");
+    Check(eg::IsPathInsideDirectory(root, root), "the directory itself counts as inside");
+    Check(!eg::IsPathInsideDirectory(root, outside), "sibling paths are outside the directory");
+
+    std::string error;
+    eg::Project project;
+    project.name = "MyGame";
+    project.engineVersion = "0.1.0";
+    project.created = "2026-12-13T10:00:00Z";
+    project.modified = "2026-12-13T10:05:00Z";
+    project.startupScene = "scenes/Main.egscene";
+    project.scenes = {"scenes/Main.egscene", "scenes/Level 2.egscene"};
+    std::string encoded;
+    Check(eg::SerializeProject(project, encoded, &error),
+          "project manifest serializes: " + error);
+    Check(encoded.find("\"format\": \"egproject\"") != std::string::npos,
+          "manifest carries the egproject format tag");
+    Check(encoded.find("\"formatVersion\": 1") != std::string::npos,
+          "manifest is written as format version 1");
+    eg::Project decoded;
+    Check(eg::DeserializeProject(encoded, decoded, &error),
+          "project manifest deserializes: " + error);
+    Check(decoded.name == project.name && decoded.engineVersion == project.engineVersion &&
+              decoded.created == project.created && decoded.modified == project.modified &&
+              decoded.startupScene == project.startupScene && decoded.scenes == project.scenes,
+          "manifest round trip preserves every field");
+
+    eg::Project fallback;
+    fallback.name = "FallbackName";
+    Check(fallback.DisplayName() == "FallbackName", "the name field is the display-name fallback");
+
+    eg::Project colliding;
+    colliding.extensionFields["name"] = "\"evil\"";
+    std::string discarded;
+    Check(!eg::SerializeProject(colliding, discarded, &error),
+          "extension fields may not shadow known keys");
+
+    const std::string withFutureKeys =
+        R"({"format":"egproject","formatVersion":1,"name":"Future","scenes":["scenes/Main.egscene"],"startupScene":"scenes/Main.egscene","futurePhysics":{"gravity":[0,-9.8,0]},"experimentalFlag":true,"buildNumber":42})";
+    eg::Project future;
+    Check(eg::DeserializeProject(withFutureKeys, future, &error),
+          "unknown manifest keys do not block loading: " + error);
+    Check(future.extensionFields.size() == 3U, "unknown keys are kept aside for later");
+    std::string futureEncoded;
+    Check(eg::SerializeProject(future, futureEncoded, &error),
+          "manifest with unknown keys re-serializes: " + error);
+    Check(futureEncoded.find("\"futurePhysics\"") != std::string::npos &&
+              futureEncoded.find("-9.8") != std::string::npos &&
+              futureEncoded.find("\"experimentalFlag\": true") != std::string::npos &&
+              futureEncoded.find("\"buildNumber\": 42") != std::string::npos,
+          "unknown keys survive a round trip verbatim");
+    eg::Project futureAgain;
+    Check(eg::DeserializeProject(futureEncoded, futureAgain, &error) &&
+              futureAgain.extensionFields.size() == 3U,
+          "preserved unknown keys stay preserved on the second round trip");
+
+    eg::Project rejected;
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":2,"scenes":[]})",
+                                  rejected, &error) &&
+              error.find("newer") != std::string::npos,
+          "newer manifest versions are refused with a clear message");
+    Check(!eg::DeserializeProject("{", rejected, &error), "truncated JSON is rejected");
+    Check(!eg::DeserializeProject("[]", rejected, &error), "a non-object manifest is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"other","formatVersion":1})", rejected, &error),
+          "a wrong format tag is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"egproject"})", rejected, &error),
+          "a missing formatVersion is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":1.5})", rejected,
+                                  &error),
+          "a fractional formatVersion is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":1} trailing)",
+                                  rejected, &error),
+          "trailing garbage after the document is rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":"scenes/Main.egscene"})",
+              rejected, &error),
+          "scenes must be an array");
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":1,"scenes":["C:/evil.egscene"]})",
+                                  rejected, &error),
+          "absolute scene paths are rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":["../evil.egscene"]})",
+              rejected, &error),
+          "escaping scene paths are rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":["scenes/A.egscene","scenes/./A.egscene"]})",
+              rejected, &error),
+          "duplicate scenes after normalization are rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":["scenes/A.egscene"],"startupScene":"scenes/B.egscene"})",
+              rejected, &error),
+          "the startup scene must be listed in scenes");
+
+    const std::filesystem::path projectDir =
+        std::filesystem::temp_directory_path() / eg::Utf8Path("eg_project_" + arabicTestWord);
+    std::error_code ignored;
+    std::filesystem::remove_all(projectDir, ignored);
+    ignored.clear();
+    std::filesystem::create_directories(projectDir, ignored);
+    Check(!ignored, "a non-ASCII project folder can be created");
+
+    eg::Project onDisk;
+    onDisk.manifestPath = projectDir / eg::Utf8Path(arabicProjectName + ".egproj");
+    onDisk.name = arabicProjectName;
+    onDisk.engineVersion = "0.1.0";
+    onDisk.created = "2026-12-13T10:00:00Z";
+    onDisk.modified = "2026-12-13T10:00:00Z";
+    onDisk.startupScene = "scenes/" + arabicSceneName + ".egscene";
+    onDisk.scenes = {onDisk.startupScene};
+    Check(eg::SaveProject(onDisk, &error), "a project with non-ASCII names saves: " + error);
+    Check(std::filesystem::exists(onDisk.manifestPath), "the manifest file was created");
+
+    eg::Project loaded;
+    Check(eg::LoadProject(onDisk.manifestPath, loaded, &error),
+          "a project with non-ASCII names loads: " + error);
+    Check(loaded.scenes == onDisk.scenes && loaded.startupScene == onDisk.startupScene,
+          "non-ASCII scene paths survive the file round trip");
+    Check(loaded.DisplayName() == arabicProjectName,
+          "the display name comes from the manifest file name");
+    Check(eg::PathToUtf8(loaded.rootPath) == eg::PathToUtf8(projectDir),
+          "the root path is the manifest folder");
+
+    onDisk.modified = "2026-12-13T11:00:00Z";
+    Check(eg::SaveProject(onDisk, &error), "the project saves a second time: " + error);
+    std::filesystem::path backupPath = onDisk.manifestPath;
+    backupPath += ".bak";
+    Check(std::filesystem::exists(backupPath), "the previous manifest is kept as .bak");
+    std::ifstream backupStream(backupPath, std::ios::binary);
+    const std::string backupText((std::istreambuf_iterator<char>(backupStream)),
+                                 std::istreambuf_iterator<char>());
+    Check(backupText.find("2026-12-13T10:00:00Z") != std::string::npos &&
+              backupText.find("2026-12-13T11:00:00Z") == std::string::npos,
+          ".bak holds the previous manifest, not the new one");
+    std::filesystem::path temporaryPath = onDisk.manifestPath;
+    temporaryPath += ".tmp";
+    Check(!std::filesystem::exists(temporaryPath), "no temporary file is left behind after saving");
+
+    eg::Project invalid = onDisk;
+    invalid.scenes = {"../evil.egscene"};
+    invalid.startupScene.clear();
+    Check(!eg::SaveProject(invalid, &error), "an invalid project refuses to save");
+    eg::Project afterFailure;
+    Check(eg::LoadProject(onDisk.manifestPath, afterFailure, &error) &&
+              afterFailure.modified == "2026-12-13T11:00:00Z",
+          "a failed save leaves the previous manifest intact");
+
+    eg::Project missing;
+    Check(!eg::LoadProject(projectDir / "does-not-exist.egproj", missing, &error),
+          "loading a missing manifest fails cleanly");
+    std::filesystem::remove_all(projectDir, ignored);
+}
+
 } // namespace
 
 int main()
@@ -1503,6 +1740,7 @@ int main()
     TestImageLoading();
     TestMaterialDocumentsAndOrmPacking();
     TestFbxImport();
+    TestProjectSystem();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

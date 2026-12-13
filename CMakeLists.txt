@@ -47,6 +47,9 @@ add_library(eg_engine_core
     src/engine/SceneSerializer.cpp
     src/engine/ImageData.cpp
     src/engine/ModelImporter.cpp
+    src/engine/ProjectPaths.cpp
+    src/engine/Project.cpp
+    src/engine/ProjectSerializer.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)

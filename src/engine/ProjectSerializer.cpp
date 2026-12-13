@@ -1,0 +1,709 @@
+#include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <utility>
+#include <variant>
+
+namespace eg {
+namespace {
+
+constexpr std::uintmax_t kMaximumProjectDocumentBytes = 16U * 1024U * 1024U;
+constexpr std::array<std::string_view, 8> kKnownKeys = {
+    "format", "formatVersion", "name", "engineVersion",
+    "created", "modified", "startupScene", "scenes"};
+
+struct JsonValue {
+    using Array = std::vector<JsonValue>;
+    using Object = std::map<std::string, JsonValue, std::less<>>;
+    std::variant<std::nullptr_t, bool, double, std::string, Array, Object> value;
+};
+
+// Minimal JSON parser for project manifests. Besides the parsed document it
+// records the source text of every top-level value, so unknown keys can be
+// preserved verbatim through a load/save round trip.
+class JsonParser {
+public:
+    explicit JsonParser(const std::string_view input) : m_input(input) {}
+
+    bool Parse(JsonValue& result, std::string& error)
+    {
+        SkipWhitespace();
+        if (!ParseValue(result, 0)) {
+            error = m_error;
+            return false;
+        }
+        SkipWhitespace();
+        if (m_position != m_input.size()) {
+            Fail("Unexpected characters after the JSON document");
+            error = m_error;
+            return false;
+        }
+        return true;
+    }
+
+    const std::vector<std::pair<std::string, std::string>>& RootMembers() const
+    {
+        return m_rootMembers;
+    }
+
+private:
+    void SkipWhitespace()
+    {
+        while (m_position < m_input.size()) {
+            const char c = m_input[m_position];
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
+                break;
+            ++m_position;
+        }
+    }
+
+    bool Fail(const char* message)
+    {
+        if (m_error.empty()) {
+            m_error = message;
+            m_error += " at byte ";
+            m_error += std::to_string(m_position);
+        }
+        return false;
+    }
+
+    bool Consume(const char expected)
+    {
+        if (m_position >= m_input.size() || m_input[m_position] != expected)
+            return Fail("Unexpected character");
+        ++m_position;
+        return true;
+    }
+
+    bool ParseValue(JsonValue& result, const unsigned depth)
+    {
+        if (depth > 64)
+            return Fail("JSON nesting exceeds the supported limit");
+        SkipWhitespace();
+        if (m_position >= m_input.size())
+            return Fail("Unexpected end of JSON input");
+        switch (m_input[m_position]) {
+        case '{': return ParseObject(result, depth + 1);
+        case '[': return ParseArray(result, depth + 1);
+        case '"': {
+            std::string value;
+            if (!ParseString(value)) return false;
+            result.value = std::move(value);
+            return true;
+        }
+        case 't': return ParseLiteral("true", JsonValue{true}, result);
+        case 'f': return ParseLiteral("false", JsonValue{false}, result);
+        case 'n': return ParseLiteral("null", JsonValue{nullptr}, result);
+        default: return ParseNumber(result);
+        }
+    }
+
+    bool ParseLiteral(const std::string_view literal, JsonValue value, JsonValue& result)
+    {
+        if (m_input.substr(m_position, literal.size()) != literal)
+            return Fail("Invalid JSON literal");
+        m_position += literal.size();
+        result = std::move(value);
+        return true;
+    }
+
+    static void AppendUtf8(std::string& output, const std::uint32_t codepoint)
+    {
+        if (codepoint <= 0x7fU) {
+            output.push_back(static_cast<char>(codepoint));
+        } else if (codepoint <= 0x7ffU) {
+            output.push_back(static_cast<char>(0xc0U | (codepoint >> 6U)));
+            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
+        } else if (codepoint <= 0xffffU) {
+            output.push_back(static_cast<char>(0xe0U | (codepoint >> 12U)));
+            output.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3fU)));
+            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
+        } else {
+            output.push_back(static_cast<char>(0xf0U | (codepoint >> 18U)));
+            output.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3fU)));
+            output.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3fU)));
+            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
+        }
+    }
+
+    bool ParseHex4(std::uint32_t& value)
+    {
+        value = 0;
+        if (m_input.size() - m_position < 4)
+            return Fail("Incomplete Unicode escape");
+        for (unsigned i = 0; i < 4; ++i) {
+            const char c = m_input[m_position++];
+            unsigned digit = 0;
+            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
+            else return Fail("Invalid Unicode escape");
+            value = (value << 4U) | digit;
+        }
+        return true;
+    }
+
+    bool ParseString(std::string& result)
+    {
+        if (!Consume('"')) return false;
+        while (m_position < m_input.size()) {
+            const unsigned char c = static_cast<unsigned char>(m_input[m_position++]);
+            if (c == '"') return true;
+            if (c < 0x20U) return Fail("Unescaped control character in JSON string");
+            if (c != '\\') {
+                result.push_back(static_cast<char>(c));
+                continue;
+            }
+            if (m_position >= m_input.size()) return Fail("Incomplete JSON escape");
+            const char escaped = m_input[m_position++];
+            switch (escaped) {
+            case '"': result.push_back('"'); break;
+            case '\\': result.push_back('\\'); break;
+            case '/': result.push_back('/'); break;
+            case 'b': result.push_back('\b'); break;
+            case 'f': result.push_back('\f'); break;
+            case 'n': result.push_back('\n'); break;
+            case 'r': result.push_back('\r'); break;
+            case 't': result.push_back('\t'); break;
+            case 'u': {
+                std::uint32_t codepoint = 0;
+                if (!ParseHex4(codepoint)) return false;
+                if (codepoint >= 0xd800U && codepoint <= 0xdbffU) {
+                    if (m_input.size() - m_position < 6 || m_input[m_position] != '\\' ||
+                        m_input[m_position + 1] != 'u')
+                        return Fail("Missing low surrogate in Unicode escape");
+                    m_position += 2;
+                    std::uint32_t low = 0;
+                    if (!ParseHex4(low)) return false;
+                    if (low < 0xdc00U || low > 0xdfffU)
+                        return Fail("Invalid low surrogate in Unicode escape");
+                    codepoint = 0x10000U + ((codepoint - 0xd800U) << 10U) + (low - 0xdc00U);
+                } else if (codepoint >= 0xdc00U && codepoint <= 0xdfffU) {
+                    return Fail("Unexpected low surrogate in Unicode escape");
+                }
+                AppendUtf8(result, codepoint);
+                break;
+            }
+            default: return Fail("Invalid JSON string escape");
+            }
+        }
+        return Fail("Unterminated JSON string");
+    }
+
+    bool ParseNumber(JsonValue& result)
+    {
+        const std::size_t start = m_position;
+        if (m_position < m_input.size() && m_input[m_position] == '-') ++m_position;
+        if (m_position >= m_input.size()) return Fail("Incomplete JSON number");
+        if (m_input[m_position] == '0') {
+            ++m_position;
+        } else if (m_input[m_position] >= '1' && m_input[m_position] <= '9') {
+            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
+                   m_input[m_position] <= '9') ++m_position;
+        } else {
+            return Fail("Invalid JSON number");
+        }
+        if (m_position < m_input.size() && m_input[m_position] == '.') {
+            ++m_position;
+            const std::size_t fractionStart = m_position;
+            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
+                   m_input[m_position] <= '9') ++m_position;
+            if (fractionStart == m_position) return Fail("Invalid JSON fraction");
+        }
+        if (m_position < m_input.size() && (m_input[m_position] == 'e' || m_input[m_position] == 'E')) {
+            ++m_position;
+            if (m_position < m_input.size() && (m_input[m_position] == '+' || m_input[m_position] == '-'))
+                ++m_position;
+            const std::size_t exponentStart = m_position;
+            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
+                   m_input[m_position] <= '9') ++m_position;
+            if (exponentStart == m_position) return Fail("Invalid JSON exponent");
+        }
+        std::string token(m_input.substr(start, m_position - start));
+        char* end = nullptr;
+        const double value = std::strtod(token.c_str(), &end);
+        if (end != token.c_str() + token.size() || !std::isfinite(value))
+            return Fail("JSON number is not finite or representable");
+        result.value = value;
+        return true;
+    }
+
+    bool ParseArray(JsonValue& result, const unsigned depth)
+    {
+        ++m_position;
+        JsonValue::Array array;
+        SkipWhitespace();
+        if (m_position < m_input.size() && m_input[m_position] == ']') {
+            ++m_position;
+            result.value = std::move(array);
+            return true;
+        }
+        for (;;) {
+            JsonValue item;
+            if (!ParseValue(item, depth)) return false;
+            array.push_back(std::move(item));
+            SkipWhitespace();
+            if (m_position >= m_input.size()) return Fail("Unterminated JSON array");
+            if (m_input[m_position] == ']') {
+                ++m_position;
+                result.value = std::move(array);
+                return true;
+            }
+            if (m_input[m_position++] != ',') return Fail("Expected comma in JSON array");
+        }
+    }
+
+    bool ParseObject(JsonValue& result, const unsigned depth)
+    {
+        ++m_position;
+        JsonValue::Object object;
+        SkipWhitespace();
+        if (m_position < m_input.size() && m_input[m_position] == '}') {
+            ++m_position;
+            result.value = std::move(object);
+            return true;
+        }
+        for (;;) {
+            SkipWhitespace();
+            if (m_position >= m_input.size() || m_input[m_position] != '"')
+                return Fail("Expected string key in JSON object");
+            std::string key;
+            if (!ParseString(key)) return false;
+            SkipWhitespace();
+            if (m_position >= m_input.size() || m_input[m_position++] != ':')
+                return Fail("Expected colon after JSON object key");
+            SkipWhitespace();
+            const std::size_t valueStart = m_position;
+            JsonValue item;
+            if (!ParseValue(item, depth)) return false;
+            if (depth == 1) {
+                const std::size_t valueEnd = m_position;
+                m_rootMembers.emplace_back(
+                    key, std::string(m_input.substr(valueStart, valueEnd - valueStart)));
+            }
+            if (!object.emplace(std::move(key), std::move(item)).second)
+                return Fail("Duplicate key in JSON object");
+            SkipWhitespace();
+            if (m_position >= m_input.size()) return Fail("Unterminated JSON object");
+            if (m_input[m_position] == '}') {
+                ++m_position;
+                result.value = std::move(object);
+                return true;
+            }
+            if (m_input[m_position++] != ',') return Fail("Expected comma in JSON object");
+        }
+    }
+
+    std::string_view m_input;
+    std::size_t m_position = 0;
+    std::string m_error;
+    std::vector<std::pair<std::string, std::string>> m_rootMembers;
+};
+
+void SetError(std::string* error, std::string message)
+{
+    if (error != nullptr) *error = std::move(message);
+}
+
+void WriteEscaped(std::ostream& stream, const std::string& value)
+{
+    constexpr char digits[] = "0123456789abcdef";
+    stream.put('"');
+    for (const unsigned char c : value) {
+        switch (c) {
+        case '"': stream << "\\\""; break;
+        case '\\': stream << "\\\\"; break;
+        case '\b': stream << "\\b"; break;
+        case '\f': stream << "\\f"; break;
+        case '\n': stream << "\\n"; break;
+        case '\r': stream << "\\r"; break;
+        case '\t': stream << "\\t"; break;
+        default:
+            if (c < 0x20U) {
+                stream << "\\u00" << digits[c >> 4U] << digits[c & 0x0fU];
+            } else {
+                stream.put(static_cast<char>(c));
+            }
+        }
+    }
+    stream.put('"');
+}
+
+bool IsKnownKey(const std::string_view key)
+{
+    return std::find(kKnownKeys.begin(), kKnownKeys.end(), key) != kKnownKeys.end();
+}
+
+const JsonValue* Find(const JsonValue::Object& object, const std::string_view key)
+{
+    const auto found = object.find(key);
+    return found == object.end() ? nullptr : &found->second;
+}
+
+bool ReadOptionalString(const JsonValue::Object& object, const std::string_view key,
+                        std::string& result, std::string* error)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr) {
+        result.clear();
+        return true;
+    }
+    const auto* text = std::get_if<std::string>(&value->value);
+    if (text == nullptr) {
+        SetError(error, "Project manifest field '" + std::string(key) + "' must be a string.");
+        return false;
+    }
+    result = *text;
+    return true;
+}
+
+// Normalizes scene entries, rejecting invalid or duplicate paths.
+bool NormalizeScenes(const std::vector<std::string>& scenes,
+                     std::vector<std::string>& normalized, std::string* error)
+{
+    normalized.clear();
+    std::set<std::string> seen;
+    for (const std::string& scene : scenes) {
+        const std::optional<std::string> path = NormalizeProjectRelativePath(scene);
+        if (!path.has_value()) {
+            SetError(error, "Scene path '" + scene + "' is not a valid project-relative path.");
+            return false;
+        }
+        if (!seen.insert(*path).second) {
+            SetError(error, "Scene path '" + *path + "' is listed more than once.");
+            return false;
+        }
+        normalized.push_back(*path);
+    }
+    return true;
+}
+
+} // namespace
+
+bool SerializeProject(const Project& project, std::string& output, std::string* error)
+{
+    std::vector<std::string> scenes;
+    if (!NormalizeScenes(project.scenes, scenes, error))
+        return false;
+
+    std::string startupScene;
+    if (!project.startupScene.empty()) {
+        const std::optional<std::string> normalized =
+            NormalizeProjectRelativePath(project.startupScene);
+        if (!normalized.has_value()) {
+            SetError(error, "startupScene '" + project.startupScene +
+                                "' is not a valid project-relative path.");
+            return false;
+        }
+        startupScene = *normalized;
+        if (std::find(scenes.begin(), scenes.end(), startupScene) == scenes.end()) {
+            SetError(error, "startupScene '" + startupScene + "' is not listed in scenes.");
+            return false;
+        }
+    }
+
+    for (const auto& [key, raw] : project.extensionFields) {
+        if (IsKnownKey(key)) {
+            SetError(error, "Extension field '" + key + "' shadows a known manifest key.");
+            return false;
+        }
+        JsonValue value;
+        std::string parseError;
+        if (!JsonParser(raw).Parse(value, parseError)) {
+            SetError(error, "Extension field '" + key + "' is not valid JSON: " + parseError);
+            return false;
+        }
+    }
+
+    std::ostringstream stream;
+    bool firstField = true;
+    const auto beginField = [&]() {
+        stream << (firstField ? "{\n" : ",\n") << "  ";
+        firstField = false;
+    };
+
+    beginField();
+    stream << "\"format\": \"egproject\"";
+    beginField();
+    stream << "\"formatVersion\": " << kCurrentProjectFormatVersion;
+    if (!project.name.empty()) {
+        beginField();
+        stream << "\"name\": ";
+        WriteEscaped(stream, project.name);
+    }
+    if (!project.engineVersion.empty()) {
+        beginField();
+        stream << "\"engineVersion\": ";
+        WriteEscaped(stream, project.engineVersion);
+    }
+    if (!project.created.empty()) {
+        beginField();
+        stream << "\"created\": ";
+        WriteEscaped(stream, project.created);
+    }
+    if (!project.modified.empty()) {
+        beginField();
+        stream << "\"modified\": ";
+        WriteEscaped(stream, project.modified);
+    }
+    if (!startupScene.empty()) {
+        beginField();
+        stream << "\"startupScene\": ";
+        WriteEscaped(stream, startupScene);
+    }
+
+    beginField();
+    stream << "\"scenes\": ";
+    if (scenes.empty()) {
+        stream << "[]";
+    } else {
+        stream << "[\n";
+        for (std::size_t i = 0; i < scenes.size(); ++i) {
+            stream << "    ";
+            WriteEscaped(stream, scenes[i]);
+            if (i + 1 < scenes.size())
+                stream << ",";
+            stream << "\n";
+        }
+        stream << "  ]";
+    }
+
+    for (const auto& [key, raw] : project.extensionFields) {
+        beginField();
+        WriteEscaped(stream, key);
+        stream << ": " << raw;
+    }
+
+    stream << "\n}\n";
+    if (!stream) {
+        SetError(error, "Failed while writing the project manifest.");
+        return false;
+    }
+    output = stream.str();
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool DeserializeProject(const std::string_view input, Project& project, std::string* error)
+{
+    JsonParser parser(input);
+    JsonValue root;
+    std::string parseError;
+    if (!parser.Parse(root, parseError)) {
+        SetError(error, "Invalid project manifest JSON: " + parseError);
+        return false;
+    }
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr) {
+        SetError(error, "Project manifest root must be a JSON object.");
+        return false;
+    }
+
+    std::string format;
+    if (!ReadOptionalString(*object, "format", format, error))
+        return false;
+    if (format != "egproject") {
+        SetError(error, "File is not an EG Engine project manifest.");
+        return false;
+    }
+
+    const JsonValue* versionValue = Find(*object, "formatVersion");
+    const auto* versionNumber =
+        versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
+    if (versionNumber == nullptr) {
+        SetError(error, "Project manifest is missing a numeric formatVersion.");
+        return false;
+    }
+    const double version = *versionNumber;
+    if (version != static_cast<double>(kCurrentProjectFormatVersion)) {
+        if (version > static_cast<double>(kCurrentProjectFormatVersion) &&
+            std::floor(version) == version) {
+            SetError(error, "Project manifest format version " +
+                                std::to_string(static_cast<long long>(version)) +
+                                " was created by a newer EG Engine (this build supports version " +
+                                std::to_string(kCurrentProjectFormatVersion) + ").");
+        } else {
+            SetError(error, "Unsupported project manifest format version.");
+        }
+        return false;
+    }
+
+    Project result;
+    if (!ReadOptionalString(*object, "name", result.name, error) ||
+        !ReadOptionalString(*object, "engineVersion", result.engineVersion, error) ||
+        !ReadOptionalString(*object, "created", result.created, error) ||
+        !ReadOptionalString(*object, "modified", result.modified, error))
+        return false;
+
+    const JsonValue* scenesValue = Find(*object, "scenes");
+    if (scenesValue != nullptr) {
+        const auto* entries = std::get_if<JsonValue::Array>(&scenesValue->value);
+        if (entries == nullptr) {
+            SetError(error, "Project manifest field 'scenes' must be an array of strings.");
+            return false;
+        }
+        std::vector<std::string> rawScenes;
+        rawScenes.reserve(entries->size());
+        for (const JsonValue& entry : *entries) {
+            const auto* text = std::get_if<std::string>(&entry.value);
+            if (text == nullptr) {
+                SetError(error, "Project manifest field 'scenes' must be an array of strings.");
+                return false;
+            }
+            rawScenes.push_back(*text);
+        }
+        if (!NormalizeScenes(rawScenes, result.scenes, error))
+            return false;
+    }
+
+    std::string startupScene;
+    if (!ReadOptionalString(*object, "startupScene", startupScene, error))
+        return false;
+    if (!startupScene.empty()) {
+        const std::optional<std::string> normalized =
+            NormalizeProjectRelativePath(startupScene);
+        if (!normalized.has_value()) {
+            SetError(error, "startupScene '" + startupScene +
+                                "' is not a valid project-relative path.");
+            return false;
+        }
+        if (std::find(result.scenes.begin(), result.scenes.end(), *normalized) ==
+            result.scenes.end()) {
+            SetError(error, "startupScene '" + *normalized + "' is not listed in scenes.");
+            return false;
+        }
+        result.startupScene = *normalized;
+    }
+
+    for (const auto& [key, raw] : parser.RootMembers()) {
+        if (!IsKnownKey(key))
+            result.extensionFields[key] = raw;
+    }
+
+    project = std::move(result);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool SaveProject(const Project& project, std::string* error)
+{
+    if (project.manifestPath.empty()) {
+        SetError(error, "Project has no manifest path to save to.");
+        return false;
+    }
+    std::string document;
+    if (!SerializeProject(project, document, error))
+        return false;
+
+    const std::filesystem::path target = project.manifestPath;
+    std::error_code fileError;
+    const std::filesystem::path parent = target.parent_path();
+    if (!parent.empty() && !std::filesystem::exists(parent, fileError)) {
+        fileError.clear();
+        std::filesystem::create_directories(parent, fileError);
+        if (fileError) {
+            SetError(error, "Could not create the project folder " + PathToUtf8(parent) +
+                                ": " + fileError.message());
+            return false;
+        }
+    }
+
+    std::filesystem::path temporary = target;
+    temporary += ".tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            SetError(error, "Could not open the temporary manifest file for writing: " +
+                                PathToUtf8(temporary));
+            return false;
+        }
+        stream.write(document.data(), static_cast<std::streamsize>(document.size()));
+        stream.flush();
+        if (!stream) {
+            stream.close();
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            SetError(error, "Failed to write the manifest file: " + PathToUtf8(temporary));
+            return false;
+        }
+    }
+
+    // Keep the previous manifest as .bak, then move the new file into place.
+    // Both renames target a name that does not exist yet, which keeps the
+    // replace step portable without platform-specific APIs.
+    std::filesystem::path backup = target;
+    backup += ".bak";
+    bool haveBackup = false;
+    if (std::filesystem::exists(target, fileError)) {
+        fileError.clear();
+        std::error_code ignored;
+        std::filesystem::remove(backup, ignored);
+        std::filesystem::rename(target, backup, fileError);
+        if (fileError) {
+            std::filesystem::remove(temporary, ignored);
+            SetError(error, "Could not set aside the previous manifest " + PathToUtf8(target) +
+                                ": " + fileError.message());
+            return false;
+        }
+        haveBackup = true;
+    }
+
+    std::filesystem::rename(temporary, target, fileError);
+    if (fileError) {
+        std::error_code ignored;
+        if (haveBackup)
+            std::filesystem::rename(backup, target, ignored);
+        std::filesystem::remove(temporary, ignored);
+        SetError(error, "Could not replace the manifest file " + PathToUtf8(target) + ": " +
+                            fileError.message());
+        return false;
+    }
+
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool LoadProject(const std::filesystem::path& manifestPath, Project& project, std::string* error)
+{
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(manifestPath, sizeError);
+    if (sizeError) {
+        SetError(error, "Could not read project manifest size: " + sizeError.message());
+        return false;
+    }
+    if (fileSize == 0 || fileSize > kMaximumProjectDocumentBytes) {
+        SetError(error, "Project manifest is empty or exceeds the 16 MiB limit.");
+        return false;
+    }
+    std::ifstream stream(manifestPath, std::ios::binary);
+    if (!stream) {
+        SetError(error, "Could not open project manifest: " + PathToUtf8(manifestPath));
+        return false;
+    }
+    std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    if (stream.bad()) {
+        SetError(error, "Failed while reading the project manifest: " + PathToUtf8(manifestPath));
+        return false;
+    }
+
+    Project loaded;
+    if (!DeserializeProject(document, loaded, error))
+        return false;
+    loaded.manifestPath = manifestPath;
+    loaded.rootPath = manifestPath.parent_path();
+    if (loaded.rootPath.empty())
+        loaded.rootPath = ".";
+    project = std::move(loaded);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+} // namespace eg
