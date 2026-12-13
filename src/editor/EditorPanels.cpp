@@ -1150,7 +1150,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     if (sceneFieldWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
         available) {
         comboWidth =
-            std::max(140.0F, available - sceneFieldWidth - wLoad - spacing * 4.0F - rightGroupWidth);
+            (std::max)(140.0F, available - sceneFieldWidth - wLoad - spacing * 4.0F - rightGroupWidth);
         if (sceneFieldWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
             available)
             collapseRightGroup = true;
