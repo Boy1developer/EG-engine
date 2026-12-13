@@ -147,10 +147,25 @@ discards them.
 - Scene shaders hot-reload. If a shader fails to compile, the previous
   pipeline stays active.
 
-### Scenes and Play mode
+### Projects, scenes and Play mode
 
-- `.egscene` JSON files. The current format is v8 with lights and shadow
-  flags; v1 to v7 still load with defaults for newer fields.
+- Projects are folders with a `.egproj` manifest: scenes in `scenes/`,
+  imported models and textures in `assets/models/`, materials in
+  `assets/materials/`, and per-project editor settings in `settings/`.
+  Every path stored inside a project file is relative to the project root,
+  so a project folder can be moved or copied anywhere and still opens.
+- **New Project / Open Project / Save As** live in the top bar (or
+  `Ctrl`+`N` / `Ctrl`+`O` / `Ctrl`+`Shift`+`S`); the project combo lists
+  recent projects and switches between them without restarting. Switching
+  with unsaved changes asks first (Save / Discard / Cancel), and the window
+  title shows the project name with a `*` while the scene is dirty.
+- Multiple scenes per project: **New Scene** adds one, and the scene combo
+  in the viewport header switches between them.
+- Loose `.egscene` files still work (current format v9, asset paths
+  relative to the project root; v1–v8 load with scene-relative paths and
+  are rewritten on the next project save). After loading one, **Convert to
+  Project** copies it into a new project folder; the original file is never
+  modified.
 - Recent scenes list (up to ten), remembered between sessions.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
@@ -188,7 +203,10 @@ discards them.
 | `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
 | `Ctrl` + `D` | Duplicate |
 | `Delete` | Delete |
-| `Ctrl` + `S` / `Ctrl` + `O` | Save / load scene |
+| `Ctrl` + `S` | Save (project or scene) |
+| `Ctrl` + `Shift` + `S` | Save As (project copy) |
+| `Ctrl` + `O` | Open project |
+| `Ctrl` + `N` | New project |
 
 ### Adding things
 
@@ -322,7 +340,7 @@ fixes are verified interactively before they are called done:
 EG-engine/
 ├── include/eg/     public headers (engine, editor, render)
 ├── src/
-│   ├── engine/     scene, lights, serialization, FBX/image loading
+│   ├── engine/     scene, lights, projects, serialization, FBX/image loading
 │   ├── editor/     camera, history, panels, viewport, Win32 host
 │   └── render/     renderer (viewport drawn through Diligent Engine)
 ├── assets/         icons and shaders
@@ -360,24 +378,20 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] Extended PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
+- [x] Project system: `.egproj` project folders with scenes/assets/settings, New/Open/Save/Save As and switching without restarting, multiple scenes per project, loose-scene conversion, and the top-bar project switcher
 
 **Next**
 
-1. **Project system** — in progress on the `save-system-integration` branch
-   - [ ] Project folders with a `.egproj` manifest (scenes, imported assets, materials, and settings in one folder, paths relative to the project root)
-   - [ ] New/Open/Save/Save As projects and switching between them without restarting
-   - [ ] Multiple scenes per project, and converting loose `.egscene` files
-   - [ ] Top bar redesign with a project switcher
-2. **Physics and components**
+1. **Physics and components**
    - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
    - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
    - [ ] Rigid body and collider components, built on the component system
    - [ ] Physics runs only in Play mode; Stop restores the edit scene
-3. **Preview window**
+2. **Preview window**
    - [ ] Run the scene in a separate, dockable window instead of the editor viewport
    - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
    - [ ] Keeps the editor viewport free for editing while the scene runs
-4. **Event Sheets**
+3. **Event Sheets**
    - [ ] Visual, condition-and-action logic attached to objects and scenes
    - [ ] Built on components, with events for input, collisions, and timers
 
