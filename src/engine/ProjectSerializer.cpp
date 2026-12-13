@@ -14,6 +14,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 
@@ -1373,6 +1374,132 @@ bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
         return abortConversion();
 
     project = std::move(created);
+    if (error != nullptr) error->clear();
+    return true;
+}
+
+bool CopySceneAssetsToDirectory(Scene& scene, const std::filesystem::path& sourceDirectory,
+                                const std::filesystem::path& destinationDirectory,
+                                std::string* error)
+{
+    const std::filesystem::path sourceDir = AbsoluteLexical(sourceDirectory);
+    const std::filesystem::path destinationDir = AbsoluteLexical(destinationDirectory);
+    if (sourceDir == destinationDir) {
+        // Saving in place: every relative reference already resolves here.
+        if (error != nullptr) error->clear();
+        return true;
+    }
+    const std::filesystem::path modelsDirectory = destinationDir / "assets" / "models";
+    const std::filesystem::path texturesDirectory = modelsDirectory / "textures";
+
+    // One copy per source file, however many objects/materials reference it.
+    std::unordered_map<std::string, std::string> copiedBySource;
+    const auto copyInto =
+        [&](const std::filesystem::path& resolved,
+            const std::filesystem::path& directory) -> std::optional<std::string> {
+        const std::string key = PathToUtf8(AbsoluteLexical(resolved));
+        if (const auto found = copiedBySource.find(key); found != copiedBySource.end())
+            return found->second;
+        std::optional<std::string> result;
+        if (IsPathInsideDirectory(destinationDir, resolved)) {
+            // Already at the destination: only re-express the reference.
+            result = MakeProjectRelativePath(destinationDir, resolved);
+        } else {
+            std::error_code directoryError;
+            std::filesystem::create_directories(directory, directoryError);
+            if (!directoryError) {
+                const std::filesystem::path target =
+                    UniqueChildPath(directory, resolved.filename());
+                std::error_code copyError;
+                std::filesystem::copy_file(resolved, target, copyError);
+                if (!copyError)
+                    result = MakeProjectRelativePath(destinationDir, target);
+            }
+        }
+        if (result.has_value())
+            copiedBySource.emplace(key, *result);
+        return result;
+    };
+
+    const auto resolveTexture =
+        [&](const Material& material,
+            const std::string& reference) -> std::optional<std::filesystem::path> {
+        const std::filesystem::path stored = Utf8Path(reference);
+        if (stored.is_absolute())
+            return stored;
+        if (!material.sourceFile.empty()) {
+            std::filesystem::path source = Utf8Path(material.sourceFile);
+            if (!source.is_absolute())
+                source = sourceDir / source;
+            const std::filesystem::path beside = source.parent_path() / stored;
+            std::error_code existsError;
+            if (std::filesystem::is_regular_file(beside, existsError))
+                return beside;
+        }
+        return sourceDir / stored;
+    };
+
+    const auto convertMaterial = [&](Material& material) -> bool {
+        bool allCopied = true;
+        for (std::string Material::* field : kMaterialPathFields) {
+            if (field == &Material::sourceFile)
+                continue;
+            std::string& reference = material.*field;
+            if (reference.empty())
+                continue;
+            const auto resolved = resolveTexture(material, reference);
+            std::error_code existsError;
+            if (!resolved.has_value() ||
+                !std::filesystem::is_regular_file(*resolved, existsError)) {
+                allCopied = false;
+                continue;
+            }
+            const auto copied = copyInto(*resolved, texturesDirectory);
+            if (!copied.has_value()) {
+                SetError(error, "Could not copy texture " + PathToUtf8(*resolved) + " into " +
+                                    PathToUtf8(texturesDirectory) + ".");
+                return false;
+            }
+            reference = *copied;
+        }
+        if (allCopied)
+            material.sourceFile.clear();
+        return true;
+    };
+
+    const auto convertObject = [&](SceneObject& object) -> bool {
+        if (!object.modelPath.empty()) {
+            std::filesystem::path resolved = Utf8Path(object.modelPath);
+            if (!resolved.is_absolute())
+                resolved = sourceDir / resolved;
+            std::error_code existsError;
+            if (std::filesystem::is_regular_file(resolved, existsError)) {
+                const auto copied = copyInto(resolved, modelsDirectory);
+                if (!copied.has_value()) {
+                    SetError(error, "Could not copy model " + PathToUtf8(resolved) + " into " +
+                                        PathToUtf8(modelsDirectory) + ".");
+                    return false;
+                }
+                object.modelPath = *copied;
+            }
+        }
+        if (!convertMaterial(object.material))
+            return false;
+        for (Material& slot : object.materialSlots) {
+            if (!convertMaterial(slot))
+                return false;
+        }
+        return true;
+    };
+
+    for (SceneObject& object : scene.Objects()) {
+        if (!convertObject(object))
+            return false;
+    }
+    for (ObjectTemplate& objectTemplate : scene.Templates()) {
+        if (!convertObject(objectTemplate.prototype))
+            return false;
+    }
     if (error != nullptr) error->clear();
     return true;
 }

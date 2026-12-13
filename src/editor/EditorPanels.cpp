@@ -567,6 +567,15 @@ void EditorPanels::ProcessProjectDialogResults(Scene& scene, eg::render::IRender
             break;
         }
         std::string error;
+        // Bring the referenced models/textures along to the chosen folder
+        // (no-op when the scene already lives there).
+        if (!eg::CopySceneAssetsToDirectory(scene, CurrentSceneDirectory(),
+                                            result.path->parent_path(), &error)) {
+            SetStatus(error);
+            if (m_saveDialogForSwitch)
+                cancelSaveDialogForSwitch();
+            break;
+        }
         if (!SaveScene(scene, *result.path, &error)) {
             SetStatus(error);
             if (m_saveDialogForSwitch)
@@ -697,7 +706,16 @@ bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
 {
     std::string error;
     if (!m_hasProject) {
-        if (!SaveScene(scene, Utf8Path(m_scenePath), &error)) {
+        const std::filesystem::path target = Utf8Path(m_scenePath);
+        const std::filesystem::path sourceDirectory =
+            !m_looseSceneAbsolutePath.empty() ? m_looseSceneAbsolutePath.parent_path()
+                                              : CurrentSceneDirectory();
+        if (!eg::CopySceneAssetsToDirectory(scene, sourceDirectory, target.parent_path(),
+                                            &error)) {
+            SetStatus(error);
+            return false;
+        }
+        if (!SaveScene(scene, target, &error)) {
             SetStatus(error);
             return false;
         }

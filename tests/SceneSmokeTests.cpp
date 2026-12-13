@@ -2022,6 +2022,41 @@ void TestProjectSystem()
     eg::Project convertedLoaded;
     Check(eg::LoadProject(converted.manifestPath, convertedLoaded, &error),
           "the converted project opens: " + error);
+
+    // Loose-save asset copying: saving the loose scene to a new folder
+    // brings its models and textures along and rewrites the references.
+    const std::filesystem::path saveCopyFolder =
+        std::filesystem::temp_directory_path() / "eg_project_save_copy_dest";
+    std::filesystem::remove_all(saveCopyFolder, ignored);
+    Check(eg::CopySceneAssetsToDirectory(looseScene, looseRoot, saveCopyFolder, &error),
+          "loose-save asset copy succeeds: " + error);
+    Check(std::filesystem::exists(saveCopyFolder / "assets" / "models" / "quad.fbx") &&
+              std::filesystem::exists(saveCopyFolder / "assets" / "models" / "textures" /
+                                      "brick.png") &&
+              std::filesystem::exists(saveCopyFolder / "assets" / "models" / "textures" /
+                                      "stone.png"),
+          "loose save copies models and textures beside the scene");
+    Check(looseScene.Objects()[0].modelPath == "assets/models/quad.fbx" &&
+              looseScene.Objects()[0].materialSlots[0].albedoMap ==
+                  "assets/models/textures/brick.png" &&
+              looseScene.Objects()[0].materialSlots[0].sourceFile.empty() &&
+              looseScene.Objects()[1].material.albedoMap == "assets/models/textures/stone.png",
+          "loose-save references point at the copied files");
+    const std::string copiedModelPath = looseScene.Objects()[0].modelPath;
+    Check(eg::CopySceneAssetsToDirectory(looseScene, saveCopyFolder, saveCopyFolder, &error) &&
+              looseScene.Objects()[0].modelPath == copiedModelPath &&
+              !std::filesystem::exists(saveCopyFolder / "assets" / "models" / "quad 2.fbx"),
+          "saving in place copies nothing and keeps references");
+    looseScene.Objects()[1].material.normalMap = "assets/models/textures/missing.png";
+    const std::filesystem::path saveCopyFolder2 =
+        std::filesystem::temp_directory_path() / "eg_project_save_copy_dest2";
+    std::filesystem::remove_all(saveCopyFolder2, ignored);
+    Check(eg::CopySceneAssetsToDirectory(looseScene, looseRoot, saveCopyFolder2, &error) &&
+              looseScene.Objects()[1].material.normalMap ==
+                  "assets/models/textures/missing.png",
+          "missing texture files keep their reference and do not block saving");
+    std::filesystem::remove_all(saveCopyFolder, ignored);
+    std::filesystem::remove_all(saveCopyFolder2, ignored);
     std::filesystem::remove_all(looseRoot, ignored);
     std::filesystem::remove_all(convertedFolder, ignored);
 }

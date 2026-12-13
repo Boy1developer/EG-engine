@@ -47,6 +47,17 @@ bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
                                const std::filesystem::path& destinationFolder, Project& project,
                                std::string* error = nullptr);
 
+// Brings a loose scene's referenced files along when the scene is saved to
+// a new folder: models are copied into assets/models/ and textures into
+// assets/models/textures/ under destinationDirectory, and the stored
+// references are rewritten to those copies. Files that already live inside
+// the destination folder are not copied again (their references are only
+// re-expressed relative to it), and references whose files cannot be found
+// are kept verbatim. Returns false only when a copy itself fails.
+bool CopySceneAssetsToDirectory(Scene& scene, const std::filesystem::path& sourceDirectory,
+                                const std::filesystem::path& destinationDirectory,
+                                std::string* error = nullptr);
+
 // Rewrites a scene's stored path references (model paths, material texture
 // paths, material source files, including library master prototypes) from
 // scene-relative to project-relative form by resolving each reference
