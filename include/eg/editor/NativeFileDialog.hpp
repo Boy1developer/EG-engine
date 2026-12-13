@@ -17,4 +17,8 @@ std::optional<std::filesystem::path> OpenFileDialog(
     std::uintptr_t ownerWindow, std::wstring_view title,
     std::span<const FileDialogFilter> filters);
 
+// Picks an existing folder (the user may create a new one from the dialog).
+std::optional<std::filesystem::path> PickFolderDialog(std::uintptr_t ownerWindow,
+                                                      std::wstring_view title);
+
 } // namespace eg::editor

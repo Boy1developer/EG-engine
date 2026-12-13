@@ -25,6 +25,10 @@ bool SaveProject(const Project& project, std::string* error = nullptr);
 bool LoadProject(const std::filesystem::path& manifestPath, Project& project,
                  std::string* error = nullptr);
 
+// Current UTC time as an ISO-8601 string ("2026-12-13T10:00:00Z"), for
+// stamping manifest created/modified fields.
+std::string CurrentUtcTimestamp();
+
 // Creates a new project inside folderPath (which may not exist yet): the
 // standard layout (scenes/, assets/models/, assets/materials/, settings/),
 // an empty startup scene, and a manifest named after the folder. Refused

@@ -657,6 +657,11 @@ bool DeserializeProject(const std::string_view input, Project& project, std::str
     return true;
 }
 
+std::string CurrentUtcTimestamp()
+{
+    return UtcNowIso8601();
+}
+
 bool CreateProject(const std::filesystem::path& folderPath, Project& project, std::string* error)
 {
     if (folderPath.empty()) {

@@ -59,4 +59,37 @@ std::optional<std::filesystem::path> OpenFileDialog(
     return path;
 }
 
+std::optional<std::filesystem::path> PickFolderDialog(const std::uintptr_t ownerWindow,
+                                                      const std::wstring_view title)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&dialog))))
+        return std::nullopt;
+
+    DWORD options = 0;
+    if (FAILED(dialog->GetOptions(&options)) ||
+        FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_NOCHANGEDIR |
+                                  FOS_FORCEFILESYSTEM)))
+        return std::nullopt;
+
+    const std::wstring dialogTitle(title);
+    if (FAILED(dialog->SetTitle(dialogTitle.c_str())))
+        return std::nullopt;
+
+    if (FAILED(dialog->Show(reinterpret_cast<HWND>(ownerWindow))))
+        return std::nullopt;
+
+    ComPtr<IShellItem> result;
+    if (FAILED(dialog->GetResult(&result)))
+        return std::nullopt;
+    PWSTR displayPath = nullptr;
+    if (FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &displayPath)))
+        return std::nullopt;
+    const std::filesystem::path path(displayPath);
+    CoTaskMemFree(displayPath);
+    return path;
+}
+
 } // namespace eg::editor

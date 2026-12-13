@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
@@ -47,6 +48,9 @@ enum class FileDialogPurpose {
     ReplaceClearCoatMaskMap,
     ReplaceClearCoatRoughnessMap,
     ReplaceImportMaterial,
+    NewProjectFolder,
+    OpenProjectFile,
+    SaveAsFolder,
 };
 
 struct FileDialogResult {
@@ -58,7 +62,8 @@ class EditorPanels {
 public:
     void Draw(Scene& scene, SceneViewportRenderer& viewport, eg::render::IRenderer& renderer);
     void QueueFileDialog(FileDialogPurpose purpose);
-    void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene);
+    void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene,
+                               eg::render::IRenderer& renderer);
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
@@ -76,6 +81,44 @@ private:
     void SetStatus(std::string message);
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
+    // A validated project/scene switch waiting for the unsaved-changes
+    // decision (or ready to finalize on the next processed frame).
+    struct PendingProjectSwitch {
+        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject };
+        Kind kind = Kind::OpenProject;
+        eg::Project project{};
+        Scene scene{};
+        std::string sceneRelative;
+        std::filesystem::path folder;
+        std::uint64_t sceneVersion = 9;
+    };
+    enum class SwitchDecision { Pending, Save, Discard, Cancel };
+
+    void ProcessProjectDialogResults(Scene& scene, eg::render::IRenderer& renderer,
+                                     std::uintptr_t ownerWindow);
+    void ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
+                              std::uintptr_t ownerWindow);
+    void DrawUnsavedChangesPrompt();
+    bool IsSceneDirty(const Scene& scene) const;
+    bool SaveCurrentSceneAndProject(Scene& scene);
+    void EnsureProjectRelativeReferences(Scene& scene);
+    void NoteSceneSaved(const Scene& scene);
+    void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
+    void FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
+                        eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
+    void ApplyProjectSwitch(eg::Project&& project, Scene&& loadedScene,
+                            const std::string& sceneRelative, std::uint64_t sceneVersion,
+                            Scene& scene, eg::render::IRenderer& renderer,
+                            std::uintptr_t ownerWindow);
+    void StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene);
+    void StageProjectSceneSwitch(const std::filesystem::path& sceneAbsolute,
+                                 const std::string& sceneRelative, const Scene& scene);
+    void PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
+                       eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
+    void DetachProject();
+    void UpdateWindowTitle(std::uintptr_t ownerWindow);
+    std::filesystem::path CurrentSceneDirectory() const;
+    std::filesystem::path AssetBaseDirectory() const;
     void ApplyMaterialDialogResults(Scene& scene);
     void ApplyImportMaterialResults();
     void ApplyModelImport(Scene& scene);
@@ -121,6 +164,21 @@ private:
     FrameTimeProfiler m_frameTimeProfiler;
     RecentScenes m_recentScenes;
     bool m_recentScenesLoaded = false;
+    // Project mode (Phase 3). Inactive until a project is opened or created;
+    // loose-file behaviour is unchanged while m_hasProject is false.
+    eg::Project m_project{};
+    bool m_hasProject = false;
+    std::string m_currentSceneRelative;
+    std::filesystem::path m_currentSceneAbsolutePath;
+    std::uint64_t m_openSceneVersion = 9;
+    Scene m_savedScene{};
+    bool m_hasSavedScene = false;
+    std::optional<FileDialogResult> m_projectDialogResult;
+    std::optional<PendingProjectSwitch> m_pendingSwitch;
+    SwitchDecision m_switchDecision = SwitchDecision::Pending;
+    bool m_unsavedPromptRequested = false;
+    bool m_unsavedPromptShown = false;
+    std::uintptr_t m_ownerWindow = 0;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
     float m_selectionStartX = 0.0F;
