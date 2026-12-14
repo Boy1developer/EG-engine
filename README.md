@@ -149,24 +149,32 @@ discards them.
 
 ### Projects, scenes and Play mode
 
-- Projects are folders with a `.egproj` manifest: scenes in `scenes/`,
+- A project is a single `.egproj` file plus an `assets/` folder beside it:
   imported models and textures in `assets/models/`, materials in
   `assets/materials/`, and per-project editor settings in `settings/`.
-  Every path stored inside a project file is relative to the project root,
-  so a project folder can be moved or copied anywhere and still opens.
-- **New Project / Open Project / Save As** live in the top bar (or
-  `Ctrl`+`N` / `Ctrl`+`O` / `Ctrl`+`Shift`+`S`); the project combo lists
-  recent projects and switches between them without restarting. Switching
-  with unsaved changes asks first (Save / Discard / Cancel), and the window
-  title shows the project name with a `*` while the scene is dirty.
-- Multiple scenes per project: **New Scene** adds one, and the scene combo
-  in the viewport header switches between them.
-- Loose `.egscene` files still work (current format v9, asset paths
-  relative to the project root; v1–v8 load with scene-relative paths and
-  are rewritten on the next project save). After loading one, **Convert to
-  Project** copies it into a new project folder; the original file is never
-  modified.
-- Recent scenes list (up to ten), remembered between sessions.
+  The `.egproj` embeds every scene in full (objects, transforms, values,
+  materials, lights), the scene order and the active scene, so opening it
+  brings the project back exactly as it was left. Every path stored inside
+  a project is relative to the project root, so the folder can be moved or
+  copied anywhere and still opens.
+- **Save** always saves the project. The first save of an unassociated
+  scene opens a Save dialog for the `.egproj` file (default name
+  `New project`), copies referenced models and textures into `assets/`
+  beside it and writes the project; later saves write straight back.
+- **Load / Open Project** (`Ctrl`+`O`) opens `.egproj` files only, and the
+  project combo lists recent projects and switches between them without
+  restarting. Switching with unsaved changes asks first (Save / Discard /
+  Cancel), and the window title shows the project name with a `*` while
+  the scene is dirty.
+- The scene bar in the top row lists every scene of the project: pick one
+  to switch, use the up/down arrows to reorder them, or right-click a name
+  to rename it (new scenes get automatic names). **New Scene** adds one.
+- Old `.egscene` files are no longer opened directly: version 1 projects
+  that reference them still load (their scenes are read into the project
+  and saved in the new format), and loose scene files can be converted to
+  a project with the engine's conversion helper. Scene format v9 is
+  current; v1-v8 scene documents inside old projects load and are
+  upgraded on the next save.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
 
@@ -203,7 +211,7 @@ discards them.
 | `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
 | `Ctrl` + `D` | Duplicate |
 | `Delete` | Delete |
-| `Ctrl` + `S` | Save (project or scene) |
+| `Ctrl` + `S` | Save project |
 | `Ctrl` + `Shift` + `S` | Save As (project copy) |
 | `Ctrl` + `O` | Open project |
 | `Ctrl` + `N` | New project |
@@ -378,7 +386,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] Extended PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
-- [x] Project system: `.egproj` project folders with scenes/assets/settings, New/Open/Save/Save As and switching without restarting, multiple scenes per project, loose-scene conversion, and the top-bar project switcher
+- [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
 
 **Next**
 

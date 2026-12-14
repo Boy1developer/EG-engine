@@ -2,9 +2,20 @@
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/ProjectCopy.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -31,6 +42,7 @@ constexpr FileDialogFilter kMaterialFilters[] = {
     {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
+constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
 
 // Whether directional light objects appear in the Objects list. Flip to
 // hide their rows (lights stay editable from the Add Light window and the
@@ -58,11 +70,54 @@ std::filesystem::path Utf8Path(const std::string& value)
     return std::filesystem::path(std::u8string(begin, begin + value.size()));
 }
 
+std::wstring Utf8ToWide(const std::string_view text)
+{
+    if (text.empty())
+        return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                           static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(),
+                        length);
+    return wide;
+}
+
+bool HasProjectManifestExtension(const std::filesystem::path& path)
+{
+    std::string extension = PathToUtf8(path.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension == ".egproj";
+}
+
+// Stored form for a user-picked file inside the project: project-relative
+// when the pick lives under the project root, otherwise absolute.
+std::string StoredPathForPickedFile(const std::filesystem::path& picked,
+                                    const eg::Project& project)
+{
+    if (const auto relative = eg::MakeProjectRelativePath(project.rootPath, picked))
+        return *relative;
+    return PathToUtf8(picked);
+}
+
 std::string LeafName(const std::string& utf8Path)
 {
     const std::size_t separator = utf8Path.find_last_of("/\\");
     return separator == std::string::npos ? utf8Path
                                           : utf8Path.substr(separator + 1);
+}
+
+// Scene names may not start or end with whitespace (the manifest writer
+// rejects them), so trim what the rename box returns before validating.
+std::string TrimmedName(const std::string& text)
+{
+    const auto notSpace = [](const unsigned char c) { return std::isspace(c) == 0; };
+    std::string trimmed = text;
+    trimmed.erase(trimmed.begin(), std::find_if(trimmed.begin(), trimmed.end(), notSpace));
+    trimmed.erase(std::find_if(trimmed.rbegin(), trimmed.rend(), notSpace).base(), trimmed.end());
+    return trimmed;
 }
 
 // Copies the FBX and its textures into <sceneDir>/assets/models/ and rewrites
@@ -158,6 +213,14 @@ std::filesystem::path RecentScenesStoragePath()
     if (appData == nullptr || appData[0] == '\0')
         return {};
     return std::filesystem::path(appData) / "EGEngine" / "recent-scenes.txt";
+}
+
+std::filesystem::path RecentProjectsStoragePath()
+{
+    const char* appData = std::getenv("APPDATA");
+    if (appData == nullptr || appData[0] == '\0')
+        return {};
+    return std::filesystem::path(appData) / "EGEngine" / "recent-projects.txt";
 }
 
 float DrawSplitter(const char* id, const ImVec2 size, const bool vertical)
@@ -265,11 +328,15 @@ void EditorPanels::QueueFileDialog(const FileDialogPurpose purpose)
     m_pendingFileDialogs.push_back(purpose);
 }
 
-void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene& scene)
+void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene& scene,
+                                         eg::render::IRenderer& renderer)
 {
+    m_ownerWindow = ownerWindow;
     ProcessOnePendingAction(ownerWindow);
     ApplyMaterialDialogResults(scene);
     ApplyImportMaterialResults();
+    ProcessProjectDialogResults(scene, renderer, ownerWindow);
+    ResolvePendingSwitch(scene, renderer, ownerWindow);
 }
 
 void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
@@ -278,6 +345,25 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
         return;
     const FileDialogPurpose purpose = m_pendingFileDialogs.front();
     m_pendingFileDialogs.pop_front();
+    if (purpose == FileDialogPurpose::SaveProjectFile) {
+        m_projectDialogResult = FileDialogResult{
+            purpose,
+            SaveFileDialog(ownerWindow, L"Save EG Engine Project",
+                           std::span<const FileDialogFilter>(kProjectFilters),
+                           L"New project")};
+        return;
+    }
+    if (purpose == FileDialogPurpose::OpenProjectFile) {
+        m_projectDialogResult = FileDialogResult{
+            purpose, OpenFileDialog(ownerWindow, L"Open EG Engine Project",
+                                    std::span<const FileDialogFilter>(kProjectFilters))};
+        return;
+    }
+    if (purpose == FileDialogPurpose::SaveAsFolder) {
+        m_projectDialogResult = FileDialogResult{
+            purpose, PickFolderDialog(ownerWindow, L"Save project copy to folder")};
+        return;
+    }
     const bool importingModel = purpose == FileDialogPurpose::ImportFbx;
     const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
         : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
@@ -303,6 +389,8 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         const SceneObject before = *object;
         std::string error;
         const std::string selectedPath = PathToUtf8(*result->path);
+        const std::string storedPath =
+            m_hasProject ? StoredPathForPickedFile(*result->path, m_project) : selectedPath;
         const int slotIndex = m_pendingMaterialSlot;
         m_pendingMaterialSlot = -1;
         Material* target = &object->material;
@@ -315,7 +403,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         }
         bool changed = false;
         if (result->purpose == FileDialogPurpose::ReplaceMaterial) {
-            std::string extension = result->path->extension().string();
+            std::string extension = PathToUtf8(result->path->extension());
             std::transform(extension.begin(), extension.end(), extension.begin(),
                 [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
             if (extension == ".egmat") {
@@ -324,7 +412,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
                     SetStatus("Could not replace material: " + error);
                     continue;
                 }
-                document.material.sourceFile = selectedPath;
+                document.material.sourceFile = storedPath;
                 *target = std::move(document.material);
             } else {
                 ImageData image;
@@ -333,7 +421,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
                     continue;
                 }
                 Material material;
-                material.albedoMap = selectedPath;
+                material.albedoMap = storedPath;
                 *target = std::move(material);
             }
             changed = true;
@@ -345,52 +433,52 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
             }
             switch (result->purpose) {
             case FileDialogPurpose::ReplaceAlbedoMap:
-                target->albedoMap = selectedPath;
+                target->albedoMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceNormalMap:
-                target->normalMap = selectedPath;
+                target->normalMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceOrmMap:
-                target->ormMap = selectedPath;
+                target->ormMap = storedPath;
                 target->roughnessMap.clear();
                 target->metallicMap.clear();
                 target->aoMap.clear();
                 break;
             case FileDialogPurpose::ReplaceRoughnessMap:
                 target->ormMap.clear();
-                target->roughnessMap = selectedPath;
+                target->roughnessMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceMetallicMap:
                 target->ormMap.clear();
-                target->metallicMap = selectedPath;
+                target->metallicMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceAoMap:
                 target->ormMap.clear();
-                target->aoMap = selectedPath;
+                target->aoMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceEmissiveMap:
-                target->emissiveMap = selectedPath;
+                target->emissiveMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceHeightMap:
-                target->heightMap = selectedPath;
+                target->heightMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceSpecularMap:
-                target->specularMap = selectedPath;
+                target->specularMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceDetailMaskMap:
-                target->detailMaskMap = selectedPath;
+                target->detailMaskMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceDetailAlbedoMap:
-                target->detailAlbedoMap = selectedPath;
+                target->detailAlbedoMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceDetailNormalMap:
-                target->detailNormalMap = selectedPath;
+                target->detailNormalMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceClearCoatMaskMap:
-                target->clearCoatMaskMap = selectedPath;
+                target->clearCoatMaskMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceClearCoatRoughnessMap:
-                target->clearCoatRoughnessMap = selectedPath;
+                target->clearCoatRoughnessMap = storedPath;
                 break;
             default: break;
             }
@@ -426,6 +514,702 @@ void EditorPanels::ApplyImportMaterialResults()
     }
 }
 
+void EditorPanels::ProcessProjectDialogResults(Scene& scene, eg::render::IRenderer& renderer,
+                                               const std::uintptr_t ownerWindow)
+{
+    if (!m_projectDialogResult.has_value())
+        return;
+    FileDialogResult result = std::move(*m_projectDialogResult);
+    m_projectDialogResult.reset();
+    if (!result.path.has_value()) {
+        if (result.purpose == FileDialogPurpose::SaveProjectFile) {
+            if (m_saveDialogForSwitch) {
+                m_saveDialogForSwitch = false;
+                m_pendingSwitch.reset();
+                m_switchDecision = SwitchDecision::Pending;
+                m_unsavedPromptRequested = false;
+                m_unsavedPromptShown = false;
+                SetStatus("Save cancelled - switch cancelled");
+            } else {
+                SetStatus("Save cancelled");
+            }
+        }
+        return;
+    }
+    switch (result.purpose) {
+    case FileDialogPurpose::OpenProjectFile:
+        StageOpenProject(*result.path, scene);
+        break;
+    case FileDialogPurpose::SaveProjectFile:
+        FirstSaveToProjectFile(*result.path, scene, renderer, ownerWindow);
+        break;
+    case FileDialogPurpose::SaveAsFolder:
+        PerformSaveAs(*result.path, scene, renderer, ownerWindow);
+        break;
+    default:
+        break;
+    }
+}
+
+void EditorPanels::ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
+                                        const std::uintptr_t ownerWindow)
+{
+    if (!m_pendingSwitch.has_value() || m_switchDecision == SwitchDecision::Pending)
+        return;
+    const SwitchDecision decision = m_switchDecision;
+    m_switchDecision = SwitchDecision::Pending;
+    m_unsavedPromptRequested = false;
+    m_unsavedPromptShown = false;
+    if (decision == SwitchDecision::Cancel) {
+        m_pendingSwitch.reset();
+        SetStatus("Switch cancelled");
+        return;
+    }
+    if (decision == SwitchDecision::Save) {
+        if (!m_hasProject) {
+            // First save: choose where the project lives, then resume the switch.
+            m_saveDialogForSwitch = true;
+            m_switchDecision = SwitchDecision::Pending;
+            QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+            return;
+        }
+        if (!SaveCurrentSceneAndProject(scene)) {
+            // The save already reported why it failed; stay on the current scene.
+            m_pendingSwitch.reset();
+            return;
+        }
+    }
+    PendingProjectSwitch pending = std::move(*m_pendingSwitch);
+    m_pendingSwitch.reset();
+    FinalizeSwitch(std::move(pending), scene, renderer, ownerWindow);
+}
+
+void EditorPanels::DrawUnsavedChangesPrompt()
+{
+    if (!m_pendingSwitch.has_value() || m_switchDecision != SwitchDecision::Pending)
+        return;
+    if (m_saveDialogForSwitch)
+        return;
+    if (!m_unsavedPromptRequested) {
+        ImGui::OpenPopup("UnsavedChanges");
+        m_unsavedPromptRequested = true;
+    }
+    if (ImGui::BeginPopupModal("UnsavedChanges", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        m_unsavedPromptShown = true;
+        ImGui::TextUnformatted("Save changes to the current scene?");
+        if (ImGui::Button("Save")) {
+            m_switchDecision = SwitchDecision::Save;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard")) {
+            m_switchDecision = SwitchDecision::Discard;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            m_switchDecision = SwitchDecision::Cancel;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    } else if (m_unsavedPromptShown) {
+        // Popup dismissed without a button choice (Esc / close button).
+        m_switchDecision = SwitchDecision::Cancel;
+    }
+}
+
+bool EditorPanels::IsSceneDirty(const Scene& scene) const
+{
+    if (!m_hasSavedScene)
+        return false;
+    std::string current;
+    std::string saved;
+    if (!SerializeScene(scene, current) || !SerializeScene(m_savedScene, saved))
+        return false;
+    return current != saved;
+}
+
+void EditorPanels::NoteSceneSaved(const Scene& scene)
+{
+    m_savedScene = scene;
+    m_hasSavedScene = true;
+}
+
+bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
+{
+    if (!m_hasProject) {
+        SetStatus("Choose where to save the project first.");
+        return false;
+    }
+    if (m_currentSceneIndex >= m_project.scenes.size()) {
+        SetStatus("No scene is open.");
+        return false;
+    }
+    std::string document;
+    std::string error;
+    if (!SerializeScene(scene, document, &error)) {
+        SetStatus(error);
+        return false;
+    }
+    m_project.scenes[m_currentSceneIndex].document = std::move(document);
+    m_project.activeScene = m_currentSceneIndex;
+    m_project.modified = eg::CurrentUtcTimestamp();
+    if (!SaveProject(m_project, &error)) {
+        SetStatus(error);
+        return false;
+    }
+    WriteCurrentProjectSettings();
+    NoteSceneSaved(scene);
+    SetStatus("Saved project '" + m_project.DisplayName() + "'");
+    return true;
+}
+
+void EditorPanels::RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene)
+{
+    m_pendingSwitch = std::move(pending);
+    m_switchDecision = IsSceneDirty(scene) ? SwitchDecision::Pending : SwitchDecision::Discard;
+    m_unsavedPromptRequested = false;
+    m_unsavedPromptShown = false;
+}
+
+void EditorPanels::StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene)
+{
+    eg::Project project;
+    std::string error;
+    if (!LoadProject(manifestPath, project, &error)) {
+        SetStatus("Could not open project: " + error);
+        return;
+    }
+    StageProjectOpen(std::move(project), scene);
+}
+
+void EditorPanels::StageProjectOpen(eg::Project&& project, const Scene& scene)
+{
+    // Editor settings are best-effort: a missing or unreadable
+    // settings/editor.json must never block opening the project.
+    eg::EditorSettings settings;
+    std::string settingsError;
+    const bool hasSettings = LoadEditorSettings(
+        project.rootPath / "settings" / "editor.json", settings, &settingsError);
+
+    if (project.scenes.empty()) {
+        // A manifest without scenes still opens: start it with an empty one
+        // so the editor has something to show and the next save keeps it.
+        std::string document;
+        std::string error;
+        if (!SerializeScene(Scene{}, document, &error)) {
+            SetStatus(error);
+            return;
+        }
+        project.scenes.push_back({"Scene 1", std::move(document), {}});
+        project.activeScene = 0;
+        project.modified = eg::CurrentUtcTimestamp();
+    }
+    std::size_t index = project.activeScene < project.scenes.size() ? project.activeScene : 0;
+    if (hasSettings) {
+        std::string wanted = settings.lastSceneName;
+        if (wanted.empty() && !settings.lastScene.empty())
+            wanted = eg::PathToUtf8(Utf8Path(settings.lastScene).stem());
+        for (std::size_t i = 0; i < project.scenes.size() && !wanted.empty(); ++i) {
+            if (project.scenes[i].name == wanted) {
+                index = i;
+                break;
+            }
+        }
+    }
+    Scene loaded;
+    std::string error;
+    if (!DeserializeScene(project.scenes[index].document, loaded, &error)) {
+        SetStatus("Could not load the project scene '" + project.scenes[index].name +
+                  "': " + error);
+        return;
+    }
+    PendingProjectSwitch pending;
+    pending.kind = PendingProjectSwitch::Kind::OpenProject;
+    pending.project = std::move(project);
+    pending.scene = std::move(loaded);
+    pending.sceneIndex = index;
+    if (hasSettings)
+        pending.editorSettings = std::move(settings);
+    RequestSwitch(std::move(pending), scene);
+}
+
+void EditorPanels::StageProjectSceneSwitch(const std::size_t sceneIndex, const Scene& scene)
+{
+    if (!m_hasProject || sceneIndex >= m_project.scenes.size() ||
+        sceneIndex == m_currentSceneIndex)
+        return;
+    Scene loaded;
+    std::string error;
+    if (!DeserializeScene(m_project.scenes[sceneIndex].document, loaded, &error)) {
+        SetStatus("Could not load scene: " + error);
+        return;
+    }
+    PendingProjectSwitch pending;
+    pending.kind = PendingProjectSwitch::Kind::SwitchScene;
+    pending.scene = std::move(loaded);
+    pending.sceneIndex = sceneIndex;
+    RequestSwitch(std::move(pending), scene);
+}
+
+void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
+                                  eg::render::IRenderer& renderer,
+                                  const std::uintptr_t ownerWindow)
+{
+    switch (pending.kind) {
+    case PendingProjectSwitch::Kind::OpenProject:
+        ApplyProjectSwitch(std::move(pending.project), std::move(pending.scene),
+                           pending.sceneIndex, scene, renderer, ownerWindow,
+                           pending.editorSettings);
+        break;
+    case PendingProjectSwitch::Kind::SwitchScene:
+        // Use the live project: a "Save" decision may have rewritten it
+        // after the switch was staged.
+        ApplyProjectSwitch(m_project, std::move(pending.scene), pending.sceneIndex, scene,
+                           renderer, ownerWindow, std::nullopt);
+        break;
+    case PendingProjectSwitch::Kind::NewProject: {
+        // Drop the project association; the next Save asks where it lives.
+        ResetSceneState(Scene{}, scene, renderer);
+        m_project = {};
+        m_hasProject = false;
+        m_currentSceneIndex = 0;
+        m_savedScene = Scene{};
+        m_hasSavedScene = true;
+        ImGui::GetIO().IniFilename = m_defaultIniPath.c_str();
+        UpdateWindowTitle(ownerWindow, false);
+        SetStatus("New project");
+        break;
+    }
+    case PendingProjectSwitch::Kind::NewSceneInProject: {
+        if (!m_hasProject)
+            return;
+        eg::Project project = m_project;
+        std::string document;
+        std::string error;
+        if (!SerializeScene(Scene{}, document, &error)) {
+            SetStatus(error);
+            return;
+        }
+        ProjectScene entry;
+        entry.name = NextSceneName();
+        entry.document = std::move(document);
+        project.scenes.push_back(std::move(entry));
+        const std::size_t index = project.scenes.size() - 1;
+        project.activeScene = index;
+        project.modified = eg::CurrentUtcTimestamp();
+        if (!SaveProject(project, &error)) {
+            SetStatus("Could not save the project: " + error);
+            return;
+        }
+        ApplyProjectSwitch(std::move(project), Scene{}, index, scene, renderer, ownerWindow,
+                           std::nullopt);
+        break;
+    }
+    }
+}
+
+void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
+                                   eg::render::IRenderer& renderer)
+{
+    if (m_runtimeSession.IsPlaying())
+        m_runtimeSession.Stop();
+    m_selectedObjectId = 0;
+    m_selectedObjectIds.clear();
+    m_propertyEditActive = false;
+    m_propertyEditObjectId = 0;
+    m_history.Clear();
+    m_modelCache.Clear(renderer);
+    for (const auto& entry : m_textureThumbnails) {
+        if (entry.second != eg::render::InvalidTextureHandle)
+            renderer.ReleaseTexture(entry.second);
+    }
+    m_textureThumbnails.clear();
+    m_reportedMissingModels.clear();
+    scene = std::move(loadedScene);
+}
+
+void EditorPanels::SetProjectIniPath()
+{
+    std::error_code ec;
+    std::filesystem::create_directories(m_project.rootPath / "settings", ec);
+    m_projectIniPath = eg::PathToUtf8(m_project.rootPath / "settings" / "imgui.ini");
+    ImGui::GetIO().IniFilename = m_projectIniPath.c_str();
+}
+
+void EditorPanels::ApplyProjectSwitch(
+    eg::Project project, Scene&& loadedScene, const std::size_t sceneIndex, Scene& scene,
+    eg::render::IRenderer& renderer, const std::uintptr_t ownerWindow,
+    const std::optional<eg::EditorSettings>& editorSettings)
+{
+    WriteCurrentProjectSettings();
+    ResetSceneState(std::move(loadedScene), scene, renderer);
+    m_project = std::move(project);
+    m_hasProject = true;
+    m_currentSceneIndex = m_project.scenes.empty()
+                              ? 0
+                              : (std::min)(sceneIndex, m_project.scenes.size() - 1);
+    m_project.activeScene = m_currentSceneIndex;
+    NoteSceneSaved(scene);
+    if (editorSettings.has_value())
+        ApplyEditorSettings(*editorSettings);
+    SetProjectIniPath();
+    RecordRecentProject(m_project.manifestPath);
+    UpdateWindowTitle(ownerWindow, false);
+    // Persist lastScene for the scene we just opened, not the previous one.
+    WriteCurrentProjectSettings();
+    SetStatus("Opened project '" + m_project.DisplayName() + "'");
+}
+
+void EditorPanels::FirstSaveToProjectFile(const std::filesystem::path& picked, Scene& scene,
+                                          eg::render::IRenderer& renderer,
+                                          const std::uintptr_t ownerWindow)
+{
+    std::filesystem::path manifest = picked;
+    if (!HasProjectManifestExtension(manifest))
+        manifest += ".egproj";
+    const std::filesystem::path folder = manifest.parent_path();
+    const auto cancelSaveDialogForSwitch = [&]() {
+        m_saveDialogForSwitch = false;
+        m_pendingSwitch.reset();
+        m_switchDecision = SwitchDecision::Pending;
+        m_unsavedPromptRequested = false;
+        m_unsavedPromptShown = false;
+    };
+    std::string error;
+    // The project folder keeps its assets beside the .egproj; make the
+    // standard subfolders even when the scene references nothing yet.
+    std::error_code folderError;
+    std::filesystem::create_directories(folder / "assets" / "models", folderError);
+    std::filesystem::create_directories(folder / "assets" / "materials", folderError);
+    // Bring the models and textures the scene references beside the project.
+    if (!eg::CopySceneAssetsToDirectory(scene, AssetBaseDirectory(), folder, &error)) {
+        SetStatus(error);
+        if (m_saveDialogForSwitch)
+            cancelSaveDialogForSwitch();
+        return;
+    }
+    std::string document;
+    if (!eg::SerializeScene(scene, document, &error)) {
+        SetStatus(error);
+        if (m_saveDialogForSwitch)
+            cancelSaveDialogForSwitch();
+        return;
+    }
+    eg::Project created;
+    created.rootPath = folder;
+    created.manifestPath = manifest;
+    created.name = eg::PathToUtf8(manifest.stem());
+    created.engineVersion = std::string(eg::kEngineVersion);
+    created.created = eg::CurrentUtcTimestamp();
+    created.modified = created.created;
+    created.activeScene = 0;
+    created.scenes = {{"Scene 1", std::move(document), {}}};
+    if (!eg::SaveProject(created, &error)) {
+        SetStatus("Could not save the project: " + error);
+        if (m_saveDialogForSwitch)
+            cancelSaveDialogForSwitch();
+        return;
+    }
+    m_project = std::move(created);
+    m_hasProject = true;
+    m_currentSceneIndex = 0;
+    SetProjectIniPath();
+    RecordRecentProject(m_project.manifestPath);
+    NoteSceneSaved(scene);
+    WriteCurrentProjectSettings();
+    UpdateWindowTitle(ownerWindow, false);
+    SetStatus("Saved project '" + m_project.DisplayName() + "'");
+    if (m_saveDialogForSwitch) {
+        m_saveDialogForSwitch = false;
+        PendingProjectSwitch pending = std::move(*m_pendingSwitch);
+        m_pendingSwitch.reset();
+        m_switchDecision = SwitchDecision::Pending;
+        m_unsavedPromptRequested = false;
+        m_unsavedPromptShown = false;
+        FinalizeSwitch(std::move(pending), scene, renderer, ownerWindow);
+    }
+}
+
+void EditorPanels::SaveProjectStructure()
+{
+    if (!m_hasProject)
+        return;
+    m_project.activeScene = m_currentSceneIndex;
+    m_project.modified = eg::CurrentUtcTimestamp();
+    std::string error;
+    if (!eg::SaveProject(m_project, &error)) {
+        SetStatus("Could not save the project: " + error);
+        return;
+    }
+    WriteCurrentProjectSettings();
+}
+
+std::string EditorPanels::CurrentSceneName() const
+{
+    if (m_hasProject && m_currentSceneIndex < m_project.scenes.size())
+        return m_project.scenes[m_currentSceneIndex].name;
+    return {};
+}
+
+std::string EditorPanels::NextSceneName() const
+{
+    for (int number = 1; number < 10000; ++number) {
+        const std::string candidate = "Scene " + std::to_string(number);
+        bool used = false;
+        for (const ProjectScene& entry : m_project.scenes)
+            used = used || entry.name == candidate;
+        if (!used)
+            return candidate;
+    }
+    return "Scene";
+}
+
+void EditorPanels::DrawSceneSwitcher(Scene& scene)
+{
+    ImGui::SetNextItemWidth(190.0F);
+    const std::string preview = m_hasProject ? CurrentSceneName() : "Untitled";
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    if (ImGui::BeginCombo("##SceneBar", preview.c_str())) {
+        if (m_hasProject) {
+            for (std::size_t index = 0; index < m_project.scenes.size(); ++index) {
+                ImGui::PushID(static_cast<int>(index));
+                const bool selected = index == m_currentSceneIndex;
+                if (ImGui::Selectable(m_project.scenes[index].name.c_str(), selected) &&
+                    !selected)
+                    StageProjectSceneSwitch(index, scene);
+                if (ImGui::BeginPopupContextItem("##SceneContext")) {
+                    if (ImGui::MenuItem("Rename")) {
+                        m_renameSceneRequested = true;
+                        m_renameSceneIndex = index;
+                        m_renameSceneBuffer = m_project.scenes[index].name;
+                    }
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+            }
+        } else {
+            ImGui::TextDisabled("No project open");
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    const bool canMove = m_hasProject && !m_runtimeSession.IsPlaying();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove || m_currentSceneIndex == 0);
+    if (ImGui::ArrowButton("##SceneUp", ImGuiDir_Up)) {
+        std::swap(m_project.scenes[m_currentSceneIndex],
+                  m_project.scenes[m_currentSceneIndex - 1]);
+        --m_currentSceneIndex;
+        SaveProjectStructure();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove || !m_hasProject ||
+                         m_currentSceneIndex + 1 >= m_project.scenes.size());
+    if (ImGui::ArrowButton("##SceneDown", ImGuiDir_Down)) {
+        std::swap(m_project.scenes[m_currentSceneIndex],
+                  m_project.scenes[m_currentSceneIndex + 1]);
+        ++m_currentSceneIndex;
+        SaveProjectStructure();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove);
+    if (ImGui::Button("Rename")) {
+        m_renameSceneRequested = true;
+        m_renameSceneIndex = m_currentSceneIndex;
+        m_renameSceneBuffer = CurrentSceneName();
+    }
+    ImGui::EndDisabled();
+}
+
+void EditorPanels::DrawSceneRenamePopup()
+{
+    if (m_renameSceneRequested) {
+        ImGui::OpenPopup("Rename Scene");
+        m_renameSceneRequested = false;
+    }
+    if (!ImGui::BeginPopupModal("Rename Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    char buffer[256]{};
+    std::snprintf(buffer, sizeof(buffer), "%s", m_renameSceneBuffer.c_str());
+    ImGui::TextUnformatted("Scene name");
+    ImGui::SetNextItemWidth(280.0F);
+    if (ImGui::InputText("##SceneName", buffer, sizeof(buffer)))
+        m_renameSceneBuffer = buffer;
+    const std::string candidate = TrimmedName(m_renameSceneBuffer);
+    bool duplicate = false;
+    if (m_hasProject) {
+        for (std::size_t index = 0; index < m_project.scenes.size(); ++index) {
+            if (index != m_renameSceneIndex &&
+                m_project.scenes[index].name == candidate)
+                duplicate = true;
+        }
+    }
+    const bool valid = !candidate.empty() && !duplicate;
+    if (!valid) {
+        ImGui::TextColored(ImVec4(1.0F, 0.4F, 0.4F, 1.0F),
+                           duplicate ? "That name is already used."
+                                     : "The name cannot be empty.");
+    }
+    ImGui::BeginDisabled(!valid);
+    if (ImGui::Button("Rename")) {
+        if (m_hasProject && m_renameSceneIndex < m_project.scenes.size()) {
+            m_project.scenes[m_renameSceneIndex].name = candidate;
+            SaveProjectStructure();
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
+                                 eg::render::IRenderer& renderer,
+                                 const std::uintptr_t ownerWindow)
+{
+    (void)renderer; // Relative references stay identical in the copy; caches remain valid.
+    if (!m_hasProject) {
+        // Nothing to copy yet: the first save asks for the project file.
+        QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+        return;
+    }
+    const std::string folderName = eg::PathToUtf8(folder.filename());
+    if (!eg::IsSafeProjectFileName(folderName)) {
+        SetStatus("Folder name '" + folderName + "' is not a safe project name.");
+        return;
+    }
+    if (IsSceneDirty(scene) && !SaveCurrentSceneAndProject(scene))
+        return;
+
+    std::string error;
+    if (!CopyProjectFolder(m_project.rootPath, folder, &error)) {
+        SetStatus("Save As failed: " + error);
+        return;
+    }
+    const std::filesystem::path oldManifest = folder / m_project.manifestPath.filename();
+    eg::Project copied;
+    if (!LoadProject(oldManifest, copied, &error)) {
+        SetStatus("Project copied but its manifest could not be read back: " + error);
+        return;
+    }
+    copied.name = folderName;
+    copied.manifestPath = folder / eg::Utf8Path(folderName + ".egproj");
+    copied.modified = eg::CurrentUtcTimestamp();
+    if (!SaveProject(copied, &error)) {
+        SetStatus("Project copied but its manifest could not be updated: " + error);
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove(oldManifest, ec);
+    m_project = std::move(copied);
+    m_currentSceneIndex = m_project.scenes.empty()
+                              ? 0
+                              : (std::min)(m_project.activeScene, m_project.scenes.size() - 1);
+    SetProjectIniPath();
+    RecordRecentProject(m_project.manifestPath);
+    UpdateWindowTitle(ownerWindow, false);
+    SetStatus("Saved project copy to " + eg::PathToUtf8(folder));
+}
+
+void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const bool dirty)
+{
+    std::string title =
+        m_hasProject ? ("EG Engine - " + m_project.DisplayName()) : "EG Engine";
+    if (dirty)
+        title += " *";
+    if (title == m_lastWindowTitle)
+        return;
+    m_lastWindowTitle = title;
+#ifdef _WIN32
+    SetWindowTextW(reinterpret_cast<HWND>(ownerWindow), Utf8ToWide(title).c_str());
+#else
+    (void)ownerWindow;
+#endif
+}
+
+void EditorPanels::EnsureRecentProjectsLoaded()
+{
+    if (m_recentProjectsLoaded)
+        return;
+    const auto storage = RecentProjectsStoragePath();
+    if (!storage.empty())
+        m_recentProjects.Load(storage);
+    m_recentProjectsLoaded = true;
+}
+
+void EditorPanels::RecordRecentProject(const std::filesystem::path& manifestPath)
+{
+    EnsureRecentProjectsLoaded();
+    const auto storage = RecentProjectsStoragePath();
+    if (!storage.empty())
+        m_recentProjects.Record(manifestPath, storage);
+}
+
+eg::EditorSettings EditorPanels::CaptureEditorSettings() const
+{
+    eg::EditorSettings settings;
+    settings.hasCamera = true;
+    settings.cameraPosition = m_camera.Position();
+    settings.cameraForward = m_camera.Forward();
+    settings.cameraPivot = m_camera.Pivot();
+    settings.showGrid = m_showViewportGrid;
+    settings.snapEnabled = m_snapEnabled;
+    switch (m_gizmoMode) {
+    case GizmoMode::Hand: settings.gizmoMode = "hand"; break;
+    case GizmoMode::Translate: settings.gizmoMode = "translate"; break;
+    case GizmoMode::Rotate: settings.gizmoMode = "rotate"; break;
+    case GizmoMode::Scale: settings.gizmoMode = "scale"; break;
+    case GizmoMode::Universal: settings.gizmoMode = "universal"; break;
+    }
+    return settings;
+}
+
+void EditorPanels::ApplyEditorSettings(const eg::EditorSettings& settings)
+{
+    if (settings.hasCamera) {
+        m_camera.SetOrbitPivot(settings.cameraPivot, false);
+        m_camera.SetPose(settings.cameraPosition, settings.cameraForward);
+    }
+    m_showViewportGrid = settings.showGrid;
+    m_snapEnabled = settings.snapEnabled;
+    if (settings.gizmoMode == "hand")
+        m_gizmoMode = GizmoMode::Hand;
+    else if (settings.gizmoMode == "rotate")
+        m_gizmoMode = GizmoMode::Rotate;
+    else if (settings.gizmoMode == "scale")
+        m_gizmoMode = GizmoMode::Scale;
+    else if (settings.gizmoMode == "universal")
+        m_gizmoMode = GizmoMode::Universal;
+    else
+        m_gizmoMode = GizmoMode::Translate;
+}
+
+void EditorPanels::WriteCurrentProjectSettings() const
+{
+    if (!m_hasProject)
+        return;
+    eg::EditorSettings settings = CaptureEditorSettings();
+    settings.lastSceneName = CurrentSceneName();
+    std::string error;
+    // Best effort: losing view state must never block saving or switching.
+    SaveEditorSettings(settings, m_project.rootPath / "settings" / "editor.json", &error);
+}
+
+std::filesystem::path EditorPanels::CurrentSceneDirectory() const
+{
+    return m_hasProject ? m_project.rootPath : std::filesystem::path{};
+}
+
+std::filesystem::path EditorPanels::AssetBaseDirectory() const
+{
+    return CurrentSceneDirectory();
+}
+
 std::optional<FileDialogResult> EditorPanels::TakeFileDialogResult()
 {
     if (m_fileDialogResults.empty())
@@ -456,7 +1240,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings;
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
+    m_frameDirty = IsSceneDirty(scene);
+    UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene);
+    DrawUnsavedChangesPrompt();
     m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
@@ -533,87 +1320,160 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
 void EditorPanels::DrawSceneToolbar(Scene& scene)
 {
     ImGuiIO& io = ImGui::GetIO();
-    if (!m_recentScenesLoaded) {
-        const auto storage = RecentScenesStoragePath();
-        if (!storage.empty()) m_recentScenes.Load(storage);
-        m_recentScenesLoaded = true;
-    }
-    const auto recordRecentScene = [this]() {
-        const auto storage = RecentScenesStoragePath();
-        if (!storage.empty()) m_recentScenes.Record(m_scenePath, storage);
-    };
+    EnsureRecentProjectsLoaded();
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
         !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
-    const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
-    const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
+    // repeat=false: holding a shortcut key must not fire the action over
+    // and over (each save rewrites the file and appends a console line).
+    const bool saveShortcut =
+        shortcutAllowed && command && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false);
+    const bool saveAsShortcut =
+        shortcutAllowed && command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false);
+    const bool openShortcut =
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O, false);
+    const bool newProjectShortcut =
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_N, false);
 
-    const float scenePathWidth = std::clamp(ImGui::GetContentRegionAvail().x * 0.24F,
-                                             128.0F, 250.0F);
-    ToolbarFlow toolbar;
-    ImGui::SetNextItemWidth(scenePathWidth);
-    ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
-    toolbar.Record();
-    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-    toolbar.Place(52.0F);
-    if (ImGui::Button("Save") || saveShortcut) {
-        if (SaveScene(scene, m_scenePath, &m_status)) {
-            recordRecentScene();
-            SetStatus(std::string("Saved ") + m_scenePath);
-        } else {
-            SetStatus(m_status);
+    const auto doSave = [&]() {
+        // Save always saves the project. The first save asks where the
+        // project file lives; later saves write straight back to it.
+        if (!m_hasProject) {
+            QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+            SetStatus("Choose where to save the project");
+            return;
         }
-    }
-    toolbar.Record();
-    toolbar.Place(52.0F);
-    if ((ImGui::Button("Load") || loadShortcut) && m_scenePath[0] != '\0') {
-        if (LoadScene(m_scenePath, scene, &m_status)) {
-            recordRecentScene();
-            m_history.Clear();
+        SaveCurrentSceneAndProject(scene);
+    };
+    const auto doSaveAs = [&]() {
+        if (!m_hasProject) {
+            QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+            return;
+        }
+        QueueFileDialog(FileDialogPurpose::SaveAsFolder);
+    };
+    const auto doOpenProject = [&]() { QueueFileDialog(FileDialogPurpose::OpenProjectFile); };
+    const auto doNewProject = [&]() {
+        PendingProjectSwitch pending;
+        pending.kind = PendingProjectSwitch::Kind::NewProject;
+        RequestSwitch(std::move(pending), scene);
+    };
+    const auto doNewScene = [&]() {
+        if (m_hasProject) {
+            PendingProjectSwitch pending;
+            pending.kind = PendingProjectSwitch::Kind::NewSceneInProject;
+            RequestSwitch(std::move(pending), scene);
+        } else {
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
+            scene.ReplaceObjects({});
+            scene.ReplaceHemisphereLights({});
             m_propertyEditActive = false;
             m_propertyEditObjectId = 0;
+            m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
             m_selectedObjectId = 0;
             m_selectedObjectIds.clear();
-            SetStatus(std::string("Loaded ") + m_scenePath);
-        } else {
-            SetStatus(m_status);
+            NoteSceneSaved(scene);
+            SetStatus("New scene");
         }
+    };
+    if (saveShortcut)
+        doSave();
+    if (saveAsShortcut)
+        doSaveAs();
+    if (openShortcut)
+        doOpenProject();
+    if (newProjectShortcut)
+        doNewProject();
+
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const auto buttonWidth = [](const char* label) {
+        return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
+    };
+    const float arrowWidth = ImGui::GetFrameHeight();
+    const float wLoad = buttonWidth("Load");
+    const float wRenameBtn = buttonWidth("Rename");
+    const float wNewSceneBtn = buttonWidth("New Scene");
+    const float wNewProjectBtn = buttonWidth("New Project");
+    const float wSaveAsBtn = buttonWidth("Save As");
+    const float wSaveBtn = buttonWidth("Save");
+    const float rightGroupWidth =
+        wNewSceneBtn + wNewProjectBtn + wSaveAsBtn + wSaveBtn + spacing * 3.0F;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float sceneBarWidth =
+        190.0F + arrowWidth * 2.0F + wRenameBtn + spacing * 3.0F;
+    float comboWidth = std::clamp(available * 0.23F, 160.0F, 300.0F);
+    bool collapseRightGroup = false;
+    if (sceneBarWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
+        available) {
+        comboWidth = (std::max)(140.0F,
+                                available - sceneBarWidth - wLoad - spacing * 3.0F -
+                                    rightGroupWidth);
+        if (sceneBarWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
+            available)
+            collapseRightGroup = true;
     }
-    toolbar.Record();
-    toolbar.Place(96.0F);
-    if (ImGui::Button("New Scene")) {
-        const SceneSnapshot before = CaptureSceneSnapshot(scene);
-        scene.ReplaceObjects({});
-        scene.ReplaceHemisphereLights({});
-        m_propertyEditActive = false;
-        m_propertyEditObjectId = 0;
-        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
-        m_selectedObjectId = 0;
-        m_selectedObjectIds.clear();
-        SetStatus("New scene");
-    }
-    toolbar.Record();
-    toolbar.Place(132.0F);
-    const bool recentScenesOpen = ImGui::BeginCombo("Recent", "Recent scenes");
-    toolbar.Record();
-    if (recentScenesOpen) {
-        for (const std::string& path : m_recentScenes.Paths()) {
-            const bool selected = path == m_scenePath;
-            if (ImGui::Selectable(path.c_str(), selected)) {
-                std::snprintf(m_scenePath, sizeof(m_scenePath), "%s", path.c_str());
-                if (LoadScene(m_scenePath, scene, &m_status)) {
-                    m_history.Clear();
-                    m_selectedObjectId = 0;
-                    m_selectedObjectIds.clear();
-                    SetStatus(std::string("Loaded ") + m_scenePath);
-                } else {
-                    SetStatus(m_status);
-                }
+    const float rightWidth = collapseRightGroup ? buttonWidth("...") : rightGroupWidth;
+    DrawSceneSwitcher(scene);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    if (ImGui::Button("Load", ImVec2(wLoad, 0.0F)))
+        doOpenProject();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(comboWidth);
+    const std::string comboPreview = m_hasProject ? m_project.DisplayName() : "Recent projects";
+    if (ImGui::BeginCombo("##ProjectSwitcher", comboPreview.c_str())) {
+        // Two projects can share a display name (same .egproj name in
+        // different folders): give each row its own ID and show the parent
+        // folder when the plain name would be ambiguous.
+        std::unordered_map<std::string, int> stemCounts;
+        for (const std::filesystem::path& recent : m_recentProjects.Paths())
+            ++stemCounts[eg::PathToUtf8(recent.stem())];
+        for (const std::filesystem::path& recent : m_recentProjects.Paths()) {
+            const std::string fullPath = eg::PathToUtf8(recent);
+            std::string label = eg::PathToUtf8(recent.stem());
+            if (stemCounts[label] > 1) {
+                const std::string parent = eg::PathToUtf8(recent.parent_path().filename());
+                if (!parent.empty())
+                    label += "  (" + parent + ")";
             }
+            const bool selected = m_hasProject && recent == m_project.manifestPath;
+            ImGui::PushID(fullPath.c_str());
+            if (ImGui::Selectable(label.c_str(), selected))
+                StageOpenProject(recent, scene);
+            ImGui::PopID();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", fullPath.c_str());
         }
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - rightWidth);
+    if (!collapseRightGroup) {
+        if (ImGui::Button("New Scene", ImVec2(wNewSceneBtn, 0.0F)))
+            doNewScene();
+        ImGui::SameLine();
+        if (ImGui::Button("New Project", ImVec2(wNewProjectBtn, 0.0F)))
+            doNewProject();
+        ImGui::SameLine();
+        if (ImGui::Button("Save As", ImVec2(wSaveAsBtn, 0.0F)))
+            doSaveAs();
+        ImGui::SameLine();
+        if (ImGui::Button("Save", ImVec2(wSaveBtn, 0.0F)))
+            doSave();
+    } else if (ImGui::BeginMenu("...")) {
+        if (ImGui::MenuItem("New Scene"))
+            doNewScene();
+        if (ImGui::MenuItem("New Project"))
+            doNewProject();
+        if (ImGui::MenuItem("Save As"))
+            doSaveAs();
+        if (ImGui::MenuItem("Save"))
+            doSave();
+        ImGui::EndMenu();
+    }
     ImGui::EndDisabled();
+    ImGui::NewLine();
+    ToolbarFlow toolbar;
     if (!m_runtimeSession.IsPlaying()) {
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
@@ -648,10 +1508,30 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
         toolbar.Record();
     }
-    if (!m_status.empty()) {
-        const float statusWidth = ImGui::CalcTextSize(m_status.c_str()).x;
-        toolbar.Place(statusWidth);
-        ImGui::TextDisabled("%s", m_status.c_str());
+    if (!m_hasProject && !m_runtimeSession.IsPlaying()) {
+        constexpr const char* untitledHint =
+            "Untitled project - press Save to choose where it lives";
+        toolbar.Place(ImGui::CalcTextSize(untitledHint).x);
+        ImGui::TextDisabled("%s", untitledHint);
+        toolbar.Record();
+    }
+    {
+        std::string statusText;
+        if (m_hasProject) {
+            statusText = "Project " + m_project.DisplayName();
+            if (m_frameDirty)
+                statusText += " *";
+        }
+        if (!m_status.empty()) {
+            if (!statusText.empty())
+                statusText += "  |  ";
+            statusText += m_status;
+        }
+        if (!statusText.empty()) {
+            const float statusWidth = ImGui::CalcTextSize(statusText.c_str()).x;
+            toolbar.Place(statusWidth);
+            ImGui::TextDisabled("%s", statusText.c_str());
+        }
     }
     // Add Light sits at the far right of the toolbar row, past the status.
     {
@@ -684,6 +1564,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
     }
+    DrawSceneRenamePopup();
     DrawAddLightPopup(scene);
 }
 
@@ -953,8 +1834,12 @@ void EditorPanels::DrawAddLightPopup(Scene& scene)
 
 void EditorPanels::SetStatus(std::string message)
 {
-    m_status = std::move(message);
-    m_consoleMessages.push_back(m_status);
+    m_status = message;
+    // Never flood the console with the same line back to back (a repeated
+    // action or a per-frame warning would otherwise fill the log).
+    if (!m_consoleMessages.empty() && m_consoleMessages.back() == message)
+        return;
+    m_consoleMessages.push_back(std::move(message));
     if (m_consoleMessages.size() > 100)
         m_consoleMessages.pop_front();
 }
@@ -1278,8 +2163,11 @@ std::filesystem::path EditorPanels::ResolveModelPath(const SceneObject& object) 
 {
     std::filesystem::path modelPath = Utf8Path(object.modelPath);
     if (modelPath.is_absolute()) return modelPath;
-    const std::filesystem::path sceneDirectory =
-        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    if (m_hasProject) {
+        if (const auto resolved = ResolveProjectPath(m_project.rootPath, object.modelPath))
+            return *resolved;
+    }
+    const std::filesystem::path sceneDirectory = CurrentSceneDirectory();
     return sceneDirectory.empty() ? modelPath : sceneDirectory / modelPath;
 }
 
@@ -1349,8 +2237,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         return;
     }
 
-    const std::filesystem::path sceneDirectory =
-        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    const std::filesystem::path sceneDirectory = AssetBaseDirectory();
     std::string relativeModelPath;
     std::vector<Material> slots;
     std::string error;
@@ -1548,7 +2435,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         m_camera.Focus(selected->transform.position, 0.5F);
                 }
             }
-            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P))
+            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P, false))
                 m_camera.ToggleProjection();
             input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
             input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
@@ -1560,7 +2447,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_camera.Update(input);
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
-            if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
+            if (command && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
                 if (scene.FindObject(m_selectedObjectId) != nullptr) {
                     const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t copyId = scene.DuplicateObject(m_selectedObjectId);
@@ -1572,7 +2459,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     }
                 }
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
                 const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
                     ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
                 const SceneSnapshot before = CaptureSceneSnapshot(scene);
@@ -1589,8 +2476,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         viewport.UpdateCameraState(m_camera, size.x, size.y);
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
-        renderer.SetAssetBasePath(
-            std::filesystem::path(std::string(m_scenePath)).parent_path());
+        renderer.SetAssetBasePath(AssetBaseDirectory());
         EnsureModelsUploaded(scene, renderer);
         renderer.RenderScene(scene, m_camera);
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
@@ -1801,8 +2687,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (ImGui::IsKeyPressed(ImGuiKey_T))
                 m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
                                                            : GizmoMode::Universal;
-            if (!command && ImGui::IsKeyPressed(ImGuiKey_L)) m_localSpace = !m_localSpace;
-            if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_L, false)) m_localSpace = !m_localSpace;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
             if (m_gizmoMode != GizmoMode::Hand) {
@@ -2178,8 +3064,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 if (texPath.is_relative() && !sourceFile.empty())
                     texPath = Utf8Path(sourceFile).parent_path() / texPath;
                 else if (texPath.is_relative()) {
-                    const std::filesystem::path sceneDir =
-                        std::filesystem::path(std::string(m_scenePath)).parent_path();
+                    const std::filesystem::path sceneDir = CurrentSceneDirectory();
                     if (!sceneDir.empty()) texPath = sceneDir / texPath;
                 }
                 eg::ImageData image;

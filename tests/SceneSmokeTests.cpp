@@ -6,6 +6,10 @@
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/Project.hpp>
+#include <eg/engine/ProjectCopy.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
@@ -21,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <string_view>
 #include <type_traits>
@@ -206,6 +211,24 @@ void TestRecentScenes()
     eg::editor::RecentScenes loaded;
     Check(loaded.Load(storage) && loaded.Paths() == recent.Paths(),
           "recent scene list persists and reloads from disk");
+
+    // Non-ASCII folder names (Arabic, UTF-8 bytes D9 85 D8 AD D8 B1 D9 83
+    // D9 8A) must round-trip as UTF-8. The old ANSI storage called
+    // path.string(), which throws for characters outside the system code
+    // page and crashed the editor right after a dialog save.
+    const auto arabicDir = root / eg::Utf8Path("\xD9\x85\xD8\xAD\xD8\xB1\xD9\x83\xD9\x8A");
+    std::filesystem::create_directories(arabicDir);
+    const auto arabicScene = arabicDir / "scene.egscene";
+    std::ofstream(arabicScene) << "{}";
+    eg::editor::RecentScenes arabicRecent;
+    Check(arabicRecent.Record(arabicScene, storage),
+          "scene in a non-ASCII folder is recorded without throwing");
+    Check(!arabicRecent.Paths().empty() &&
+              arabicRecent.Paths().front() == eg::PathToUtf8(arabicScene),
+          "recent scene path is stored as UTF-8");
+    eg::editor::RecentScenes arabicLoaded;
+    Check(arabicLoaded.Load(storage) && arabicLoaded.Paths() == arabicRecent.Paths(),
+          "non-ASCII recent scene path reloads from disk");
     std::filesystem::remove_all(root);
 }
 
@@ -424,8 +447,8 @@ void TestModelObjects()
     std::string encoded;
     std::string error;
     Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
-    Check(encoded.find("\"version\": 8") != std::string::npos,
-          "model data is written as scene format version 8");
+    Check(encoded.find("\"version\": 9") != std::string::npos,
+          "model data is written as scene format version 9");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
     const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
@@ -437,7 +460,7 @@ void TestModelObjects()
           loadedInstance->templateId == crateTemplate &&
           loaded.Templates().size() == 3 &&
           loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
-          "model objects, slots, masters and links round-trip through version 8");
+          "model objects, slots, masters and links round-trip through version 9");
 
     const std::filesystem::path fixture =
         std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
@@ -900,8 +923,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 8") != std::string::npos,
-          "library masters and links are written as scene format version 8");
+    Check(encoded.find("\"version\": 9") != std::string::npos,
+          "library masters and links are written as scene format version 9");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -1429,9 +1452,9 @@ void TestLights()
         // The same bytes labeled version 7 load with defaults for the new
         // fields (flags on, no hemisphere lights).
         std::string asVersion7 = encoded;
-        const std::string_view version8 = "\"version\": 8";
-        if (const std::size_t at = asVersion7.find(version8); at != std::string::npos)
-            asVersion7.replace(at, version8.size(), "\"version\": 7");
+        const std::string_view version9 = "\"version\": 9";
+        if (const std::size_t at = asVersion7.find(version9); at != std::string::npos)
+            asVersion7.replace(at, version9.size(), "\"version\": 7");
         eg::Scene legacy;
         Check(eg::DeserializeScene(asVersion7, legacy, &error),
               "version 7 documents still load: " + error);
@@ -1479,6 +1502,674 @@ void TestLights()
     }
 }
 
+void TestProjectSystem()
+{
+    // Non-ASCII fixture names written as UTF-8 hex escapes so the source
+    // stays ASCII-only (MSVC reads narrow literals in the system code page
+    // without /utf-8): Arabic for "my project", "the main scene", "test".
+    const std::string arabicProjectName = "\xD9\x85\xD8\xB4\xD8\xB1\xD9\x88\xD8\xB9\xD9\x8A";
+    const std::string arabicSceneName =
+        "\xD8\xA7\xD9\x84\xD9\x85\xD8\xB4\xD9\x87\xD8\xAF \xD8\xA7\xD9\x84\xD8\xB1\xD8\xA6\xD9\x8A\xD8\xB3\xD9\x8A";
+    const std::string arabicTestWord = "\xD8\xA7\xD8\xAE\xD8\xAA\xD8\xA8\xD8\xA7\xD8\xB1";
+
+    const auto normalized = [](const std::string_view path) {
+        const auto result = eg::NormalizeProjectRelativePath(path);
+        return result.has_value() ? *result : std::string{"<invalid>"};
+    };
+    Check(normalized("scenes/Main.egscene") == "scenes/Main.egscene",
+          "project paths keep their normalized form");
+    Check(normalized("scenes\\Main.egscene") == "scenes/Main.egscene",
+          "backslashes become forward slashes");
+    Check(normalized("./scenes/./Main.egscene") == "scenes/Main.egscene",
+          "dot segments are removed");
+    Check(normalized("scenes/sub/../Main.egscene") == "scenes/Main.egscene",
+          "dot-dot inside the root resolves");
+    Check(normalized("a/b/../../c.egscene") == "c.egscene",
+          "dot-dot at the root boundary resolves");
+    Check(!eg::NormalizeProjectRelativePath("").has_value(), "empty paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath(".").has_value(), "the bare dot is rejected");
+    Check(!eg::NormalizeProjectRelativePath("..").has_value(), "the bare dot-dot is rejected");
+    Check(!eg::NormalizeProjectRelativePath("../escape.egscene").has_value(),
+          "paths escaping the root are rejected");
+    Check(!eg::NormalizeProjectRelativePath("a/../../escape.egscene").has_value(),
+          "paths escaping after a descent are rejected");
+    Check(!eg::NormalizeProjectRelativePath("/absolute.egscene").has_value(),
+          "rooted paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("\\absolute.egscene").has_value(),
+          "backslash-rooted paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("C:/escape.egscene").has_value(),
+          "drive paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("C:\\escape.egscene").has_value(),
+          "drive backslash paths are rejected");
+    Check(!eg::NormalizeProjectRelativePath("//server/share/file.egscene").has_value(),
+          "UNC paths are rejected");
+    Check(normalized("scenes/" + arabicSceneName + ".egscene") ==
+              "scenes/" + arabicSceneName + ".egscene",
+          "non-ASCII scene names survive normalization");
+
+    Check(eg::IsSafeProjectFileName("MyGame"), "plain names are safe file names");
+    Check(eg::IsSafeProjectFileName("My Game"), "spaces inside a name are fine");
+    Check(eg::IsSafeProjectFileName(arabicProjectName), "non-ASCII names are safe file names");
+    Check(eg::IsSafeProjectFileName("console"), "names starting with a reserved word are fine");
+    Check(!eg::IsSafeProjectFileName(""), "empty names are unsafe");
+    Check(!eg::IsSafeProjectFileName(" "), "blank names are unsafe");
+    Check(!eg::IsSafeProjectFileName("."), "dot names are unsafe");
+    Check(!eg::IsSafeProjectFileName(".."), "dot-dot names are unsafe");
+    Check(!eg::IsSafeProjectFileName("a/b"), "separators are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("a\\b"), "backslash separators are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("a:b"), "colons are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("a*b"), "asterisks are unsafe in a file name");
+    Check(!eg::IsSafeProjectFileName("CON"), "reserved device names are unsafe");
+    Check(!eg::IsSafeProjectFileName("con.txt"), "reserved device names stay unsafe with extensions");
+    Check(!eg::IsSafeProjectFileName("COM1"), "reserved port names are unsafe");
+    Check(!eg::IsSafeProjectFileName("name."), "trailing dots are unsafe");
+    Check(!eg::IsSafeProjectFileName("name "), "trailing spaces are unsafe");
+
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg_project_path_test";
+    const auto resolved = eg::ResolveProjectPath(root, "scenes/Main.egscene");
+    Check(resolved.has_value(), "valid relative paths resolve against the root");
+    Check(eg::PathToUtf8(*resolved) == eg::PathToUtf8(root / "scenes" / "Main.egscene"),
+          "resolved paths are root-joined");
+    Check(!eg::ResolveProjectPath(root, "../escape.egscene").has_value(),
+          "escaping relative paths do not resolve");
+    const auto relative = eg::MakeProjectRelativePath(root, root / "scenes" / "Main.egscene");
+    Check(relative.has_value() && *relative == "scenes/Main.egscene",
+          "absolute paths inside the root become project-relative");
+    Check(!eg::MakeProjectRelativePath(root, root).has_value(),
+          "the root itself has no relative form");
+    const std::filesystem::path outside =
+        std::filesystem::temp_directory_path() / "eg_project_outside_test" / "file.egscene";
+    Check(!eg::MakeProjectRelativePath(root, outside).has_value(),
+          "paths outside the root are refused");
+    Check(eg::IsPathInsideDirectory(root, root / "a" / "b"),
+          "descendant paths are inside the directory");
+    Check(eg::IsPathInsideDirectory(root, root), "the directory itself counts as inside");
+    Check(!eg::IsPathInsideDirectory(root, outside), "sibling paths are outside the directory");
+
+    std::string error;
+    eg::Scene firstProjectScene;
+    firstProjectScene.AddObject(eg::ObjectType::Cube);
+    std::string firstSceneDocument;
+    Check(eg::SerializeScene(firstProjectScene, firstSceneDocument, &error),
+          "the first project scene serializes: " + error);
+    std::string secondSceneDocument;
+    Check(eg::SerializeScene(eg::Scene{}, secondSceneDocument, &error),
+          "the second project scene serializes: " + error);
+
+    eg::Project project;
+    project.name = "MyGame";
+    project.engineVersion = "0.1.0";
+    project.created = "2026-12-13T10:00:00Z";
+    project.modified = "2026-12-13T10:05:00Z";
+    project.activeScene = 1;
+    project.scenes = {{"Main", firstSceneDocument, {}}, {"Level 2", secondSceneDocument, {}}};
+    std::string encoded;
+    Check(eg::SerializeProject(project, encoded, &error),
+          "project manifest serializes: " + error);
+    Check(encoded.find("\"format\": \"egproject\"") != std::string::npos,
+          "manifest carries the egproject format tag");
+    Check(encoded.find("\"formatVersion\": 2") != std::string::npos,
+          "manifest is written as format version 2");
+    Check(encoded.find("\"activeScene\": 1") != std::string::npos,
+          "manifest records the active scene index");
+    eg::Project decoded;
+    Check(eg::DeserializeProject(encoded, decoded, &error),
+          "project manifest deserializes: " + error);
+    Check(decoded.name == project.name && decoded.engineVersion == project.engineVersion &&
+              decoded.created == project.created && decoded.modified == project.modified &&
+              decoded.activeScene == project.activeScene &&
+              decoded.scenes.size() == project.scenes.size(),
+          "manifest round trip preserves the project fields");
+    Check(decoded.scenes[0].name == "Main" && decoded.scenes[1].name == "Level 2" &&
+              decoded.scenes[0].document == firstSceneDocument &&
+              decoded.scenes[1].document == secondSceneDocument,
+          "manifest round trip preserves every scene document");
+    eg::Scene decodedScene;
+    Check(eg::DeserializeScene(decoded.scenes[0].document, decodedScene, &error) &&
+              decodedScene.Objects().size() == 1,
+          "an embedded scene document loads back as a scene: " + error);
+
+    std::string discarded;
+    eg::Project duplicateNames = project;
+    duplicateNames.scenes[1].name = "Main";
+    Check(!eg::SerializeProject(duplicateNames, discarded, &error),
+          "duplicate scene names refuse to save");
+    eg::Project emptyDocument = project;
+    emptyDocument.scenes[0].document.clear();
+    Check(!eg::SerializeProject(emptyDocument, discarded, &error),
+          "a scene without a document refuses to save");
+    eg::Project badActive = project;
+    badActive.activeScene = 5;
+    Check(!eg::SerializeProject(badActive, discarded, &error),
+          "an out-of-range active scene refuses to save");
+
+    eg::Project fallback;
+    fallback.name = "FallbackName";
+    Check(fallback.DisplayName() == "FallbackName", "the name field is the display-name fallback");
+
+    eg::Project colliding;
+    colliding.extensionFields["name"] = "\"evil\"";
+    Check(!eg::SerializeProject(colliding, discarded, &error),
+          "extension fields may not shadow known keys");
+
+    const std::string withFutureKeys =
+        R"({"format":"egproject","formatVersion":2,"name":"Future","activeScene":0,"scenes":[{"name":"Main","document":"{\"version\":9}"}],"futurePhysics":{"gravity":[0,-9.8,0]},"experimentalFlag":true,"buildNumber":42})";
+    eg::Project future;
+    Check(eg::DeserializeProject(withFutureKeys, future, &error),
+          "unknown manifest keys do not block loading: " + error);
+    Check(future.extensionFields.size() == 3U, "unknown keys are kept aside for later");
+    std::string futureEncoded;
+    Check(eg::SerializeProject(future, futureEncoded, &error),
+          "manifest with unknown keys re-serializes: " + error);
+    Check(futureEncoded.find("\"futurePhysics\"") != std::string::npos &&
+              futureEncoded.find("-9.8") != std::string::npos &&
+              futureEncoded.find("\"experimentalFlag\": true") != std::string::npos &&
+              futureEncoded.find("\"buildNumber\": 42") != std::string::npos,
+          "unknown keys survive a round trip verbatim");
+    eg::Project futureAgain;
+    Check(eg::DeserializeProject(futureEncoded, futureAgain, &error) &&
+              futureAgain.extensionFields.size() == 3U,
+          "preserved unknown keys stay preserved on the second round trip");
+
+    // Version 1 manifests list scene files by path; the reader turns them
+    // into uniquely named legacy entries that LoadProject resolves.
+    const std::string legacyManifest =
+        R"({"format":"egproject","formatVersion":1,"name":"Old","scenes":["scenes/A/Main.egscene","scenes/B/Main.egscene"],"startupScene":"scenes/B/Main.egscene"})";
+    eg::Project legacy;
+    Check(eg::DeserializeProject(legacyManifest, legacy, &error),
+          "version 1 manifests stay readable: " + error);
+    Check(legacy.scenes.size() == 2 && legacy.scenes[0].name == "Main" &&
+              legacy.scenes[1].name == "Main 2" && legacy.activeScene == 1 &&
+              legacy.scenes[0].legacyPath == "scenes/A/Main.egscene",
+          "version 1 scene paths become uniquely named legacy entries");
+
+    eg::Project rejected;
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":3,"scenes":[]})",
+                                  rejected, &error) &&
+              error.find("newer") != std::string::npos,
+          "newer manifest versions are refused with a clear message");
+    Check(!eg::DeserializeProject("{", rejected, &error), "truncated JSON is rejected");
+    Check(!eg::DeserializeProject("[]", rejected, &error), "a non-object manifest is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"other","formatVersion":1})", rejected, &error),
+          "a wrong format tag is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"egproject"})", rejected, &error),
+          "a missing formatVersion is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":1.5})", rejected,
+                                  &error),
+          "a fractional formatVersion is rejected");
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":1} trailing)",
+                                  rejected, &error),
+          "trailing garbage after the document is rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":"scenes/Main.egscene"})",
+              rejected, &error),
+          "version 1 scenes must be an array");
+    Check(!eg::DeserializeProject(R"({"format":"egproject","formatVersion":1,"scenes":["C:/evil.egscene"]})",
+                                  rejected, &error),
+          "absolute scene paths are rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":["../evil.egscene"]})",
+              rejected, &error),
+          "escaping scene paths are rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":["scenes/A.egscene","scenes/./A.egscene"]})",
+              rejected, &error),
+          "duplicate scenes after normalization are rejected");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":1,"scenes":["scenes/A.egscene"],"startupScene":"scenes/B.egscene"})",
+              rejected, &error),
+          "the startup scene must be listed in scenes");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":2,"scenes":["scenes/A.egscene"]})",
+              rejected, &error),
+          "version 2 scene entries must be objects");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":2,"scenes":[{"name":"Main"}]})",
+              rejected, &error),
+          "a version 2 scene entry needs a document");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":2,"scenes":[{"name":"Main","document":"{}"},{"name":"Main","document":"{}"}]})",
+              rejected, &error),
+          "version 2 scene names must be unique");
+    Check(!eg::DeserializeProject(
+              R"({"format":"egproject","formatVersion":2,"activeScene":3,"scenes":[{"name":"Main","document":"{}"}]})",
+              rejected, &error),
+          "the active scene must be inside the scene list");
+
+    const std::filesystem::path projectDir =
+        std::filesystem::temp_directory_path() / eg::Utf8Path("eg_project_" + arabicTestWord);
+    std::error_code ignored;
+    std::filesystem::remove_all(projectDir, ignored);
+    ignored.clear();
+    std::filesystem::create_directories(projectDir, ignored);
+    Check(!ignored, "a non-ASCII project folder can be created");
+
+    eg::Project onDisk;
+    onDisk.manifestPath = projectDir / eg::Utf8Path(arabicProjectName + ".egproj");
+    onDisk.name = arabicProjectName;
+    onDisk.engineVersion = "0.1.0";
+    onDisk.created = "2026-12-13T10:00:00Z";
+    onDisk.modified = "2026-12-13T10:00:00Z";
+    onDisk.activeScene = 0;
+    onDisk.scenes = {{arabicSceneName, secondSceneDocument, {}}};
+    Check(eg::SaveProject(onDisk, &error), "a project with non-ASCII names saves: " + error);
+    Check(std::filesystem::exists(onDisk.manifestPath), "the manifest file was created");
+
+    eg::Project loaded;
+    Check(eg::LoadProject(onDisk.manifestPath, loaded, &error),
+          "a project with non-ASCII names loads: " + error);
+    Check(loaded.scenes.size() == 1 && loaded.scenes[0].name == arabicSceneName &&
+              loaded.scenes[0].document == secondSceneDocument &&
+              loaded.activeScene == onDisk.activeScene,
+          "non-ASCII scene names and documents survive the file round trip");
+    Check(loaded.DisplayName() == arabicProjectName,
+          "the display name comes from the manifest file name");
+    Check(eg::PathToUtf8(loaded.rootPath) == eg::PathToUtf8(projectDir),
+          "the root path is the manifest folder");
+
+    onDisk.modified = "2026-12-13T11:00:00Z";
+    Check(eg::SaveProject(onDisk, &error), "the project saves a second time: " + error);
+    std::filesystem::path backupPath = onDisk.manifestPath;
+    backupPath += ".bak";
+    Check(std::filesystem::exists(backupPath), "the previous manifest is kept as .bak");
+    std::ifstream backupStream(backupPath, std::ios::binary);
+    const std::string backupText((std::istreambuf_iterator<char>(backupStream)),
+                                 std::istreambuf_iterator<char>());
+    Check(backupText.find("2026-12-13T10:00:00Z") != std::string::npos &&
+              backupText.find("2026-12-13T11:00:00Z") == std::string::npos,
+          ".bak holds the previous manifest, not the new one");
+    std::filesystem::path temporaryPath = onDisk.manifestPath;
+    temporaryPath += ".tmp";
+    Check(!std::filesystem::exists(temporaryPath), "no temporary file is left behind after saving");
+
+    eg::Project invalid = onDisk;
+    invalid.scenes[0].name.clear();
+    Check(!eg::SaveProject(invalid, &error), "an invalid project refuses to save");
+    eg::Project afterFailure;
+    Check(eg::LoadProject(onDisk.manifestPath, afterFailure, &error) &&
+              afterFailure.modified == "2026-12-13T11:00:00Z",
+          "a failed save leaves the previous manifest intact");
+
+    eg::Project missing;
+    Check(!eg::LoadProject(projectDir / "does-not-exist.egproj", missing, &error),
+          "loading a missing manifest fails cleanly");
+
+    // Version 1 projects migrate on load: scene files listed by path are
+    // read into the project, scene-relative paths are rebased to the project
+    // root, and the next save writes version 2.
+    const std::filesystem::path legacyDir = projectDir.parent_path() / "eg_project_legacy";
+    std::filesystem::remove_all(legacyDir, ignored);
+    std::filesystem::create_directories(legacyDir / "scenes", ignored);
+    eg::Scene legacyScene;
+    const std::uint64_t migratedCubeId = legacyScene.AddObject(eg::ObjectType::Cube).id;
+    legacyScene.FindObject(migratedCubeId)->material.albedoMap =
+        "../assets/models/textures/brick.png";
+    std::string legacySceneText;
+    Check(eg::SerializeScene(legacyScene, legacySceneText, &error),
+          "the legacy scene serializes: " + error);
+    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 9");
+    Check(legacyVersionTag != std::string::npos, "the legacy scene has a version tag");
+    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 9").size(),
+                            "\"version\": 8");
+    {
+        std::ofstream sceneFile(legacyDir / "scenes" / "Main.egscene", std::ios::binary);
+        sceneFile << legacySceneText;
+        std::ofstream manifestFile(legacyDir / "OldGame.egproj", std::ios::binary);
+        manifestFile << R"({"format":"egproject","formatVersion":1,"name":"OldGame","scenes":["scenes/Main.egscene"],"startupScene":"scenes/Main.egscene"})";
+    }
+    eg::Project migrated;
+    Check(eg::LoadProject(legacyDir / "OldGame.egproj", migrated, &error),
+          "a version 1 project loads and migrates: " + error);
+    Check(migrated.scenes.size() == 1 && migrated.scenes[0].legacyPath.empty() &&
+              migrated.scenes[0].name == "Main" && migrated.activeScene == 0,
+          "the legacy scene file is read into the project");
+    eg::Scene migratedScene;
+    Check(eg::DeserializeScene(migrated.scenes[0].document, migratedScene, &error) &&
+              migratedScene.Objects()[0].material.albedoMap ==
+                  "assets/models/textures/brick.png",
+          "legacy scene-relative paths are rebased to the project root: " + error);
+    std::string migratedEncoded;
+    Check(eg::SerializeProject(migrated, migratedEncoded, &error) &&
+              migratedEncoded.find("\"formatVersion\": 2") != std::string::npos,
+          "a migrated project writes version 2");
+    std::filesystem::remove_all(legacyDir, ignored);
+    std::filesystem::remove_all(projectDir, ignored);
+
+    // Scene format v9 (Phase 2): current scenes write version 9, while a
+    // version 8 document loads unchanged and re-saves to v9 with identical
+    // content. The serializer stores paths verbatim; resolving them against
+    // the project root instead of the scene file lands with the editor
+    // wiring in Phase 3.
+    eg::Scene versionSource;
+    const std::uint64_t cubeId = versionSource.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* cube = versionSource.FindObject(cubeId);
+    cube->material.albedoMap = "assets/models/textures/brick.png";
+    const std::uint64_t masterId = versionSource.FindOrCreateTemplate(*cube);
+    cube->templateId = masterId;
+    const std::uint64_t lightId = versionSource.AddDirectionalLight();
+    eg::SceneObject* sun = versionSource.FindObject(lightId);
+    sun->directionalLight.intensity = 2.5F;
+    sun->castShadow = false;
+
+    std::string versionNine;
+    Check(eg::SerializeScene(versionSource, versionNine, &error),
+          "scene serializes for the version 9 test: " + error);
+    Check(versionNine.find("\"version\": 9") != std::string::npos,
+          "scenes are written as format version 9");
+
+    std::string versionEight = versionNine;
+    const std::size_t versionTag = versionEight.find("\"version\": 9");
+    Check(versionTag != std::string::npos, "the version 9 tag is present to forge a v8 twin");
+    versionEight.replace(versionTag, std::string("\"version\": 9").size(), "\"version\": 8");
+
+    eg::Scene fromLegacy;
+    Check(eg::DeserializeScene(versionEight, fromLegacy, &error),
+          "version 8 scenes remain loadable: " + error);
+    std::string resaved;
+    Check(eg::SerializeScene(fromLegacy, resaved, &error),
+          "a legacy scene re-saves cleanly: " + error);
+    Check(resaved.find("\"version\": 9") != std::string::npos,
+          "legacy scenes are rewritten as version 9 on save");
+    Check(resaved == versionNine,
+          "legacy load then save reproduces the original document exactly");
+
+    eg::Scene reloaded;
+    Check(eg::DeserializeScene(resaved, reloaded, &error),
+          "the rewritten version 9 scene loads again: " + error);
+    Check(reloaded.Objects().size() == 2 && reloaded.Templates().size() == 1,
+          "the rewritten scene keeps its objects, light and library master");
+    const eg::SceneObject& roundTrippedCube = reloaded.Objects()[0];
+    Check(roundTrippedCube.material.albedoMap == "assets/models/textures/brick.png" &&
+              roundTrippedCube.templateId == reloaded.Templates()[0].id,
+          "materials and library links survive the legacy rewrite");
+    const eg::SceneObject& roundTrippedSun = reloaded.Objects()[1];
+    Check(roundTrippedSun.type == eg::ObjectType::DirectionalLight &&
+              NearlyEqual(roundTrippedSun.directionalLight.intensity, 2.5F) &&
+              !roundTrippedSun.castShadow,
+          "light settings survive the legacy rewrite");
+
+    // Phase 3 engine operations: scene-version peeking, project creation,
+    // folder copying for Save As, and legacy path rebasing.
+    Check(eg::PeekSceneFormatVersion(versionNine) == std::optional<std::uint64_t>{9},
+          "the current scene version peeks as 9");
+    Check(eg::PeekSceneFormatVersion(versionEight) == std::optional<std::uint64_t>{8},
+          "a legacy scene version peeks as 8");
+    Check(!eg::PeekSceneFormatVersion("not json").has_value(), "garbage has no scene version");
+    Check(!eg::PeekSceneFormatVersion(R"({"format":"eg-engine-scene"})").has_value(),
+          "a missing version has no scene version");
+
+    const std::filesystem::path phase3Root =
+        std::filesystem::temp_directory_path() / "eg_project_phase3";
+    std::filesystem::remove_all(phase3Root, ignored);
+    const std::filesystem::path newProjectFolder = phase3Root / "MyGame";
+    const std::filesystem::path newProjectFile = newProjectFolder / "MyGame.egproj";
+    eg::Project created;
+    Check(eg::CreateProject(newProjectFile, created, &error),
+          "a project can be created: " + error);
+    Check(std::filesystem::is_directory(newProjectFolder / "assets" / "models") &&
+              std::filesystem::is_directory(newProjectFolder / "assets" / "materials") &&
+              std::filesystem::is_directory(newProjectFolder / "settings"),
+          "project creation makes the standard folders");
+    Check(created.DisplayName() == "MyGame", "the created project is named after its file");
+    Check(created.scenes.size() == 1U && created.scenes[0].name == "Scene 1" &&
+              created.activeScene == 0,
+          "the created project starts with one active scene");
+    Check(created.created.size() == 20U && created.created[4] == '-' &&
+              created.created[10] == 'T' && created.created.back() == 'Z',
+          "creation stamps an ISO-8601 UTC timestamp");
+    eg::Project createdLoaded;
+    Check(eg::LoadProject(created.manifestPath, createdLoaded, &error),
+          "the created project loads back: " + error);
+    eg::Scene emptyStartup;
+    Check(eg::DeserializeScene(createdLoaded.scenes[0].document, emptyStartup, &error) &&
+              emptyStartup.Objects().empty(),
+          "the created startup scene is a loadable empty scene: " + error);
+    eg::Project duplicateProject;
+    Check(!eg::CreateProject(newProjectFile, duplicateProject, &error),
+          "creating a project over an existing file is refused");
+
+    {
+        std::ofstream note(newProjectFolder / "assets" / "models" / "note.txt",
+                           std::ios::binary);
+        note << "hello";
+        std::filesystem::create_directories(newProjectFolder / ".egcache", ignored);
+        std::ofstream junk(newProjectFolder / ".egcache" / "junk.bin", std::ios::binary);
+        junk << "junk";
+        std::filesystem::create_directories(newProjectFolder / "keepme", ignored);
+        std::ofstream keep(newProjectFolder / "keepme" / "x.txt", std::ios::binary);
+        keep << "keep";
+    }
+    const std::filesystem::path copyFolder = phase3Root / "MyGame Copy";
+    Check(eg::CopyProjectFolder(newProjectFolder, copyFolder, &error),
+          "a project folder copies to a new location: " + error);
+    Check(std::filesystem::exists(copyFolder / "assets" / "models" / "note.txt"),
+          "the copy includes assets");
+    Check(std::filesystem::exists(copyFolder / "keepme" / "x.txt"),
+          "the copy includes unknown folders");
+    Check(!std::filesystem::exists(copyFolder / ".egcache"),
+          "the copy excludes the .egcache folder");
+    std::filesystem::path stagingPath = copyFolder;
+    stagingPath += ".staging";
+    Check(!std::filesystem::exists(stagingPath),
+          "no staging folder is left behind after copying");
+    eg::Project copied;
+    Check(eg::LoadProject(copyFolder / "MyGame.egproj", copied, &error) &&
+              copied.scenes.size() == created.scenes.size() &&
+              copied.scenes[0].name == created.scenes[0].name &&
+              copied.scenes[0].document == created.scenes[0].document,
+          "the copied project opens with the same scenes: " + error);
+    const std::filesystem::path movedFolder = phase3Root / "Moved";
+    std::filesystem::rename(copyFolder, movedFolder, ignored);
+    eg::Project moved;
+    Check(eg::LoadProject(movedFolder / "MyGame.egproj", moved, &error) &&
+              moved.activeScene == 0 && moved.scenes[0].name == "Scene 1",
+          "a moved project still opens: " + error);
+    Check(!eg::CopyProjectFolder(newProjectFolder, newProjectFolder / "inside", &error),
+          "copying a project into itself is rejected");
+    Check(!eg::CopyProjectFolder(newProjectFolder, newProjectFolder, &error),
+          "copying a project onto itself is rejected");
+    const std::filesystem::path occupiedFolder = phase3Root / "Occupied";
+    std::filesystem::create_directories(occupiedFolder, ignored);
+    {
+        std::ofstream blocker(occupiedFolder / "file.txt", std::ios::binary);
+        blocker << "x";
+    }
+    Check(!eg::CopyProjectFolder(newProjectFolder, occupiedFolder, &error),
+          "copying onto a non-empty folder is rejected");
+    Check(std::filesystem::exists(occupiedFolder / "file.txt"),
+          "a rejected copy leaves the destination untouched");
+    Check(std::filesystem::exists(newProjectFolder / "assets" / "models" / "note.txt"),
+          "copying leaves the source project untouched");
+
+    eg::Scene legacyPaths;
+    const std::uint64_t legacyCubeId = legacyPaths.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* legacyCube = legacyPaths.FindObject(legacyCubeId);
+    legacyCube->modelPath = "..\\assets\\models\\quad.fbx";
+    legacyCube->material.albedoMap = "../assets/models/textures/brick.png";
+    legacyCube->material.sourceFile = "assets/materials/wood.egmat";
+    const std::uint64_t legacyMaster = legacyPaths.FindOrCreateTemplate(*legacyCube);
+    legacyCube->templateId = legacyMaster;
+    const std::uint64_t legacyModelId = legacyPaths.AddObject(eg::ObjectType::Model).id;
+    eg::SceneObject* legacyModel = legacyPaths.FindObject(legacyModelId);
+    legacyModel->materialSlots.push_back(eg::Material{});
+    const std::filesystem::path outsideFile =
+        std::filesystem::temp_directory_path() / "eg_outside_material.egmat";
+    legacyModel->materialSlots[0].sourceFile = eg::PathToUtf8(outsideFile);
+    legacyModel->materialSlots[0].normalMap = "../assets/models/textures/normal.png";
+
+    eg::RebaseScenePathsToProjectRoot(legacyPaths, newProjectFolder / "scenes",
+                                      newProjectFolder);
+    const eg::SceneObject* rebasedCube = legacyPaths.FindObject(legacyCubeId);
+    Check(rebasedCube->modelPath == "assets/models/quad.fbx",
+          "scene-relative model paths rebase to the project root");
+    Check(rebasedCube->material.albedoMap == "assets/models/textures/brick.png",
+          "scene-relative texture paths rebase to the project root");
+    Check(rebasedCube->material.sourceFile == "scenes/assets/materials/wood.egmat",
+          "scene-relative material paths rebase without changing the target file");
+    const eg::ObjectTemplate* legacyTemplate = legacyPaths.FindTemplate(legacyMaster);
+    Check(legacyTemplate != nullptr &&
+              legacyTemplate->prototype.material.albedoMap ==
+                  "assets/models/textures/brick.png",
+          "library master paths rebase too");
+    const eg::SceneObject* rebasedModel = legacyPaths.FindObject(legacyModelId);
+    Check(rebasedModel->materialSlots[0].sourceFile == eg::PathToUtf8(outsideFile),
+          "references outside the project are left untouched by rebasing");
+    Check(rebasedModel->materialSlots[0].normalMap == "assets/models/textures/normal.png",
+          "model material slot paths rebase too");
+    std::filesystem::remove_all(phase3Root, ignored);
+
+    // Phase 5: editor settings round trip and loose-scene conversion.
+    eg::EditorSettings settings;
+    settings.hasCamera = true;
+    settings.cameraPosition = {1.0F, 2.0F, 3.0F};
+    settings.cameraForward = {0.0F, -0.5F, -0.8660254F};
+    settings.cameraPivot = {0.0F, 1.0F, 0.0F};
+    settings.showGrid = false;
+    settings.snapEnabled = true;
+    settings.gizmoMode = "rotate";
+    settings.lastScene = "scenes/Level 2.egscene";
+    settings.lastSceneName = "Level 2";
+    std::string settingsText;
+    Check(eg::SerializeEditorSettings(settings, settingsText, &error),
+          "editor settings serialize: " + error);
+    eg::EditorSettings settingsLoaded;
+    Check(eg::DeserializeEditorSettings(settingsText, settingsLoaded, &error),
+          "editor settings deserialize: " + error);
+    Check(settingsLoaded.hasCamera && settingsLoaded.showGrid == settings.showGrid &&
+              settingsLoaded.snapEnabled == settings.snapEnabled &&
+              settingsLoaded.gizmoMode == settings.gizmoMode &&
+              settingsLoaded.lastScene == settings.lastScene &&
+              settingsLoaded.lastSceneName == settings.lastSceneName &&
+              NearlyEqual(settingsLoaded.cameraPosition.x, 1.0F) &&
+              NearlyEqual(settingsLoaded.cameraPosition.y, 2.0F) &&
+              NearlyEqual(settingsLoaded.cameraPosition.z, 3.0F) &&
+              NearlyEqual(settingsLoaded.cameraForward.y, -0.5F) &&
+              NearlyEqual(settingsLoaded.cameraPivot.y, 1.0F),
+          "editor settings round trip preserves every field");
+    Check(!eg::DeserializeEditorSettings("{oops", settingsLoaded, &error),
+          "corrupt editor settings are rejected");
+    Check(!eg::DeserializeEditorSettings(R"({"format":"other","version":1})", settingsLoaded,
+                                         &error),
+          "a wrong editor-settings format is rejected");
+    Check(eg::DeserializeEditorSettings(
+              R"({"format":"egeditor-settings","version":1,"futureField":42})", settingsLoaded,
+              &error) &&
+              !settingsLoaded.hasCamera && settingsLoaded.showGrid,
+          "unknown settings keys are ignored with defaults kept");
+
+    const std::filesystem::path looseRoot =
+        std::filesystem::temp_directory_path() / "eg_project_convert_loose";
+    std::filesystem::remove_all(looseRoot, ignored);
+    std::filesystem::create_directories(looseRoot / "assets" / "models" / "textures", ignored);
+    std::filesystem::create_directories(looseRoot / "assets" / "materials", ignored);
+    {
+        std::ofstream fbx(looseRoot / "assets" / "models" / "quad.fbx", std::ios::binary);
+        fbx << "fbx-bytes";
+        std::ofstream brick(looseRoot / "assets" / "materials" / "brick.png", std::ios::binary);
+        brick << "brick";
+        std::ofstream stone(looseRoot / "assets" / "models" / "textures" / "stone.png",
+                            std::ios::binary);
+        stone << "stone";
+    }
+    eg::Scene looseScene;
+    const std::uint64_t looseModelId = looseScene.AddObject(eg::ObjectType::Model).id;
+    eg::SceneObject* looseModel = looseScene.FindObject(looseModelId);
+    looseModel->modelPath = "assets/models/quad.fbx";
+    looseModel->materialSlots.push_back(eg::Material{});
+    looseModel->materialSlots[0].sourceFile =
+        eg::PathToUtf8(looseRoot / "assets" / "materials" / "wood.egmat");
+    looseModel->materialSlots[0].albedoMap = "brick.png";
+    const std::uint64_t looseCubeId = looseScene.AddObject(eg::ObjectType::Cube).id;
+    eg::SceneObject* looseCube = looseScene.FindObject(looseCubeId);
+    looseCube->material.albedoMap = "assets/models/textures/stone.png";
+    const std::filesystem::path looseScenePath = looseRoot / "level.egscene";
+    Check(eg::SaveScene(looseScene, looseScenePath, &error),
+          "loose fixture scene saves: " + error);
+    std::string originalLooseText;
+    {
+        std::ifstream input(looseScenePath, std::ios::binary);
+        originalLooseText.assign((std::istreambuf_iterator<char>(input)),
+                                 std::istreambuf_iterator<char>());
+    }
+    const std::filesystem::path convertedFolder =
+        std::filesystem::temp_directory_path() / "ConvertedGame";
+    std::filesystem::remove_all(convertedFolder, ignored);
+    eg::Project converted;
+    Check(eg::ConvertSceneFileToProject(looseScenePath, convertedFolder, converted, &error),
+          "a loose scene converts to a project: " + error);
+    Check(converted.DisplayName() == "ConvertedGame" && converted.scenes.size() == 1 &&
+              converted.scenes[0].name == "level",
+          "the converted project is named after its folder with the converted scene embedded");
+    std::string afterConversionText;
+    {
+        std::ifstream input(looseScenePath, std::ios::binary);
+        afterConversionText.assign((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    }
+    Check(afterConversionText == originalLooseText,
+          "conversion never modifies the original scene");
+    Check(std::filesystem::exists(convertedFolder / "assets" / "models" / "quad.fbx") &&
+              std::filesystem::exists(convertedFolder / "assets" / "models" / "textures" /
+                                      "brick.png") &&
+              std::filesystem::exists(convertedFolder / "assets" / "models" / "textures" /
+                                      "stone.png"),
+          "conversion copies models and textures into the project");
+    eg::Scene convertedScene;
+    Check(eg::DeserializeScene(converted.scenes[0].document, convertedScene, &error),
+          "the converted scene loads from the project: " + error);
+    const eg::SceneObject* convertedModel = &convertedScene.Objects()[0];
+    Check(convertedModel->modelPath == "assets/models/quad.fbx" &&
+              convertedModel->materialSlots[0].albedoMap == "assets/models/textures/brick.png" &&
+              convertedModel->materialSlots[0].sourceFile.empty(),
+          "converted references are project-relative and the material anchor is cleared");
+    const eg::SceneObject* convertedCube = &convertedScene.Objects()[1];
+    Check(convertedCube->material.albedoMap == "assets/models/textures/stone.png",
+          "primitive material textures convert too");
+    eg::Project convertedLoaded;
+    Check(eg::LoadProject(converted.manifestPath, convertedLoaded, &error) &&
+              convertedLoaded.scenes.size() == 1 &&
+              convertedLoaded.scenes[0].document == converted.scenes[0].document,
+          "the converted project opens: " + error);
+
+    // Loose-save asset copying: saving the loose scene to a new folder
+    // brings its models and textures along and rewrites the references.
+    const std::filesystem::path saveCopyFolder =
+        std::filesystem::temp_directory_path() / "eg_project_save_copy_dest";
+    std::filesystem::remove_all(saveCopyFolder, ignored);
+    Check(eg::CopySceneAssetsToDirectory(looseScene, looseRoot, saveCopyFolder, &error),
+          "loose-save asset copy succeeds: " + error);
+    Check(std::filesystem::exists(saveCopyFolder / "assets" / "models" / "quad.fbx") &&
+              std::filesystem::exists(saveCopyFolder / "assets" / "models" / "textures" /
+                                      "brick.png") &&
+              std::filesystem::exists(saveCopyFolder / "assets" / "models" / "textures" /
+                                      "stone.png"),
+          "loose save copies models and textures beside the scene");
+    Check(looseScene.Objects()[0].modelPath == "assets/models/quad.fbx" &&
+              looseScene.Objects()[0].materialSlots[0].albedoMap ==
+                  "assets/models/textures/brick.png" &&
+              looseScene.Objects()[0].materialSlots[0].sourceFile.empty() &&
+              looseScene.Objects()[1].material.albedoMap == "assets/models/textures/stone.png",
+          "loose-save references point at the copied files");
+    const std::string copiedModelPath = looseScene.Objects()[0].modelPath;
+    Check(eg::CopySceneAssetsToDirectory(looseScene, saveCopyFolder, saveCopyFolder, &error) &&
+              looseScene.Objects()[0].modelPath == copiedModelPath &&
+              !std::filesystem::exists(saveCopyFolder / "assets" / "models" / "quad 2.fbx"),
+          "saving in place copies nothing and keeps references");
+    looseScene.Objects()[1].material.normalMap = "assets/models/textures/missing.png";
+    const std::filesystem::path saveCopyFolder2 =
+        std::filesystem::temp_directory_path() / "eg_project_save_copy_dest2";
+    std::filesystem::remove_all(saveCopyFolder2, ignored);
+    Check(eg::CopySceneAssetsToDirectory(looseScene, looseRoot, saveCopyFolder2, &error) &&
+              looseScene.Objects()[1].material.normalMap ==
+                  "assets/models/textures/missing.png",
+          "missing texture files keep their reference and do not block saving");
+    std::filesystem::remove_all(saveCopyFolder, ignored);
+    std::filesystem::remove_all(saveCopyFolder2, ignored);
+    std::filesystem::remove_all(looseRoot, ignored);
+    std::filesystem::remove_all(convertedFolder, ignored);
+}
+
 } // namespace
 
 int main()
@@ -1503,6 +2194,7 @@ int main()
     TestImageLoading();
     TestMaterialDocumentsAndOrmPacking();
     TestFbxImport();
+    TestProjectSystem();
 
     eg::Scene scene;
     Check(scene.Objects().empty(), "new scenes start empty");

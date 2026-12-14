@@ -1,5 +1,7 @@
 #pragma once
 
+#include <eg/engine/EditorSettings.hpp>
+#include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
@@ -7,7 +9,7 @@
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/ModelCache.hpp>
 #include <eg/editor/ModelImportDialog.hpp>
-#include <eg/editor/RecentScenes.hpp>
+#include <eg/editor/RecentProjects.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/render/IRenderer.hpp>
 
@@ -47,6 +49,9 @@ enum class FileDialogPurpose {
     ReplaceClearCoatMaskMap,
     ReplaceClearCoatRoughnessMap,
     ReplaceImportMaterial,
+    OpenProjectFile,
+    SaveProjectFile, // First save: choose the .egproj the project lives at.
+    SaveAsFolder,
 };
 
 struct FileDialogResult {
@@ -58,7 +63,8 @@ class EditorPanels {
 public:
     void Draw(Scene& scene, SceneViewportRenderer& viewport, eg::render::IRenderer& renderer);
     void QueueFileDialog(FileDialogPurpose purpose);
-    void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene);
+    void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene,
+                               eg::render::IRenderer& renderer);
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
@@ -76,6 +82,57 @@ private:
     void SetStatus(std::string message);
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
+    // A validated project/scene switch waiting for the unsaved-changes
+    // decision (or ready to finalize on the next processed frame).
+    struct PendingProjectSwitch {
+        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject };
+        Kind kind = Kind::OpenProject;
+        eg::Project project{};
+        Scene scene{};
+        std::size_t sceneIndex = 0;
+        std::filesystem::path manifestPath;
+        std::optional<eg::EditorSettings> editorSettings;
+    };
+    enum class SwitchDecision { Pending, Save, Discard, Cancel };
+
+    void ProcessProjectDialogResults(Scene& scene, eg::render::IRenderer& renderer,
+                                     std::uintptr_t ownerWindow);
+    void ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
+                              std::uintptr_t ownerWindow);
+    void DrawUnsavedChangesPrompt();
+    bool IsSceneDirty(const Scene& scene) const;
+    bool SaveCurrentSceneAndProject(Scene& scene);
+    void NoteSceneSaved(const Scene& scene);
+    void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
+    void FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
+                        eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
+    void ApplyProjectSwitch(eg::Project project, Scene&& loadedScene,
+                            std::size_t sceneIndex, Scene& scene,
+                            eg::render::IRenderer& renderer, std::uintptr_t ownerWindow,
+                            const std::optional<eg::EditorSettings>& editorSettings);
+    void ResetSceneState(Scene&& loadedScene, Scene& scene,
+                         eg::render::IRenderer& renderer);
+    void StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene);
+    void StageProjectOpen(eg::Project&& project, const Scene& scene);
+    void StageProjectSceneSwitch(std::size_t sceneIndex, const Scene& scene);
+    void FirstSaveToProjectFile(const std::filesystem::path& manifestPath, Scene& scene,
+                                eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
+    void SaveProjectStructure();
+    void DrawSceneSwitcher(Scene& scene);
+    void DrawSceneRenamePopup();
+    std::string CurrentSceneName() const;
+    std::string NextSceneName() const;
+    void SetProjectIniPath();
+    eg::EditorSettings CaptureEditorSettings() const;
+    void ApplyEditorSettings(const eg::EditorSettings& settings);
+    void WriteCurrentProjectSettings() const;
+    void PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
+                       eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
+    void UpdateWindowTitle(std::uintptr_t ownerWindow, bool dirty);
+    void EnsureRecentProjectsLoaded();
+    void RecordRecentProject(const std::filesystem::path& manifestPath);
+    std::filesystem::path CurrentSceneDirectory() const;
+    std::filesystem::path AssetBaseDirectory() const;
     void ApplyMaterialDialogResults(Scene& scene);
     void ApplyImportMaterialResults();
     void ApplyModelImport(Scene& scene);
@@ -101,7 +158,6 @@ private:
     SceneObject m_propertyEditBefore;
     std::uint64_t m_propertyEditObjectId = 0;
     bool m_propertyEditActive = false;
-    char m_scenePath[260] = "scene.egscene";
     std::string m_status;
     std::deque<std::string> m_consoleMessages;
     std::deque<FileDialogPurpose> m_pendingFileDialogs;
@@ -119,8 +175,30 @@ private:
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
     FrameTimeProfiler m_frameTimeProfiler;
-    RecentScenes m_recentScenes;
-    bool m_recentScenesLoaded = false;
+    // Project state. A project is inactive until one is opened or the first
+    // save writes one; the scenes (and their documents) live in m_project.
+    eg::Project m_project{};
+    bool m_hasProject = false;
+    std::size_t m_currentSceneIndex = 0;
+    Scene m_savedScene{};
+    bool m_hasSavedScene = true; // Baseline: the empty startup scene.
+    std::optional<FileDialogResult> m_projectDialogResult;
+    std::optional<PendingProjectSwitch> m_pendingSwitch;
+    SwitchDecision m_switchDecision = SwitchDecision::Pending;
+    bool m_unsavedPromptRequested = false;
+    bool m_unsavedPromptShown = false;
+    bool m_saveDialogForSwitch = false;
+    std::uintptr_t m_ownerWindow = 0;
+    RecentProjects m_recentProjects;
+    bool m_recentProjectsLoaded = false;
+    bool m_frameDirty = false;
+    std::string m_lastWindowTitle;
+    std::string m_projectIniPath;
+    const std::string m_defaultIniPath = "imgui.ini";
+    // Scene bar: rename popup state.
+    bool m_renameSceneRequested = false;
+    std::size_t m_renameSceneIndex = 0;
+    std::string m_renameSceneBuffer;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
     float m_selectionStartX = 0.0F;

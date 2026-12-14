@@ -1,4 +1,5 @@
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
 #include <algorithm>
@@ -29,7 +30,9 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 8;
+// v9: stored asset paths are relative to the project root. The loader keeps
+// reading v1-v8, whose paths stay relative to the scene file as before.
+constexpr std::uint64_t kSceneFormatVersion = 9;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -1081,7 +1084,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
     if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
         *version != 4.0 && *version != 5.0 && *version != 6.0 && *version != 7.0 &&
-        *version != static_cast<double>(kSceneFormatVersion))) {
+        *version != 8.0 && *version != static_cast<double>(kSceneFormatVersion))) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
@@ -1483,13 +1486,13 @@ bool SaveMaterial(const MaterialDocument& material, const std::filesystem::path&
     if (!SerializeMaterial(material, contents, error)) return false;
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (!stream) {
-        SetError(error, "Could not open material file for writing: " + path.string());
+        SetError(error, "Could not open material file for writing: " + PathToUtf8(path));
         return false;
     }
     stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
     stream.flush();
     if (!stream) {
-        SetError(error, "Failed while writing material file: " + path.string());
+        SetError(error, "Failed while writing material file: " + PathToUtf8(path));
         return false;
     }
     if (error != nullptr) error->clear();
@@ -1508,12 +1511,12 @@ bool LoadMaterial(const std::filesystem::path& path, MaterialDocument& material,
     }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        SetError(error, "Could not open material file: " + path.string());
+        SetError(error, "Could not open material file: " + PathToUtf8(path));
         return false;
     }
     std::string contents((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (stream.bad()) {
-        SetError(error, "Failed while reading material file: " + path.string());
+        SetError(error, "Failed while reading material file: " + PathToUtf8(path));
         return false;
     }
     return DeserializeMaterial(contents, material, error);
@@ -1560,6 +1563,40 @@ bool PackOrmImage(const ImageData* ao, const ImageData* roughness, const ImageDa
     return true;
 }
 
+std::optional<std::uint64_t> PeekSceneFormatVersion(const std::string_view input)
+{
+    JsonValue root;
+    std::string parseError;
+    if (!JsonParser(input).Parse(root, parseError))
+        return std::nullopt;
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr)
+        return std::nullopt;
+    const JsonValue* versionValue = Find(*object, "version");
+    if (versionValue == nullptr)
+        return std::nullopt;
+    const auto* version = std::get_if<double>(&versionValue->value);
+    if (version == nullptr || !std::isfinite(*version) || std::floor(*version) != *version ||
+        *version < 0.0)
+        return std::nullopt;
+    return static_cast<std::uint64_t>(*version);
+}
+
+std::optional<std::uint64_t> ReadSceneFormatVersion(const std::filesystem::path& path)
+{
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError || fileSize > kMaximumDocumentBytes)
+        return std::nullopt;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream)
+        return std::nullopt;
+    std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    if (stream.bad())
+        return std::nullopt;
+    return PeekSceneFormatVersion(document);
+}
+
 bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::string* error)
 {
     std::string document;
@@ -1569,7 +1606,7 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
     {
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
         if (!stream) {
-            SetError(error, "Could not open temporary scene file for writing: " + temporary.string());
+            SetError(error, "Could not open temporary scene file for writing: " + PathToUtf8(temporary));
             return false;
         }
         stream.write(document.data(), static_cast<std::streamsize>(document.size()));
@@ -1578,7 +1615,7 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
             stream.close();
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            SetError(error, "Failed to write the scene file: " + temporary.string());
+            SetError(error, "Failed to write the scene file: " + PathToUtf8(temporary));
             return false;
         }
     }
@@ -1620,12 +1657,12 @@ bool LoadScene(const std::filesystem::path& path, Scene& scene, std::string* err
     }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        SetError(error, "Could not open scene file: " + path.string());
+        SetError(error, "Could not open scene file: " + PathToUtf8(path));
         return false;
     }
     std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (stream.bad()) {
-        SetError(error, "Failed while reading the scene file: " + path.string());
+        SetError(error, "Failed while reading the scene file: " + PathToUtf8(path));
         return false;
     }
     return DeserializeScene(document, scene, error);

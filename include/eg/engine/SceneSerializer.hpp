@@ -2,7 +2,9 @@
 
 #include <eg/engine/Scene.hpp>
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -15,5 +17,12 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path,
                std::string* error = nullptr);
 bool LoadScene(const std::filesystem::path& path, Scene& scene,
                std::string* error = nullptr);
+
+// Reads only the declared format version of a scene document (or file),
+// without validating the rest. Returns std::nullopt for unparseable input.
+// Lets project-aware callers tell scene-relative (v1-v8) references from
+// project-relative (v9) ones before deciding how to resolve paths.
+std::optional<std::uint64_t> PeekSceneFormatVersion(std::string_view input);
+std::optional<std::uint64_t> ReadSceneFormatVersion(const std::filesystem::path& path);
 
 } // namespace eg

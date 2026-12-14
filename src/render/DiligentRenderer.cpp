@@ -59,6 +59,15 @@ namespace {
 using namespace DirectX;
 using namespace Diligent;
 
+// UTF-8 form for logs and cache keys. path.string()/generic_string() use
+// the system code page and throw under MSVC for characters it cannot
+// represent (for example Arabic folder names on an en-US system).
+std::string PathToUtf8(const std::filesystem::path& path)
+{
+    const std::u8string text = path.generic_u8string();
+    return {reinterpret_cast<const char*>(text.data()), text.size()};
+}
+
 struct Vertex {
     XMFLOAT3 position;
     XMFLOAT3 normal;
@@ -1473,10 +1482,10 @@ public:
             std::string error;
             if (!eg::LoadImage(path, image, &error)) {
                 OutputDebugStringA(("EG Engine: material texture load failed: " +
-                                    path.string() + ": " + error + "\n").c_str());
+                                    PathToUtf8(path) + ": " + error + "\n").c_str());
                 return static_cast<ITextureView*>(nullptr);
             }
-            binding.textures[handleIndex] = UploadTexture(path.generic_string(), image, srgb);
+            binding.textures[handleIndex] = UploadTexture(PathToUtf8(path), image, srgb);
             return binding.textures[handleIndex] == InvalidTextureHandle
                 ? nullptr : static_cast<ITextureView*>(TextureView(binding.textures[handleIndex]));
         };
@@ -1505,10 +1514,10 @@ public:
                 std::string error;
                 if (eg::LoadImage(path, channelImages[channel], &error)) {
                     loaded[channel] = &channelImages[channel];
-                    packedKey += path.generic_string();
+                    packedKey += PathToUtf8(path);
                 } else {
                     OutputDebugStringA(("EG Engine: ORM source map load failed: " +
-                                        path.string() + ": " + error + "\n").c_str());
+                                        PathToUtf8(path) + ": " + error + "\n").c_str());
                 }
             }
             packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
