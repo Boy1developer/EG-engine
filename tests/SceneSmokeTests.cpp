@@ -27,6 +27,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -540,10 +541,14 @@ void TestModelBoundsAndPicking()
     cube.transform.scale = {2.0F, 2.0F, 2.0F};
     eg::Vec3 center{};
     float radius = 0.0F;
-    Check(eg::editor::WorldBounds(cube, nullptr, center, radius) &&
-          NearlyEqual(center.x, 10.0F) && NearlyEqual(center.y, 0.0F) &&
+    const bool worldBoundsOk = eg::editor::WorldBounds(cube, nullptr, center, radius);
+    const std::string worldBoundsMessage =
+        "world bounds account for object position and scale (center " +
+        std::to_string(center.x) + ", " + std::to_string(center.y) + ", " +
+        std::to_string(center.z) + "; radius " + std::to_string(radius) + ")";
+    Check(worldBoundsOk && NearlyEqual(center.x, 10.0F) && NearlyEqual(center.y, 0.0F) &&
           std::abs(radius - 1.7320508F) < 1.0e-4F,
-          "world bounds account for object position and scale");
+          worldBoundsMessage);
 
     eg::editor::EditorCamera camera;
     eg::editor::SceneViewportRenderer viewport;
