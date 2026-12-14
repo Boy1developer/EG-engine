@@ -10,10 +10,13 @@
 
 namespace eg {
 
-// Project manifests (*.egproj) are small versioned JSON documents owned by
-// EG Engine. Unknown top-level keys are preserved verbatim (see
-// Project::extensionFields); a manifest from a newer format version is
-// refused with a clear error instead of being partially read.
+// Project manifests (*.egproj) are versioned JSON documents owned by
+// EG Engine. Version 2 embeds every scene document in full (see
+// ProjectScene); version 1 manifests that list scene files by path still
+// load and are upgraded on the next save. Unknown top-level keys are
+// preserved verbatim (see Project::extensionFields); a manifest from a
+// newer format version is refused with a clear error instead of being
+// partially read.
 
 bool SerializeProject(const Project& project, std::string& output, std::string* error = nullptr);
 bool DeserializeProject(std::string_view input, Project& project, std::string* error = nullptr);
@@ -23,6 +26,9 @@ bool DeserializeProject(std::string_view input, Project& project, std::string* e
 bool SaveProject(const Project& project, std::string* error = nullptr);
 
 // Loads and validates a manifest, filling in rootPath and manifestPath.
+// Version 1 projects have their scene files read into the in-memory scenes
+// (and legacy scene-relative paths rebased to the project root), so callers
+// always receive a complete project.
 bool LoadProject(const std::filesystem::path& manifestPath, Project& project,
                  std::string* error = nullptr);
 
@@ -30,19 +36,19 @@ bool LoadProject(const std::filesystem::path& manifestPath, Project& project,
 // stamping manifest created/modified fields.
 std::string CurrentUtcTimestamp();
 
-// Creates a new project inside folderPath (which may not exist yet): the
-// standard layout (scenes/, assets/models/, assets/materials/, settings/),
-// an empty startup scene, and a manifest named after the folder. Refused
-// when the folder already contains a .egproj manifest.
-bool CreateProject(const std::filesystem::path& folderPath, Project& project,
+// Creates a new project at manifestPath (which must end in .egproj): the
+// assets/models, assets/materials and settings folders, one empty scene
+// named "Scene 1", and the project file itself. An existing file at
+// manifestPath is replaced (the save dialog already asked the user).
+bool CreateProject(const std::filesystem::path& manifestPath, Project& project,
                    std::string* error = nullptr);
 
-// Converts a loose scene file into a project in destinationFolder: creates
-// the standard layout, copies the scene into scenes/, copies referenced
-// models and textures into assets/, rewrites references to project-relative
-// form, and writes a manifest whose startup scene is the converted scene.
-// The source scene file is never modified. References whose files cannot be
-// found are kept verbatim (best effort, like the importer today).
+// Converts a loose scene file into a project in destinationFolder: copies
+// referenced models and textures into assets/, rewrites references to
+// project-relative form, and writes a project whose only scene is the
+// converted scene document. The source scene file is never modified.
+// References whose files cannot be found are kept verbatim (best effort,
+// like the importer today).
 bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
                                const std::filesystem::path& destinationFolder, Project& project,
                                std::string* error = nullptr);

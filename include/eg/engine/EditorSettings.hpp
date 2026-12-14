@@ -18,7 +18,8 @@ struct EditorSettings {
     bool showGrid = true;
     bool snapEnabled = false;
     std::string gizmoMode = "translate"; // hand | translate | rotate | scale | universal
-    std::string lastScene;               // Project-relative; empty = manifest startup scene.
+    std::string lastScene;               // Legacy project-relative path (version 1 projects).
+    std::string lastSceneName;           // Name of the scene open when the settings were saved.
 };
 
 bool SerializeEditorSettings(const EditorSettings& settings, std::string& output,

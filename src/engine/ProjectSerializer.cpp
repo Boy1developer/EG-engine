@@ -21,10 +21,10 @@
 namespace eg {
 namespace {
 
-constexpr std::uintmax_t kMaximumProjectDocumentBytes = 16U * 1024U * 1024U;
-constexpr std::array<std::string_view, 8> kKnownKeys = {
-    "format", "formatVersion", "name", "engineVersion",
-    "created", "modified", "startupScene", "scenes"};
+constexpr std::uintmax_t kMaximumProjectDocumentBytes = 256U * 1024U * 1024U;
+constexpr std::array<std::string_view, 9> kKnownKeys = {
+    "format", "formatVersion", "name", "engineVersion", "created", "modified",
+    "activeScene", "scenes", "startupScene"};
 
 struct JsonValue {
     using Array = std::vector<JsonValue>;
@@ -392,6 +392,35 @@ bool NormalizeScenes(const std::vector<std::string>& scenes,
     return true;
 }
 
+// Scene names are display labels, not paths: they may contain spaces and
+// non-ASCII text but no control characters, and they are unique per project.
+bool IsValidSceneName(const std::string& name)
+{
+    if (name.empty() || name.size() > 200)
+        return false;
+    if (name.front() == ' ' || name.back() == ' ')
+        return false;
+    for (const unsigned char c : name) {
+        if (c < 0x20U || c == 0x7fU)
+            return false;
+    }
+    return true;
+}
+
+// Derives a unique display name for a legacy scene path ("scenes/Main.egscene"
+// becomes "Main", a second "Main" becomes "Main 2").
+std::string UniqueSceneNameFromPath(const std::string& path,
+                                    const std::set<std::string>& usedNames)
+{
+    std::string base = PathToUtf8(Utf8Path(path).stem());
+    if (base.empty())
+        base = "Scene";
+    std::string candidate = base;
+    for (int suffix = 2; usedNames.count(candidate) != 0 && suffix < 10000; ++suffix)
+        candidate = base + " " + std::to_string(suffix);
+    return candidate;
+}
+
 std::string UtcNowIso8601()
 {
     using namespace std::chrono;
@@ -461,7 +490,7 @@ bool FolderContainsManifest(const std::filesystem::path& folder)
 
 bool CreateProjectFolders(const std::filesystem::path& folder, std::string* error)
 {
-    const std::filesystem::path subfolders[] = {folder / "scenes", folder / "assets" / "models",
+    const std::filesystem::path subfolders[] = {folder / "assets" / "models",
                                                 folder / "assets" / "materials",
                                                 folder / "settings"};
     std::error_code ec;
@@ -620,24 +649,31 @@ void RebaseObjectPaths(SceneObject& object, const std::filesystem::path& sceneDi
 
 bool SerializeProject(const Project& project, std::string& output, std::string* error)
 {
-    std::vector<std::string> scenes;
-    if (!NormalizeScenes(project.scenes, scenes, error))
+    std::set<std::string> seenNames;
+    for (const ProjectScene& scene : project.scenes) {
+        if (!scene.legacyPath.empty()) {
+            SetError(error, "Scene '" + scene.name + "' still points at the legacy file '" +
+                                scene.legacyPath + "'; open the project first so it migrates.");
+            return false;
+        }
+        if (!IsValidSceneName(scene.name)) {
+            SetError(error, "Scene name '" + scene.name +
+                                "' is empty, too long, or contains control characters.");
+            return false;
+        }
+        if (!seenNames.insert(scene.name).second) {
+            SetError(error, "Scene name '" + scene.name + "' is used more than once.");
+            return false;
+        }
+        if (scene.document.empty()) {
+            SetError(error, "Scene '" + scene.name + "' has no scene document.");
+            return false;
+        }
+    }
+    if (!project.scenes.empty() && project.activeScene >= project.scenes.size()) {
+        SetError(error, "activeScene index " + std::to_string(project.activeScene) +
+                            " is outside the scene list.");
         return false;
-
-    std::string startupScene;
-    if (!project.startupScene.empty()) {
-        const std::optional<std::string> normalized =
-            NormalizeProjectRelativePath(project.startupScene);
-        if (!normalized.has_value()) {
-            SetError(error, "startupScene '" + project.startupScene +
-                                "' is not a valid project-relative path.");
-            return false;
-        }
-        startupScene = *normalized;
-        if (std::find(scenes.begin(), scenes.end(), startupScene) == scenes.end()) {
-            SetError(error, "startupScene '" + startupScene + "' is not listed in scenes.");
-            return false;
-        }
     }
 
     for (const auto& [key, raw] : project.extensionFields) {
@@ -684,22 +720,25 @@ bool SerializeProject(const Project& project, std::string& output, std::string* 
         stream << "\"modified\": ";
         WriteEscaped(stream, project.modified);
     }
-    if (!startupScene.empty()) {
+    if (!project.scenes.empty()) {
         beginField();
-        stream << "\"startupScene\": ";
-        WriteEscaped(stream, startupScene);
+        stream << "\"activeScene\": " << project.activeScene;
     }
 
     beginField();
     stream << "\"scenes\": ";
-    if (scenes.empty()) {
+    if (project.scenes.empty()) {
         stream << "[]";
     } else {
         stream << "[\n";
-        for (std::size_t i = 0; i < scenes.size(); ++i) {
-            stream << "    ";
-            WriteEscaped(stream, scenes[i]);
-            if (i + 1 < scenes.size())
+        for (std::size_t i = 0; i < project.scenes.size(); ++i) {
+            const ProjectScene& scene = project.scenes[i];
+            stream << "    {\n      \"name\": ";
+            WriteEscaped(stream, scene.name);
+            stream << ",\n      \"document\": ";
+            WriteEscaped(stream, scene.document);
+            stream << "\n    }";
+            if (i + 1 < project.scenes.size())
                 stream << ",";
             stream << "\n";
         }
@@ -753,7 +792,8 @@ bool DeserializeProject(const std::string_view input, Project& project, std::str
         return false;
     }
     const double version = *versionNumber;
-    if (version != static_cast<double>(kCurrentProjectFormatVersion)) {
+    if (std::floor(version) != version ||
+        (version != 1.0 && version != static_cast<double>(kCurrentProjectFormatVersion))) {
         if (version > static_cast<double>(kCurrentProjectFormatVersion) &&
             std::floor(version) == version) {
             SetError(error, "Project manifest format version " +
@@ -765,6 +805,8 @@ bool DeserializeProject(const std::string_view input, Project& project, std::str
         }
         return false;
     }
+    // Version 1 lists scene files by path; version 2 embeds each scene.
+    const bool legacyManifest = version == 1.0;
 
     Project result;
     if (!ReadOptionalString(*object, "name", result.name, error) ||
@@ -777,40 +819,122 @@ bool DeserializeProject(const std::string_view input, Project& project, std::str
     if (scenesValue != nullptr) {
         const auto* entries = std::get_if<JsonValue::Array>(&scenesValue->value);
         if (entries == nullptr) {
-            SetError(error, "Project manifest field 'scenes' must be an array of strings.");
+            SetError(error, legacyManifest
+                                ? "Project manifest field 'scenes' must be an array of strings."
+                                : "Project manifest field 'scenes' must be an array of scene "
+                                  "objects.");
             return false;
         }
-        std::vector<std::string> rawScenes;
-        rawScenes.reserve(entries->size());
-        for (const JsonValue& entry : *entries) {
-            const auto* text = std::get_if<std::string>(&entry.value);
-            if (text == nullptr) {
-                SetError(error, "Project manifest field 'scenes' must be an array of strings.");
-                return false;
+        if (legacyManifest) {
+            std::vector<std::string> rawScenes;
+            rawScenes.reserve(entries->size());
+            for (const JsonValue& entry : *entries) {
+                const auto* text = std::get_if<std::string>(&entry.value);
+                if (text == nullptr) {
+                    SetError(error,
+                             "Project manifest field 'scenes' must be an array of strings.");
+                    return false;
+                }
+                rawScenes.push_back(*text);
             }
-            rawScenes.push_back(*text);
+            std::vector<std::string> normalized;
+            if (!NormalizeScenes(rawScenes, normalized, error))
+                return false;
+            std::set<std::string> usedNames;
+            for (const std::string& path : normalized) {
+                ProjectScene sceneEntry;
+                sceneEntry.name = UniqueSceneNameFromPath(path, usedNames);
+                usedNames.insert(sceneEntry.name);
+                sceneEntry.legacyPath = path;
+                result.scenes.push_back(std::move(sceneEntry));
+            }
+        } else {
+            std::set<std::string> usedNames;
+            for (const JsonValue& entry : *entries) {
+                const auto* entryObject = std::get_if<JsonValue::Object>(&entry.value);
+                if (entryObject == nullptr) {
+                    SetError(error, "Every project scene must be a JSON object.");
+                    return false;
+                }
+                const JsonValue* nameValue = Find(*entryObject, "name");
+                const JsonValue* documentValue = Find(*entryObject, "document");
+                const auto* nameText =
+                    nameValue == nullptr ? nullptr : std::get_if<std::string>(&nameValue->value);
+                const auto* documentText = documentValue == nullptr
+                                               ? nullptr
+                                               : std::get_if<std::string>(&documentValue->value);
+                if (nameText == nullptr || documentText == nullptr) {
+                    SetError(error,
+                             "Every project scene needs a string 'name' and a string "
+                             "'document'.");
+                    return false;
+                }
+                ProjectScene sceneEntry;
+                sceneEntry.name = *nameText;
+                sceneEntry.document = *documentText;
+                if (!IsValidSceneName(sceneEntry.name)) {
+                    SetError(error, "Scene name '" + sceneEntry.name +
+                                        "' is empty, too long, or contains control "
+                                        "characters.");
+                    return false;
+                }
+                if (!usedNames.insert(sceneEntry.name).second) {
+                    SetError(error, "Scene name '" + sceneEntry.name +
+                                        "' is used more than once.");
+                    return false;
+                }
+                if (sceneEntry.document.empty()) {
+                    SetError(error, "Scene '" + sceneEntry.name + "' has no scene document.");
+                    return false;
+                }
+                result.scenes.push_back(std::move(sceneEntry));
+            }
         }
-        if (!NormalizeScenes(rawScenes, result.scenes, error))
-            return false;
     }
 
-    std::string startupScene;
-    if (!ReadOptionalString(*object, "startupScene", startupScene, error))
-        return false;
-    if (!startupScene.empty()) {
-        const std::optional<std::string> normalized =
-            NormalizeProjectRelativePath(startupScene);
-        if (!normalized.has_value()) {
-            SetError(error, "startupScene '" + startupScene +
-                                "' is not a valid project-relative path.");
+    if (legacyManifest) {
+        std::string startupScene;
+        if (!ReadOptionalString(*object, "startupScene", startupScene, error))
             return false;
+        if (!startupScene.empty()) {
+            const std::optional<std::string> normalized =
+                NormalizeProjectRelativePath(startupScene);
+            if (!normalized.has_value()) {
+                SetError(error, "startupScene '" + startupScene +
+                                    "' is not a valid project-relative path.");
+                return false;
+            }
+            bool found = false;
+            for (std::size_t index = 0; index < result.scenes.size(); ++index) {
+                if (result.scenes[index].legacyPath == *normalized) {
+                    result.activeScene = index;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                SetError(error, "startupScene '" + *normalized + "' is not listed in scenes.");
+                return false;
+            }
         }
-        if (std::find(result.scenes.begin(), result.scenes.end(), *normalized) ==
-            result.scenes.end()) {
-            SetError(error, "startupScene '" + *normalized + "' is not listed in scenes.");
-            return false;
+    } else {
+        const JsonValue* activeValue = Find(*object, "activeScene");
+        if (activeValue != nullptr) {
+            const auto* activeNumber = std::get_if<double>(&activeValue->value);
+            if (activeNumber == nullptr || *activeNumber < 0.0 ||
+                std::floor(*activeNumber) != *activeNumber) {
+                SetError(error, "Project manifest field 'activeScene' must be a whole "
+                                "number.");
+                return false;
+            }
+            const auto index = static_cast<std::size_t>(*activeNumber);
+            if (!result.scenes.empty() && index >= result.scenes.size()) {
+                SetError(error, "Project manifest field 'activeScene' points outside the "
+                                "scene list.");
+                return false;
+            }
+            result.activeScene = index;
         }
-        result.startupScene = *normalized;
     }
 
     for (const auto& [key, raw] : parser.RootMembers()) {
@@ -828,42 +952,51 @@ std::string CurrentUtcTimestamp()
     return UtcNowIso8601();
 }
 
-bool CreateProject(const std::filesystem::path& folderPath, Project& project, std::string* error)
+bool CreateProject(const std::filesystem::path& manifestPath, Project& project, std::string* error)
 {
-    if (folderPath.empty()) {
-        SetError(error, "Project folder path is empty.");
+    if (manifestPath.empty()) {
+        SetError(error, "Project file path is empty.");
         return false;
     }
     std::error_code ec;
-    std::filesystem::path folder = std::filesystem::absolute(folderPath, ec).lexically_normal();
+    std::filesystem::path manifest =
+        std::filesystem::absolute(manifestPath, ec).lexically_normal();
     if (ec)
-        folder = folderPath;
-    const std::string folderName = PathToUtf8(folder.filename());
-    if (!IsSafeProjectFileName(folderName)) {
-        SetError(error, "Project folder name '" + folderName + "' is not a safe file name.");
+        manifest = manifestPath;
+    if (PathToUtf8(manifest.extension()) != ".egproj") {
+        SetError(error, "Project file must end in .egproj: " + PathToUtf8(manifest));
         return false;
     }
-
-    if (FolderContainsManifest(folder)) {
-        SetError(error, "Folder already contains a project manifest: " + PathToUtf8(folder) + ".");
+    const std::string projectName = PathToUtf8(manifest.stem());
+    if (!IsSafeProjectFileName(projectName)) {
+        SetError(error, "Project name '" + projectName + "' is not a safe file name.");
         return false;
     }
+    {
+        std::error_code existsError;
+        if (std::filesystem::exists(manifest, existsError)) {
+            SetError(error, "Project file already exists: " + PathToUtf8(manifest) + ".");
+            return false;
+        }
+    }
+    const std::filesystem::path folder = manifest.parent_path();
     if (!CreateProjectFolders(folder, error))
         return false;
 
-    const Scene emptyScene;
-    if (!SaveScene(emptyScene, folder / "scenes" / "Main.egscene", error))
+    Scene emptyScene;
+    std::string document;
+    if (!SerializeScene(emptyScene, document, error))
         return false;
 
     Project created;
     created.rootPath = folder;
-    created.manifestPath = folder / Utf8Path(folderName + ".egproj");
-    created.name = folderName;
+    created.manifestPath = manifest;
+    created.name = projectName;
     created.engineVersion = std::string(kEngineVersion);
     created.created = UtcNowIso8601();
     created.modified = created.created;
-    created.startupScene = "scenes/Main.egscene";
-    created.scenes = {"scenes/Main.egscene"};
+    created.activeScene = 0;
+    created.scenes = {{"Scene 1", std::move(document), {}}};
     if (!SaveProject(created, error))
         return false;
 
@@ -959,7 +1092,7 @@ bool LoadProject(const std::filesystem::path& manifestPath, Project& project, st
         return false;
     }
     if (fileSize == 0 || fileSize > kMaximumProjectDocumentBytes) {
-        SetError(error, "Project manifest is empty or exceeds the 16 MiB limit.");
+        SetError(error, "Project manifest is empty or exceeds the 256 MiB limit.");
         return false;
     }
     std::ifstream stream(manifestPath, std::ios::binary);
@@ -980,6 +1113,32 @@ bool LoadProject(const std::filesystem::path& manifestPath, Project& project, st
     loaded.rootPath = manifestPath.parent_path();
     if (loaded.rootPath.empty())
         loaded.rootPath = ".";
+
+    // Version 1 projects list scene files by path. Read them once so the
+    // in-memory project always carries its scenes, and let the next save
+    // upgrade the manifest to version 2.
+    for (ProjectScene& sceneEntry : loaded.scenes) {
+        if (sceneEntry.legacyPath.empty())
+            continue;
+        const std::filesystem::path legacy = Utf8Path(sceneEntry.legacyPath);
+        const std::filesystem::path absolute =
+            legacy.is_absolute() ? legacy : loaded.rootPath / legacy;
+        Scene legacyScene;
+        std::string loadError;
+        if (!LoadScene(absolute, legacyScene, &loadError)) {
+            SetError(error, "Could not read the scene '" + sceneEntry.legacyPath +
+                                "' of project '" + PathToUtf8(manifestPath) + "': " + loadError);
+            return false;
+        }
+        if (ReadSceneFormatVersion(absolute).value_or(9) < 9)
+            RebaseScenePathsToProjectRoot(legacyScene, absolute.parent_path(), loaded.rootPath);
+        if (!SerializeScene(legacyScene, sceneEntry.document, &loadError)) {
+            SetError(error, "Could not upgrade the scene '" + sceneEntry.legacyPath +
+                                "': " + loadError);
+            return false;
+        }
+        sceneEntry.legacyPath.clear();
+    }
     project = std::move(loaded);
     if (error != nullptr) error->clear();
     return true;
@@ -1049,6 +1208,16 @@ bool SerializeEditorSettings(const EditorSettings& settings, std::string& output
         beginField();
         stream << "\"lastScene\": ";
         WriteEscaped(stream, lastScene);
+    }
+    if (!settings.lastSceneName.empty()) {
+        if (!IsValidSceneName(settings.lastSceneName)) {
+            SetError(error, "Editor settings lastSceneName '" + settings.lastSceneName +
+                                "' is empty, too long, or contains control characters.");
+            return false;
+        }
+        beginField();
+        stream << "\"lastSceneName\": ";
+        WriteEscaped(stream, settings.lastSceneName);
     }
     stream << "\n}\n";
     if (!stream) {
@@ -1136,6 +1305,18 @@ bool DeserializeEditorSettings(const std::string_view input, EditorSettings& set
             return false;
         }
         result.lastScene = *normalized;
+    }
+
+    std::string lastSceneName;
+    if (!ReadOptionalString(*object, "lastSceneName", lastSceneName, error))
+        return false;
+    if (!lastSceneName.empty()) {
+        if (!IsValidSceneName(lastSceneName)) {
+            SetError(error, "Editor settings lastSceneName '" + lastSceneName +
+                                "' is empty, too long, or contains control characters.");
+            return false;
+        }
+        result.lastSceneName = lastSceneName;
     }
 
     const JsonValue* cameraValue = Find(*object, "camera");
@@ -1352,13 +1533,8 @@ bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
             return abortConversion();
     }
 
-    const std::filesystem::path destinationScene =
-        UniqueChildPath(destination / "scenes", sourceAbsolute.filename());
-    const std::string destinationSceneRelative =
-        MakeProjectRelativePath(destination, destinationScene)
-            .value_or(PathToUtf8(std::filesystem::path("scenes") /
-                                 destinationScene.filename()));
-    if (!SaveScene(scene, destinationScene, error))
+    std::string sceneDocument;
+    if (!SerializeScene(scene, sceneDocument, error))
         return abortConversion();
 
     Project created;
@@ -1368,8 +1544,11 @@ bool ConvertSceneFileToProject(const std::filesystem::path& sceneFile,
     created.engineVersion = std::string(kEngineVersion);
     created.created = UtcNowIso8601();
     created.modified = created.created;
-    created.startupScene = destinationSceneRelative;
-    created.scenes = {destinationSceneRelative};
+    created.activeScene = 0;
+    std::string sceneName = PathToUtf8(sourceAbsolute.stem());
+    if (sceneName.empty())
+        sceneName = "Scene 1";
+    created.scenes = {{std::move(sceneName), std::move(sceneDocument), {}}};
     if (!SaveProject(created, error))
         return abortConversion();
 
