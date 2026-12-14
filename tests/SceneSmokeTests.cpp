@@ -1802,8 +1802,8 @@ void TestProjectSystem()
     std::filesystem::remove_all(legacyDir, ignored);
     std::filesystem::create_directories(legacyDir / "scenes", ignored);
     eg::Scene legacyScene;
-    const std::uint64_t legacyCubeId = legacyScene.AddObject(eg::ObjectType::Cube).id;
-    legacyScene.FindObject(legacyCubeId)->material.albedoMap =
+    const std::uint64_t migratedCubeId = legacyScene.AddObject(eg::ObjectType::Cube).id;
+    legacyScene.FindObject(migratedCubeId)->material.albedoMap =
         "../assets/models/textures/brick.png";
     std::string legacySceneText;
     Check(eg::SerializeScene(legacyScene, legacySceneText, &error),
