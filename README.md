@@ -33,7 +33,8 @@ Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 EG Engine is a scene editor with a real-time renderer, PBR materials, FBX
 import, lights with shadows, and a basic Play mode. Scenes are edited in the
-viewport, saved as `.egscene` files, and rendered by the built-in renderer.
+viewport, saved inside `.egproj` project files, and rendered by the built-in
+renderer.
 
 > [!IMPORTANT]
 > There is no physics, no scripting, and no visual logic system yet, so games
@@ -46,7 +47,7 @@ viewport, saved as `.egscene` files, and rendered by the built-in renderer.
 | **Language** | C++20 |
 | **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
 | **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
-| **Scene format** | `.egscene` (JSON, v8) |
+| **Scene format** | `.egscene` documents (JSON, v9) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [MIT](LICENSE) |
