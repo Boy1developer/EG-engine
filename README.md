@@ -9,6 +9,7 @@
 Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
+[![Linux Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -273,6 +274,18 @@ python -m pip install --user ziglang ninja
 
 The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR`
 before running the script if you want a different folder.
+
+### Linux (engine and tests)
+
+The editor UI is Win32 + Direct3D, so the editor itself stays Windows-only.
+The engine library and the smoke tests are portable C++20 and build on Linux
+(CI runs them on Ubuntu):
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target eg_engine_smoke_tests --parallel
+ctest --test-dir build --output-on-failure
+```
 
 ### Picking a renderer
 

@@ -4,7 +4,7 @@ project(EGEngine VERSION 0.1.0 LANGUAGES CXX)
 enable_language(C)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "EG Engine currently requires Windows; the editor and Diligent backends are mandatory.")
+    message(STATUS "EG Engine: the editor requires Windows; building the portable engine and tests only.")
 endif()
 
 include(CTest)
@@ -105,6 +105,7 @@ add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
 target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 target_link_libraries(eg_engine_core PRIVATE ufbx)
 
+if(WIN32)
 set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
 set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
 set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
@@ -130,6 +131,7 @@ FetchContent_Declare(
 # Keep its normal /O2 optimization while building the renderer for the baseline x64 instruction set.
 set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "" CACHE STRING
     "Additional Diligent MSVC Release options (AVX2 is disabled for CPU compatibility)" FORCE)
+endif()
 
 FetchContent_Declare(
     imgui
@@ -174,7 +176,13 @@ add_library(imgui ALIAS eg_imgui)
 if(BUILD_TESTING)
     # SceneViewportRenderer.cpp (used by smoke tests) needs ImGui/ImGuizmo.
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_imgui imguizmo)
+    if(NOT WIN32)
+        # DirectXMath includes <sal.h>, which only the Windows SDK provides.
+        target_include_directories(eg_engine_smoke_tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
+    endif()
 endif()
+if(WIN32)
 FetchContent_MakeAvailable(DiligentEngine)
 
 add_library(eg_editor_panels STATIC
@@ -278,3 +286,5 @@ endif()
 if(NOT EG_ENGINE_SHADER_FILES)
     message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")
 endif()
+endif() # WIN32: editor, Diligent renderer and the Windows-only tests.
+
