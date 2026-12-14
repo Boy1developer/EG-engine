@@ -1422,12 +1422,27 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     ImGui::SetNextItemWidth(comboWidth);
     const std::string comboPreview = m_hasProject ? m_project.DisplayName() : "Recent projects";
     if (ImGui::BeginCombo("##ProjectSwitcher", comboPreview.c_str())) {
+        // Two projects can share a display name (same .egproj name in
+        // different folders): give each row its own ID and show the parent
+        // folder when the plain name would be ambiguous.
+        std::unordered_map<std::string, int> stemCounts;
+        for (const std::filesystem::path& recent : m_recentProjects.Paths())
+            ++stemCounts[eg::PathToUtf8(recent.stem())];
         for (const std::filesystem::path& recent : m_recentProjects.Paths()) {
+            const std::string fullPath = eg::PathToUtf8(recent);
+            std::string label = eg::PathToUtf8(recent.stem());
+            if (stemCounts[label] > 1) {
+                const std::string parent = eg::PathToUtf8(recent.parent_path().filename());
+                if (!parent.empty())
+                    label += "  (" + parent + ")";
+            }
             const bool selected = m_hasProject && recent == m_project.manifestPath;
-            if (ImGui::Selectable(eg::PathToUtf8(recent.stem()).c_str(), selected))
+            ImGui::PushID(fullPath.c_str());
+            if (ImGui::Selectable(label.c_str(), selected))
                 StageOpenProject(recent, scene);
+            ImGui::PopID();
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", eg::PathToUtf8(recent).c_str());
+                ImGui::SetTooltip("%s", fullPath.c_str());
         }
         ImGui::EndCombo();
     }
