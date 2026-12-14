@@ -106,7 +106,7 @@ private:
     void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
     void FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
                         eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
-    void ApplyProjectSwitch(eg::Project&& project, Scene&& loadedScene,
+    void ApplyProjectSwitch(eg::Project project, Scene&& loadedScene,
                             std::size_t sceneIndex, Scene& scene,
                             eg::render::IRenderer& renderer, std::uintptr_t ownerWindow,
                             const std::optional<eg::EditorSettings>& editorSettings);

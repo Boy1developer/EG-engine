@@ -838,7 +838,7 @@ void EditorPanels::SetProjectIniPath()
 }
 
 void EditorPanels::ApplyProjectSwitch(
-    eg::Project&& project, Scene&& loadedScene, const std::size_t sceneIndex, Scene& scene,
+    eg::Project project, Scene&& loadedScene, const std::size_t sceneIndex, Scene& scene,
     eg::render::IRenderer& renderer, const std::uintptr_t ownerWindow,
     const std::optional<eg::EditorSettings>& editorSettings)
 {
@@ -848,7 +848,7 @@ void EditorPanels::ApplyProjectSwitch(
     m_hasProject = true;
     m_currentSceneIndex = m_project.scenes.empty()
                               ? 0
-                              : std::min(sceneIndex, m_project.scenes.size() - 1);
+                              : (std::min)(sceneIndex, m_project.scenes.size() - 1);
     m_project.activeScene = m_currentSceneIndex;
     NoteSceneSaved(scene);
     if (editorSettings.has_value())
@@ -964,6 +964,7 @@ void EditorPanels::DrawSceneSwitcher(Scene& scene)
 {
     ImGui::SetNextItemWidth(190.0F);
     const std::string preview = m_hasProject ? CurrentSceneName() : "Untitled";
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
     if (ImGui::BeginCombo("##SceneBar", preview.c_str())) {
         if (m_hasProject) {
             for (std::size_t index = 0; index < m_project.scenes.size(); ++index) {
@@ -987,6 +988,7 @@ void EditorPanels::DrawSceneSwitcher(Scene& scene)
         }
         ImGui::EndCombo();
     }
+    ImGui::EndDisabled();
     const bool canMove = m_hasProject && !m_runtimeSession.IsPlaying();
     ImGui::SameLine();
     ImGui::BeginDisabled(!canMove || m_currentSceneIndex == 0);
@@ -1094,7 +1096,7 @@ void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& sce
     m_project = std::move(copied);
     m_currentSceneIndex = m_project.scenes.empty()
                               ? 0
-                              : std::min(m_project.activeScene, m_project.scenes.size() - 1);
+                              : (std::min)(m_project.activeScene, m_project.scenes.size() - 1);
     SetProjectIniPath();
     RecordRecentProject(m_project.manifestPath);
     UpdateWindowTitle(ownerWindow, false);
