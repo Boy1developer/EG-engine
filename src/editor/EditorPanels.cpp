@@ -877,6 +877,11 @@ void EditorPanels::FirstSaveToProjectFile(const std::filesystem::path& picked, S
         m_unsavedPromptShown = false;
     };
     std::string error;
+    // The project folder keeps its assets beside the .egproj; make the
+    // standard subfolders even when the scene references nothing yet.
+    std::error_code folderError;
+    std::filesystem::create_directories(folder / "assets" / "models", folderError);
+    std::filesystem::create_directories(folder / "assets" / "materials", folderError);
     // Bring the models and textures the scene references beside the project.
     if (!eg::CopySceneAssetsToDirectory(scene, AssetBaseDirectory(), folder, &error)) {
         SetStatus(error);
@@ -1007,6 +1012,14 @@ void EditorPanels::DrawSceneSwitcher(Scene& scene)
                   m_project.scenes[m_currentSceneIndex + 1]);
         ++m_currentSceneIndex;
         SaveProjectStructure();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove);
+    if (ImGui::Button("Rename")) {
+        m_renameSceneRequested = true;
+        m_renameSceneIndex = m_currentSceneIndex;
+        m_renameSceneBuffer = CurrentSceneName();
     }
     ImGui::EndDisabled();
 }
@@ -1378,6 +1391,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     };
     const float arrowWidth = ImGui::GetFrameHeight();
     const float wLoad = buttonWidth("Load");
+    const float wRenameBtn = buttonWidth("Rename");
     const float wNewSceneBtn = buttonWidth("New Scene");
     const float wNewProjectBtn = buttonWidth("New Project");
     const float wSaveAsBtn = buttonWidth("Save As");
@@ -1385,7 +1399,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     const float rightGroupWidth =
         wNewSceneBtn + wNewProjectBtn + wSaveAsBtn + wSaveBtn + spacing * 3.0F;
     const float available = ImGui::GetContentRegionAvail().x;
-    const float sceneBarWidth = 190.0F + arrowWidth * 2.0F + spacing * 2.0F;
+    const float sceneBarWidth =
+        190.0F + arrowWidth * 2.0F + wRenameBtn + spacing * 3.0F;
     float comboWidth = std::clamp(available * 0.23F, 160.0F, 300.0F);
     bool collapseRightGroup = false;
     if (sceneBarWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
