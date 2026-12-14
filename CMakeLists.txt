@@ -180,6 +180,9 @@ if(BUILD_TESTING)
         # DirectXMath includes <sal.h>, which only the Windows SDK provides.
         target_include_directories(eg_engine_smoke_tests PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
+        # Its SSE intrinsics path produces wrong matrix results under GCC,
+        # so the portable test build uses the scalar reference path.
+        target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
     endif()
 endif()
 if(WIN32)
