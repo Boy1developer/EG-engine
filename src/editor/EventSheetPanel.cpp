@@ -445,6 +445,15 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             m_picker.OpenForNewAction(event.id);
         ImGui::PopID();
         ImGui::PopID();
+
+        // Double-click on an empty part of the event duplicates it. Rows and
+        // add bars claim the mouse first, so only the background qualifies.
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const bool insideEvent = mouse.x >= origin.x && mouse.x <= origin.x + width &&
+            mouse.y >= top && mouse.y <= top + eventHeight;
+        if (!context.readOnly && insideEvent && !ImGui::IsAnyItemHovered() &&
+            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            RequestEdit(EditKind::DuplicateEvent, event.id);
     }
 
     // Full-width add bar after the last event.
