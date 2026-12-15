@@ -633,6 +633,12 @@ void EventPickerDialog::StartKeyCondition(const ConditionKind kind)
 std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene&)
 {
     ImGui::InputTextWithHint("##globalSearch", "Search", m_search, sizeof(m_search));
+    if (!m_condition) {
+        // Global actions are empty for now; keyboard items are conditions
+        // only and must never show on this page.
+        ImGui::TextDisabled("No global actions yet");
+        return std::nullopt;
+    }
     IconItem(EventIcon::Keyboard);
     if (ImGui::TreeNodeEx("Keyboard", ImGuiTreeNodeFlags_DefaultOpen)) {
         constexpr struct {
