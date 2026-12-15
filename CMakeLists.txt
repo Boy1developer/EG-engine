@@ -85,6 +85,7 @@ if(BUILD_TESTING)
 
     add_executable(eg_engine_event_tests
         tests/EventSheetTests.cpp
+        src/editor/EditorHistory.cpp
     )
     target_link_libraries(eg_engine_event_tests PRIVATE eg_engine_core)
     target_include_directories(eg_engine_event_tests PRIVATE include)
@@ -208,6 +209,7 @@ add_library(eg_editor_panels STATIC
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
     src/editor/EventInputMap.cpp
+    src/editor/EventSheetPanel.cpp
     src/editor/ModelCache.cpp
     src/editor/ModelImportDialog.cpp
     src/editor/SceneViewportRenderer.cpp

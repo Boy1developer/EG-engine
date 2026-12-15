@@ -42,6 +42,7 @@ private:
     {
         scene.ReplaceObjects(state.objects);
         scene.ReplaceHemisphereLights(state.hemisphereLights);
+        scene.SetEventSheet(state.eventSheet);
     }
 
 private:
@@ -68,7 +69,8 @@ bool SameObject(const SceneObject& a, const SceneObject& b)
 bool SameScene(const SceneSnapshot& left, const SceneSnapshot& right)
 {
     if (left.objects.size() != right.objects.size() ||
-        !(left.hemisphereLights == right.hemisphereLights))
+        !(left.hemisphereLights == right.hemisphereLights) ||
+        !(left.eventSheet == right.eventSheet))
         return false;
     for (std::size_t i = 0; i < left.objects.size(); ++i) {
         if (!SameObject(left.objects[i], right.objects[i]))
@@ -103,6 +105,26 @@ void TransformCommand::Redo(Scene& scene) const
     Apply(scene, m_after);
 }
 
+EventSheetEditCommand::EventSheetEditCommand(EventSheet before, EventSheet after)
+    : m_before(std::move(before)), m_after(std::move(after))
+{
+}
+
+void EventSheetEditCommand::Apply(Scene& scene, const EventSheet& sheet)
+{
+    scene.SetEventSheet(sheet);
+}
+
+void EventSheetEditCommand::Undo(Scene& scene) const
+{
+    Apply(scene, m_before);
+}
+
+void EventSheetEditCommand::Redo(Scene& scene) const
+{
+    Apply(scene, m_after);
+}
+
 void EditorHistory::PushObjectEdit(SceneObject before, SceneObject after)
 {
     if (SameObject(before, after)) return;
@@ -132,6 +154,18 @@ void EditorHistory::Push(std::vector<TransformState> before, std::vector<Transfo
     if (m_cursor < m_commands.size())
         m_commands.erase(m_commands.begin() + static_cast<std::ptrdiff_t>(m_cursor), m_commands.end());
     m_commands.push_back(std::make_unique<TransformCommand>(std::move(before), std::move(after)));
+    if (m_commands.size() > m_capacity)
+        m_commands.erase(m_commands.begin());
+    m_cursor = m_commands.size();
+}
+
+void EditorHistory::PushEventSheetEdit(EventSheet before, EventSheet after)
+{
+    if (before == after)
+        return;
+    if (m_cursor < m_commands.size())
+        m_commands.erase(m_commands.begin() + static_cast<std::ptrdiff_t>(m_cursor), m_commands.end());
+    m_commands.push_back(std::make_unique<EventSheetEditCommand>(std::move(before), std::move(after)));
     if (m_commands.size() > m_capacity)
         m_commands.erase(m_commands.begin());
     m_cursor = m_commands.size();

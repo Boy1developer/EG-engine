@@ -1,5 +1,7 @@
 #include <eg/engine/EventCatalog.hpp>
 
+#include <eg/engine/Scene.hpp>
+
 #include <array>
 
 namespace eg {
@@ -110,5 +112,129 @@ std::span<const EventCatalogItem> ObjectConditionItems() { return kNoItems; }
 std::span<const EventCatalogItem> ObjectActionItems() { return kNoItems; }
 std::span<const EventCatalogItem> GlobalConditionItems() { return kNoItems; }
 std::span<const EventCatalogItem> GlobalActionItems() { return kNoItems; }
+
+std::string_view ObjectPropertyLabel(const ObjectProperty property)
+{
+    constexpr auto labels = std::to_array<std::string_view>({
+        "X position", "Y position", "Z position",
+        "Center X position", "Center Y position", "Center Z position",
+        "Bounding box left position", "Bounding box right position",
+        "Bounding box bottom position", "Bounding box top position",
+        "Bounding box back position", "Bounding box front position",
+        "Bounding box center X position", "Bounding box center Y position",
+        "Bounding box center Z position",
+        "Width", "Height", "Depth", "Scale", "Scale on X axis", "Scale on Y axis",
+        "Scale on Z axis",
+    });
+    static_assert(labels.size() == static_cast<std::size_t>(ObjectProperty::Count));
+    return NameOf(property, labels);
+}
+
+std::string_view CompareOpWords(const CompareOp op)
+{
+    constexpr auto words = std::to_array<std::string_view>({
+        "is equal to", "is less than", "is greater than", "is less than or equal to",
+        "is greater than or equal to", "is not equal to"});
+    return NameOf(op, words);
+}
+
+namespace {
+
+std::string ObjectName(const Scene& scene, const std::uint64_t id)
+{
+    const SceneObject* object = scene.FindObject(id);
+    return object == nullptr ? std::string("(missing object)") : "\"" + object->name + "\"";
+}
+
+std::string Argument(const Action& action, const std::size_t index)
+{
+    if (index >= action.args.size() || action.args[index].empty())
+        return "?";
+    return action.args[index];
+}
+
+std::string VectorText(const Action& action, const std::size_t first)
+{
+    return "(" + Argument(action, first) + ", " + Argument(action, first + 1) + ", " +
+        Argument(action, first + 2) + ")";
+}
+
+} // namespace
+
+std::string DescribeCondition(const Scene& scene, const Condition& condition)
+{
+    std::string sentence = condition.negate ? "NOT " : "";
+    switch (condition.kind) {
+    case ConditionKind::AnyKeyPressed: sentence += "Any key is pressed"; break;
+    case ConditionKind::AnyKeyReleased: sentence += "Any key was released"; break;
+    case ConditionKind::KeyJustPressed:
+        sentence += std::string(ToString(condition.key)) + " key was just pressed";
+        break;
+    case ConditionKind::KeyPressed:
+        sentence += std::string(ToString(condition.key)) + " key is pressed";
+        break;
+    case ConditionKind::KeyReleased:
+        sentence += std::string(ToString(condition.key)) + " key was released";
+        break;
+    case ConditionKind::ObjectNumber:
+        sentence += std::string(ObjectPropertyLabel(condition.property)) + " of " +
+            ObjectName(scene, condition.objectId) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::ObjectDistance:
+        sentence += "Distance between " + ObjectName(scene, condition.objectId) + " and " +
+            ObjectName(scene, condition.otherObjectId) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    default: sentence += "Unknown condition"; break;
+    }
+    return sentence;
+}
+
+std::string DescribeAction(const Scene& scene, const Action& action)
+{
+    const std::string name = ObjectName(scene, action.objectId);
+    switch (action.kind) {
+    case ActionKind::ObjectNumber: {
+        const std::string property = std::string(ObjectPropertyLabel(action.property)) + " of " + name;
+        switch (action.modify) {
+        case ModifyOp::Set: return "Set " + property + " to " + Argument(action, 0);
+        case ModifyOp::Add: return "Add " + Argument(action, 0) + " to " + property;
+        case ModifyOp::Subtract: return "Subtract " + Argument(action, 0) + " from " + property;
+        case ModifyOp::Multiply: return "Multiply " + property + " by " + Argument(action, 0);
+        case ModifyOp::Divide: return "Divide " + property + " by " + Argument(action, 0);
+        default: return property;
+        }
+    }
+    case ActionKind::SetPosition:
+        return "Set position of " + name + " to " + VectorText(action, 0);
+    case ActionKind::SetCenterPosition:
+        return "Set center position of " + name + " to " + VectorText(action, 0);
+    case ActionKind::SetSize:
+        return "Set size of " + name + " to " + VectorText(action, 0);
+    case ActionKind::SetScale:
+        return "Set scale of " + name + " to " + VectorText(action, 0);
+    case ActionKind::PutAroundObject:
+        return "Put " + name + " around " + ObjectName(scene, action.otherObjectId) +
+            " (distance " + Argument(action, 0) + ", azimuth " + Argument(action, 1) +
+            ", elevation " + Argument(action, 2) + ")";
+    case ActionKind::PutAroundPosition:
+        return "Put " + name + " around position " + VectorText(action, 0) + " (distance " +
+            Argument(action, 3) + ", azimuth " + Argument(action, 4) + ", elevation " +
+            Argument(action, 5) + ")";
+    case ActionKind::SeparateObjects:
+        return "Separate " + name + " from " + ObjectName(scene, action.otherObjectId);
+    case ActionKind::MoveLocal: {
+        const std::string_view axis = action.localAxis == 1 ? "Up (+Y)"
+            : action.localAxis == 2                         ? "Forward (+Z)"
+                                                           : "Right (+X)";
+        return "Move " + name + " along local " + std::string(axis) + " by " +
+            Argument(action, 0);
+    }
+    default: return "Unknown action";
+    }
+}
 
 } // namespace eg

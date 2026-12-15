@@ -1,3 +1,5 @@
+#include <eg/editor/EditorHistory.hpp>
+
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/EventSheet.hpp>
@@ -1191,6 +1193,54 @@ void TestEventRuntime()
     }
 }
 
+void TestEventHistory()
+{
+    eg::Scene scene;
+    scene.AddObject(eg::ObjectType::Cube);
+    eg::editor::EditorHistory history;
+
+    const eg::EventSheet before = scene.Events();
+    eg::Event* event = scene.Events().AddEvent();
+    scene.Events().AddCondition(event->id)->kind = eg::ConditionKind::KeyPressed;
+    const eg::EventSheet after = scene.Events();
+
+    history.PushEventSheetEdit(before, after);
+    Check(history.Undo(scene), "an event sheet edit can be undone");
+    Check(scene.Events() == before, "undo restores the sheet exactly");
+    Check(history.Redo(scene), "an event sheet edit can be redone");
+    Check(scene.Events() == after, "redo restores the edited sheet");
+
+    history.PushEventSheetEdit(scene.Events(), scene.Events());
+    Check(history.Undo(scene), "an identical edit is not pushed");
+    Check(scene.Events() == before, "the previous edit is still the one undone");
+
+    const eg::editor::SceneSnapshot snapshotBefore{
+        scene.Objects(), scene.HemisphereLights(), scene.Events()};
+    scene.Events().AddEvent();
+    const eg::editor::SceneSnapshot snapshotAfter{
+        scene.Objects(), scene.HemisphereLights(), scene.Events()};
+    history.PushSceneSnapshot(snapshotBefore, snapshotAfter);
+    Check(history.Undo(scene) && scene.Events() == snapshotBefore.eventSheet,
+          "snapshot undo restores the event sheet");
+    Check(history.Redo(scene) && scene.Events() == snapshotAfter.eventSheet,
+          "snapshot redo restores the edited sheet");
+
+    // Dirty detection is a serialized comparison, so a sheet edit changes the
+    // document and saving the scene clears it again.
+    std::string saved;
+    std::string error;
+    Check(eg::SerializeScene(scene, saved, &error), "the scene serializes: " + error);
+    eg::Scene savedScene = scene;
+    scene.Events().AddEvent();
+    std::string edited;
+    Check(eg::SerializeScene(scene, edited, &error), "the edited scene serializes: " + error);
+    Check(edited != saved, "a sheet edit makes the scene dirty");
+    savedScene = scene; // the save
+    std::string resaved;
+    Check(eg::SerializeScene(savedScene, resaved, &error), "the saved scene serializes: " + error);
+    Check(resaved == edited, "saving clears the dirty state");
+}
+
 } // namespace
 
 int main()
@@ -1209,6 +1259,7 @@ int main()
     TestObjectMetrics();
     TestInputLatch();
     TestEventRuntime();
+    TestEventHistory();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;

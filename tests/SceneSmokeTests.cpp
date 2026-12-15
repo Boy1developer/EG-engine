@@ -1511,7 +1511,7 @@ void TestLights()
         scene.AddObject(eg::ObjectType::Cube);
         eg::editor::EditorHistory history;
         const eg::editor::SceneSnapshot before = {scene.Objects(),
-                                                  scene.HemisphereLights()};
+                                                  scene.HemisphereLights(), scene.Events()};
         const std::uint64_t lightId = scene.AddDirectionalLight();
         const std::uint64_t hemiId = scene.AddHemisphereLight();
         if (eg::HemisphereLight* hemi = scene.FindHemisphereLight(hemiId))
@@ -2289,18 +2289,18 @@ int main()
     Check(NearlyEqual(scene.FindObject(secondId)->transform.position.x, after.position.x),
           "redo restores the edited transform");
 
-    const eg::editor::SceneSnapshot beforeDelete = {scene.Objects(), {}};
+    const eg::editor::SceneSnapshot beforeDelete = {scene.Objects(), {}, scene.Events()};
     Check(scene.RemoveObject(secondId), "snapshot history test deletes an object");
-    const eg::editor::SceneSnapshot afterDelete = {scene.Objects(), {}};
+    const eg::editor::SceneSnapshot afterDelete = {scene.Objects(), {}, scene.Events()};
     history.PushSceneSnapshot(beforeDelete, afterDelete);
     Check(history.Undo(scene), "scene snapshot history undoes object deletion");
     Check(scene.FindObject(secondId) != nullptr, "undo restores deleted object identity");
     Check(history.Redo(scene), "scene snapshot history redoes object deletion");
     Check(scene.FindObject(secondId) == nullptr, "redo reapplies object deletion");
 
-    const eg::editor::SceneSnapshot beforeCreate = {scene.Objects(), {}};
+    const eg::editor::SceneSnapshot beforeCreate = {scene.Objects(), {}, scene.Events()};
     const std::uint64_t createdId = scene.AddObject(eg::ObjectType::Sphere).id;
-    history.PushSceneSnapshot(beforeCreate, {scene.Objects(), {}});
+    history.PushSceneSnapshot(beforeCreate, {scene.Objects(), {}, scene.Events()});
     Check(history.Undo(scene), "scene snapshot history undoes object creation");
     Check(scene.FindObject(createdId) == nullptr, "undo removes the created object");
     Check(history.Redo(scene), "scene snapshot history redoes object creation");
@@ -2342,9 +2342,11 @@ int main()
     eg::Scene libraryScene;
     eg::editor::EditorHistory libraryHistory;
     const std::uint64_t libraryTemplateId = libraryScene.FindOrCreateTemplate(eg::ObjectType::Cube);
-    const eg::editor::SceneSnapshot beforeInstance = {libraryScene.Objects(), {}};
+    const eg::editor::SceneSnapshot beforeInstance = {libraryScene.Objects(), {},
+                                                      libraryScene.Events()};
     const std::uint64_t instanceId = libraryScene.Instantiate(libraryTemplateId);
-    libraryHistory.PushSceneSnapshot(beforeInstance, {libraryScene.Objects(), {}});
+    libraryHistory.PushSceneSnapshot(beforeInstance, {libraryScene.Objects(), {},
+                                                      libraryScene.Events()});
     Check(libraryHistory.Undo(libraryScene) && libraryScene.FindObject(instanceId) == nullptr,
           "snapshot undo removes a created library instance");
     Check(libraryScene.FindTemplate(libraryTemplateId) != nullptr,

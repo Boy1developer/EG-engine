@@ -7,6 +7,7 @@
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/EventSheetPanel.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/ModelCache.hpp>
 #include <eg/editor/ModelImportDialog.hpp>
@@ -183,6 +184,7 @@ private:
     RuntimeSession m_runtimeSession;
     EventRuntime m_eventRuntime;
     InputLatch m_inputLatch;
+    EventSheetPanel m_eventSheetPanel;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first
     // save writes one; the scenes (and their documents) live in m_project.

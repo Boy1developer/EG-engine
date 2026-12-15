@@ -33,6 +33,16 @@ std::optional<ConditionKind> ConditionKindFromString(std::string_view name);
 std::optional<ActionKind> ActionKindFromString(std::string_view name);
 std::optional<KeyCode> KeyCodeFromString(std::string_view name);
 
+// Human-readable text for the sheet table and pickers.
+std::string_view ObjectPropertyLabel(ObjectProperty property);
+std::string_view CompareOpWords(CompareOp op);
+
+class Scene;
+// One-line sentence for a row, for example
+// `Center X position of "Cube 1" is greater than 5`.
+std::string DescribeCondition(const Scene& scene, const Condition& condition);
+std::string DescribeAction(const Scene& scene, const Action& action);
+
 // Catalog tables, filled in by the UI and semantics steps. Empty spans mean
 // the catalog for that page has no items yet.
 std::span<const EventCatalogItem> ObjectConditionItems();

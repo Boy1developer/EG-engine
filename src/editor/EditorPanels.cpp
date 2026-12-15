@@ -284,7 +284,7 @@ private:
 // the whole scene state from one place.
 SceneSnapshot CaptureSceneSnapshot(const Scene& scene)
 {
-    return {scene.Objects(), scene.HemisphereLights()};
+    return {scene.Objects(), scene.HemisphereLights(), scene.Events()};
 }
 
 // Keyboard-editable numeric field: click and type a value (Enter or losing
@@ -835,6 +835,7 @@ void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
         m_eventRuntime.Stop();
         m_inputLatch.ReleaseAll();
     }
+    m_eventSheetPanel.Reset();
     m_selectedObjectId = 0;
     m_selectedObjectIds.clear();
     m_propertyEditActive = false;
@@ -1641,8 +1642,10 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
         if (io.KeyShift) m_history.Redo(scene);
         else m_history.Undo(scene);
+        m_eventSheetPanel.Reset();
     } else if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Y)) {
         m_history.Redo(scene);
+        m_eventSheetPanel.Reset();
     }
     if (scene.FindObject(m_selectedObjectId) == nullptr) {
         m_selectedObjectId = 0;
@@ -2394,11 +2397,16 @@ void EditorPanels::DrawEventSheet(Scene& scene)
         ImGui::SetCursorPos(ImVec2((available.x - labelSize.x) * 0.5F,
                                   (available.y - labelSize.y) * 0.5F));
         ImGui::BeginDisabled(readOnly);
-        if (ImGui::Button(label))
+        if (ImGui::Button(label)) {
+            const EventSheet before = scene.Events();
             scene.Events().AddEvent();
+            m_history.PushEventSheetEdit(before, scene.Events());
+        }
         ImGui::EndDisabled();
     } else {
-        ImGui::TextDisabled("%zu event(s)", scene.Events().events.size());
+        const EventSheetPanelOutput output = m_eventSheetPanel.Draw(scene, {readOnly});
+        if (output.changed)
+            m_history.PushEventSheetEdit(output.before, output.after);
     }
     ImGui::EndChild();
 }

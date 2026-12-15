@@ -21,11 +21,13 @@ struct TransformState {
     Transform transform{};
 };
 
-// Everything snapshot-based undo restores: the object list plus the
-// hemisphere lights (directional lights live on their objects already).
+// Everything snapshot-based undo restores: the object list, the hemisphere
+// lights (directional lights live on their objects already) and the event
+// sheet.
 struct SceneSnapshot {
     std::vector<SceneObject> objects;
     std::vector<HemisphereLight> hemisphereLights;
+    EventSheet eventSheet;
 };
 
 class TransformCommand final : public EditorCommand {
@@ -40,12 +42,27 @@ private:
     std::vector<TransformState> m_after;
 };
 
+// Restores a whole event sheet (sheets are small, so storing both states is
+// simpler and safer than per-row commands).
+class EventSheetEditCommand final : public EditorCommand {
+public:
+    EventSheetEditCommand(EventSheet before, EventSheet after);
+    void Undo(Scene& scene) const override;
+    void Redo(Scene& scene) const override;
+
+private:
+    static void Apply(Scene& scene, const EventSheet& sheet);
+    EventSheet m_before;
+    EventSheet m_after;
+};
+
 class EditorHistory {
 public:
     explicit EditorHistory(std::size_t capacity = 128) : m_capacity(capacity) {}
     void Push(std::vector<TransformState> before, std::vector<TransformState> after);
     void PushObjectEdit(SceneObject before, SceneObject after);
     void PushSceneSnapshot(SceneSnapshot before, SceneSnapshot after);
+    void PushEventSheetEdit(EventSheet before, EventSheet after);
     void Clear();
     bool Undo(Scene& scene);
     bool Redo(Scene& scene);
