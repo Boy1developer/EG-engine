@@ -3,6 +3,7 @@
 #include <eg/editor/EventIcons.hpp>
 #include <eg/editor/EventInputMap.hpp>
 #include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/Expression.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <imgui.h>
@@ -55,6 +56,192 @@ void DrawIconText(const EventIcon icon, const char* text, const bool selected = 
                   ImGui::GetTextLineHeight(), ImGui::GetColorU32(ImGuiCol_Text));
     ImGui::SameLine();
     ImGui::Selectable(text, selected);
+}
+
+bool ExpressionValid(const std::string& text)
+{
+    if (text.empty())
+        return false;
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    return CompileExpression(text, {}, expression, &error);
+}
+
+int CaptureCursorCallback(ImGuiInputTextCallbackData* data)
+{
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways && data->UserData != nullptr)
+        *static_cast<int*>(data->UserData) = data->CursorPos;
+    return 0;
+}
+
+void InsertAtCursor(std::string& value, const std::string& text, const int cursor)
+{
+    const std::size_t at = cursor < 0
+        ? value.size()
+        : (std::min)(static_cast<std::size_t>(cursor), value.size());
+    value.insert(at, text);
+}
+
+bool DrawFxPalette(const Scene& scene, std::string& insertion)
+{
+    bool inserted = false;
+    for (const char* item : {" + ", " - ", " * ", " / ", " % ", " ^ ", "(", ")"}) {
+        if (ImGui::Button(item))
+        {
+            insertion = item;
+            inserted = true;
+        }
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+    ImGui::TextDisabled("Context values");
+    for (const char* item : {"TimeDelta", "TimeElapsed", "TickCount"}) {
+        if (ImGui::Button(item)) {
+            insertion = item;
+            inserted = true;
+        }
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+
+    static char search[64]{};
+    ImGui::InputTextWithHint("##fxSearch", "Search functions", search, sizeof(search));
+    ImGui::BeginChild("##fxFunctions", ImVec2(0.0F, 160.0F));
+    for (const ExpressionFunctionInfo& function : ExpressionFunctions()) {
+        if (!MatchesSearch(function.name, search))
+            continue;
+        std::string label(function.name);
+        label += "(";
+        for (std::uint8_t argument = 0; argument < function.argumentCount; ++argument) {
+            if (argument != 0)
+                label += ", ";
+            label += "x" + std::to_string(argument + 1);
+        }
+        label += ")";
+        if (ImGui::Selectable(label.c_str())) {
+            insertion = std::string(function.name) + "(";
+            inserted = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", label.c_str());
+    }
+    ImGui::EndChild();
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Object values");
+    static std::uint64_t objectId = 0;
+    const SceneObject* object = scene.FindObject(objectId);
+    if (ImGui::BeginCombo("##fxObject", object != nullptr ? object->name.c_str() : "Pick object")) {
+        for (const SceneObject& item : scene.Objects()) {
+            if (ImGui::Selectable(item.name.c_str(), item.id == objectId))
+                objectId = item.id;
+        }
+        ImGui::EndCombo();
+    }
+    if (object != nullptr) {
+        ImGui::SameLine();
+        if (ImGui::BeginCombo("##fxProperty", "Pick property")) {
+            for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectProperty::Count);
+                 ++index) {
+                const auto property = static_cast<ObjectProperty>(index);
+                if (ImGui::Selectable(std::string(ObjectPropertyLabel(property)).c_str())) {
+                    insertion = "obj(" + std::to_string(objectId) + ")." +
+                        std::string(ToString(property));
+                    inserted = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    return inserted;
+}
+
+// Value input with validation, the fx palette and cursor-aware insertion.
+bool ExpressionField(const Scene& scene, const char* label, std::string& value)
+{
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    char buffer[EventSheet::MaxExpressionLength + 1];
+    std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
+    int cursor = static_cast<int>(value.size());
+    const bool valid = ExpressionValid(value);
+    if (!valid)
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
+    const bool edited = ImGui::InputText("##text", buffer, sizeof(buffer),
+                                        ImGuiInputTextFlags_CallbackAlways,
+                                        CaptureCursorCallback, &cursor);
+    if (!valid)
+        ImGui::PopStyleColor();
+    bool changed = false;
+    if (edited) {
+        value = buffer;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("fx"))
+        ImGui::OpenPopup("##fxPalette");
+    if (ImGui::BeginPopup("##fxPalette")) {
+        std::string insertion;
+        if (DrawFxPalette(scene, insertion)) {
+            InsertAtCursor(value, insertion, cursor);
+            changed = true;
+        }
+        ImGui::EndPopup();
+    }
+    if (!valid)
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "Enter a number or an expression");
+    ImGui::PopID();
+    return changed;
+}
+
+bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId)
+{
+    ImGui::SetNextItemWidth(260.0F);
+    const SceneObject* selected = scene.FindObject(objectId);
+    bool changed = false;
+    if (ImGui::BeginCombo(label, selected != nullptr ? selected->name.c_str() : "Pick object")) {
+        for (const SceneObject& object : scene.Objects()) {
+            ImGui::PushID(static_cast<int>(object.id));
+            if (ImGui::Selectable(object.name.c_str(), object.id == objectId)) {
+                objectId = object.id;
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+void AxisCombo(std::uint8_t& axis)
+{
+    const char* names[] = {"Right (+X)", "Up (+Y)", "Forward (+Z)"};
+    const std::uint8_t safe = axis < 3 ? axis : 0;
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##localAxis", names[safe])) {
+        for (std::uint8_t index = 0; index < 3; ++index) {
+            if (ImGui::Selectable(names[index], axis == index))
+                axis = index;
+        }
+        ImGui::EndCombo();
+    }
+}
+
+std::vector<const char*> ArgumentLabels(const ActionKind kind)
+{
+    switch (kind) {
+    case ActionKind::ObjectNumber: return {"Value"};
+    case ActionKind::SetPosition:
+    case ActionKind::SetCenterPosition: return {"X", "Y", "Z"};
+    case ActionKind::SetSize: return {"Width", "Height", "Depth"};
+    case ActionKind::SetScale: return {"Scale X", "Scale Y", "Scale Z"};
+    case ActionKind::PutAroundObject: return {"Distance", "Azimuth angle", "Elevation angle"};
+    case ActionKind::PutAroundPosition:
+        return {"X", "Y", "Z", "Distance", "Azimuth angle", "Elevation angle"};
+    case ActionKind::MoveLocal: return {"Distance"};
+    default: return {};
+    }
 }
 
 } // namespace
@@ -502,7 +689,12 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             draft.kind == ConditionKind::KeyReleased) {
             ImGui::TextUnformatted("Key");
             DrawKeyPicker();
-        } else {
+        } else if (draft.kind == ConditionKind::ObjectNumber ||
+                   draft.kind == ConditionKind::ObjectDistance) {
+            if (draft.kind == ConditionKind::ObjectDistance) {
+                ImGui::TextUnformatted("Other object");
+                ObjectCombo("##otherObject", scene, draft.otherObjectId);
+            }
             ImGui::TextUnformatted("Sign of the test");
             ImGui::SetNextItemWidth(220.0F);
             if (ImGui::BeginCombo("##compare", CompareLabel(draft.compare).c_str())) {
@@ -514,15 +706,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
                 ImGui::EndCombo();
             }
-            ImGui::TextUnformatted("Value to compare");
-            ImGui::SetNextItemWidth(-1.0F);
-            char buffer[EventSheet::MaxExpressionLength + 1];
-            std::snprintf(buffer, sizeof(buffer), "%s", draft.value.c_str());
-            if (ImGui::InputText("##compareValue", buffer, sizeof(buffer)))
-                draft.value = buffer;
-            if (draft.value.empty())
-                ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F),
-                                   "Enter a number or an expression");
+            ExpressionField(scene, "Value to compare", draft.value);
         }
     } else {
         Action& draft = m_actionDraft;
@@ -539,15 +723,19 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 ImGui::EndCombo();
             }
         }
+        if (draft.kind == ActionKind::PutAroundObject ||
+            draft.kind == ActionKind::SeparateObjects) {
+            ImGui::TextUnformatted("Other object");
+            ObjectCombo("##otherObject", scene, draft.otherObjectId);
+        }
+        if (draft.kind == ActionKind::MoveLocal) {
+            ImGui::TextUnformatted("Local axis");
+            AxisCombo(draft.localAxis);
+        }
+        const std::vector<const char*> labels = ArgumentLabels(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {
-            ImGui::Text("Value %zu", index + 1);
-            ImGui::SetNextItemWidth(-1.0F);
-            char buffer[EventSheet::MaxExpressionLength + 1];
-            std::snprintf(buffer, sizeof(buffer), "%s", draft.args[index].c_str());
-            ImGui::PushID(static_cast<int>(index));
-            if (ImGui::InputText("##arg", buffer, sizeof(buffer)))
-                draft.args[index] = buffer;
-            ImGui::PopID();
+            const char* label = index < labels.size() ? labels[index] : "Value";
+            ExpressionField(scene, label, draft.args[index]);
         }
     }
 

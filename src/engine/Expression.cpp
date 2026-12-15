@@ -767,8 +767,7 @@ float EvaluateExpression(const CompiledExpression& expression,
 
 float EvaluateExpression(const ExprOp* const code, const std::size_t length,
                          const ExpressionEnvironment& environment)
-{
-    float stack[kMaxExpressionStackDepth]{};
+{    float stack[kMaxExpressionStackDepth]{};
     std::size_t depth = 0;
     std::uint64_t localRandomState = kDefaultRandomSeed;
     std::uint64_t& randomState =
@@ -919,6 +918,18 @@ bool ToStorageForm(const std::string_view text, const Scene& scene, std::string&
     if (error != nullptr)
         error->clear();
     return true;
+}
+
+std::span<const ExpressionFunctionInfo> ExpressionFunctions()
+{
+    static const std::vector<ExpressionFunctionInfo> functions = [] {
+        std::vector<ExpressionFunctionInfo> result;
+        result.reserve(kFunctions.size());
+        for (const FunctionInfo& info : kFunctions)
+            result.push_back({info.name, info.arity});
+        return result;
+    }();
+    return functions;
 }
 
 } // namespace eg

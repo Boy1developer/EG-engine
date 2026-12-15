@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -120,6 +121,13 @@ float EvaluateExpression(const CompiledExpression& expression,
 // flat bytecode array between all expressions in a sheet).
 float EvaluateExpression(const ExprOp* code, std::size_t length,
                          const ExpressionEnvironment& environment);
+
+// Function list for the editor's expression palette.
+struct ExpressionFunctionInfo {
+    std::string_view name;
+    std::uint8_t argumentCount = 0;
+};
+std::span<const ExpressionFunctionInfo> ExpressionFunctions();
 
 // Converts between the stored form (object ids: obj(12).Y) and the displayed
 // form (current names: "Cube 1".Y). Display conversion never fails; storage
