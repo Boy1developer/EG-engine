@@ -76,6 +76,12 @@ private:
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
+    void DrawEventSheet(Scene& scene);
+    // Switches the center panel between the 3D view and the event sheet.
+    // Viewport interaction state is dropped when leaving the 3D view; the
+    // camera, selection and gizmo mode themselves are kept.
+    enum class CenterView { Scene, Events };
+    void SwitchCenterView(CenterView view);
     void DrawProperties(Scene& scene, eg::render::IRenderer& renderer);
     void DrawAddLightPopup(Scene& scene);
     void DrawHemisphereLightFields(HemisphereLight& light);
@@ -204,6 +210,7 @@ private:
     std::string m_renameSceneBuffer;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
+    CenterView m_centerView = CenterView::Scene;
     float m_selectionStartX = 0.0F;
     float m_selectionStartY = 0.0F;
     bool m_gizmoWasUsing = false;

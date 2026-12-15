@@ -1312,7 +1312,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::SameLine(0.0F, 0.0F);
     ImGui::BeginChild("ScenePanelHost", ImVec2(sceneWidth, sceneHeight),
                       ImGuiChildFlags_Borders);
-    DrawViewport(frameScene, viewport, renderer);
+    if (m_centerView == CenterView::Events)
+        DrawEventSheet(frameScene);
+    else
+        DrawViewport(frameScene, viewport, renderer);
     ImGui::EndChild();
     ImGui::SameLine(0.0F, 0.0F);
     m_propertiesPanelWidth = std::clamp(m_propertiesPanelWidth -
@@ -1351,6 +1354,10 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
 {
     ImGuiIO& io = ImGui::GetIO();
     EnsureRecentProjectsLoaded();
+    constexpr float kToggleWidth = 72.0F;
+    constexpr float kAddLightWidth = 96.0F;
+    const float toolbarSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float rightButtonsWidth = kAddLightWidth + kToggleWidth * 2.0F + toolbarSpacing * 2.0F;
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
         !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
@@ -1568,18 +1575,55 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             statusText += m_status;
         }
         if (!statusText.empty()) {
-            const float statusWidth = ImGui::CalcTextSize(statusText.c_str()).x;
-            toolbar.Place(statusWidth);
-            ImGui::TextDisabled("%s", statusText.c_str());
+            // Keep the status clear of the right-aligned buttons: ellipsis-
+            // truncate it to the space left before them.
+            const float rightGroupStart =
+                ImGui::GetWindowContentRegionMax().x - rightButtonsWidth;
+            const float available = rightGroupStart - ImGui::GetCursorPosX() -
+                ImGui::GetStyle().ItemSpacing.x * 2.0F;
+            std::string shown = statusText;
+            if (ImGui::CalcTextSize(shown.c_str()).x > available) {
+                while (!shown.empty() &&
+                       ImGui::CalcTextSize((shown + "...").c_str()).x > available) {
+                    shown.pop_back();
+                    while (!shown.empty() &&
+                           (static_cast<unsigned char>(shown.back()) & 0xc0U) == 0x80U)
+                        shown.pop_back(); // keep UTF-8 sequences whole
+                }
+                shown += "...";
+            }
+            if (!shown.empty() && available > 0.0F &&
+                ImGui::CalcTextSize(shown.c_str()).x <= available) {
+                toolbar.Place(ImGui::CalcTextSize(shown.c_str()).x);
+                ImGui::TextDisabled("%s", shown.c_str());
+            }
         }
     }
     // Add Light sits at the far right of the toolbar row, past the status.
+    // Events/Scene toggles sit just to its left.
     {
-        constexpr float addLightWidth = 96.0F;
         ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - addLightWidth);
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - kAddLightWidth -
+                             toolbarSpacing - kToggleWidth * 2.0F - toolbarSpacing);
+        const auto toggle = [this](const char* label, const CenterView view) {
+            const bool active = m_centerView == view;
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(label, ImVec2(kToggleWidth, 0.0F)) && !active)
+                SwitchCenterView(view);
+            if (active)
+                ImGui::PopStyleColor();
+        };
+        toggle("Events", CenterView::Events);
+        ImGui::SameLine();
+        toggle("Scene", CenterView::Scene);
+    }
+    {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - kAddLightWidth);
         ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-        if (ImGui::Button("Add Light", ImVec2(addLightWidth, 0.0F))) {
+        if (ImGui::Button("Add Light", ImVec2(kAddLightWidth, 0.0F))) {
             m_addLightPopupRequested = true;
             m_chooseLightOpen = false;
             m_pendingLightKind = PendingLightKind::None;
@@ -2322,6 +2366,41 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     dialog.Close();
     WriteStartupLog(L"Model import apply: finished.");
     SetStatus("Imported model '" + importedName + "'");
+}
+
+void EditorPanels::SwitchCenterView(const CenterView view)
+{
+    if (m_centerView == view)
+        return;
+    m_centerView = view;
+    if (view == CenterView::Events) {
+        // Drop viewport drag state; camera, selection and gizmo mode stay.
+        m_boxSelecting = false;
+        m_boxSelectionAdditive = false;
+        m_gizmoWasUsing = false;
+    }
+}
+
+void EditorPanels::DrawEventSheet(Scene& scene)
+{
+    ImGui::BeginChild("EventSheetPanel", ImVec2(0.0F, 0.0F));
+    const bool readOnly = m_runtimeSession.IsPlaying();
+    if (readOnly)
+        ImGui::TextDisabled("Event sheet is read-only while playing");
+    if (scene.Events().events.empty()) {
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        const char* label = "Add your first event";
+        const ImVec2 labelSize = ImGui::CalcTextSize(label);
+        ImGui::SetCursorPos(ImVec2((available.x - labelSize.x) * 0.5F,
+                                  (available.y - labelSize.y) * 0.5F));
+        ImGui::BeginDisabled(readOnly);
+        if (ImGui::Button(label))
+            scene.Events().AddEvent();
+        ImGui::EndDisabled();
+    } else {
+        ImGui::TextDisabled("%zu event(s)", scene.Events().events.size());
+    }
+    ImGui::EndChild();
 }
 
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
