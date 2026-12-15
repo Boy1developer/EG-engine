@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bitset>
+#include <cstddef>
 #include <cstdint>
 
 namespace eg {
@@ -107,6 +109,41 @@ enum class KeyCode : std::uint8_t {
     Apostrophe,
     Grave,
     Count,
+};
+
+inline constexpr std::size_t kKeyCodeCount = static_cast<std::size_t>(KeyCode::Count);
+
+// One tick's view of the keyboard. Plain data, trivially copyable.
+struct InputSnapshot {
+    using KeyStates = std::bitset<kKeyCodeCount>;
+    KeyStates down;
+    KeyStates pressedEdge;
+    KeyStates releasedEdge;
+    bool anyDown = false;
+    bool anyPressedEdge = false;
+    bool anyReleasedEdge = false;
+};
+
+// Turns per-frame key samples into per-tick snapshots for the fixed-step
+// runtime. A frame runs 0 to 8 ticks: the first tick of a frame consumes the
+// pending edges (including a tap that went down and up inside one frame),
+// later ticks see the level state with no edges, and frames with no ticks
+// keep their edges for the next one.
+class InputLatch {
+public:
+    // sampled.down is the level state at the end of the frame;
+    // sampled.pressedEdge/releasedEdge carry edges observed during the frame
+    // (for example from the windowing library). Edges are derived from the
+    // previous frame's down state as well and ORed into the pending sets.
+    void BeginFrame(const InputSnapshot& sampled);
+    InputSnapshot ConsumeForTick();
+    // Drops held keys (focus loss, Stop) and reports their release edges so
+    // nothing stays stuck.
+    void ReleaseAll();
+
+private:
+    InputSnapshot m_sampled;
+    InputSnapshot m_pending;
 };
 
 } // namespace eg

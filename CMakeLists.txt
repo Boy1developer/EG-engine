@@ -55,6 +55,7 @@ add_library(eg_engine_core
     src/engine/EventCatalog.cpp
     src/engine/Expression.cpp
     src/engine/ObjectMetrics.cpp
+    src/engine/KeyCode.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -68,6 +69,7 @@ if(BUILD_TESTING)
         tests/SceneSmokeTests.cpp
         src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
+        src/editor/EventInputMap.cpp
         src/editor/SceneViewportRenderer.cpp
     )
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
@@ -204,6 +206,7 @@ add_library(eg_editor_panels STATIC
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
+    src/editor/EventInputMap.cpp
     src/editor/ModelCache.cpp
     src/editor/ModelImportDialog.cpp
     src/editor/SceneViewportRenderer.cpp

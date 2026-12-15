@@ -1,6 +1,7 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/EventInputMap.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneTransform.hpp>
@@ -509,6 +510,23 @@ void TestWorldMatrix()
     }
     Check(rotationMatches,
           "the core rotation matrix matches DirectXMath's Euler order exactly");
+}
+
+void TestEventInputMap()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
+        const auto key = static_cast<eg::KeyCode>(index);
+        if (key == eg::KeyCode::None)
+            continue;
+        const ImGuiKey imguiKey = eg::editor::ToImGuiKey(key);
+        Check(imguiKey != ImGuiKey_None, "every engine key maps to an editor key");
+        Check(eg::editor::ToKeyCode(imguiKey) == key,
+              "the editor key maps back to the engine key");
+    }
+    Check(eg::editor::ToImGuiKey(eg::KeyCode::None) == ImGuiKey_None,
+          "None maps to no editor key");
+    Check(eg::editor::ToKeyCode(ImGuiKey_None) == eg::KeyCode::None,
+          "an unmapped editor key is None");
 }
 
 void TestViewportGroundIntersection()
@@ -2212,6 +2230,7 @@ int main()
     TestModelObjects();
     TestLights();
     TestWorldMatrix();
+    TestEventInputMap();
     TestViewportGroundIntersection();
     TestModelBoundsAndPicking();
     TestImageLoading();

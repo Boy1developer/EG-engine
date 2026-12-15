@@ -800,6 +800,71 @@ void TestObjectMetrics()
           "invalidating recomputes the derived data");
 }
 
+void TestInputLatch()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
+        const auto key = static_cast<eg::KeyCode>(index);
+        Check(eg::KeyCodeFromString(eg::ToString(key)) == key,
+              "every key round trips through its stable name");
+    }
+    Check(eg::ToString(eg::KeyCode::Space) == "Space" &&
+              eg::ToString(eg::KeyCode::LeftShift) == "LeftShift",
+          "key names are stable");
+
+    const auto keyIndex = static_cast<std::size_t>(eg::KeyCode::W);
+    eg::InputLatch latch;
+    eg::InputSnapshot frame;
+    frame.down.set(keyIndex);
+    latch.BeginFrame(frame);
+    const eg::InputSnapshot firstTick = latch.ConsumeForTick();
+    Check(firstTick.down.test(keyIndex) && firstTick.pressedEdge.test(keyIndex),
+          "the first tick sees the press edge");
+    Check(firstTick.anyDown && firstTick.anyPressedEdge,
+          "the aggregate flags match the key sets");
+    const eg::InputSnapshot secondTick = latch.ConsumeForTick();
+    Check(secondTick.down.test(keyIndex) && !secondTick.pressedEdge.test(keyIndex),
+          "later ticks keep the level but not the edge");
+
+    latch.BeginFrame(frame);
+    Check(!latch.ConsumeForTick().pressedEdge.test(keyIndex),
+          "a held key does not repeat its press edge");
+
+    frame.down.reset(keyIndex);
+    latch.BeginFrame(frame);
+    // No tick runs in this frame, then another frame arrives.
+    latch.BeginFrame(frame);
+    const eg::InputSnapshot released = latch.ConsumeForTick();
+    Check(!released.down.test(keyIndex) && released.releasedEdge.test(keyIndex),
+          "edges survive frames with zero ticks");
+    Check(!latch.ConsumeForTick().releasedEdge.test(keyIndex),
+          "the release edge is delivered once");
+
+    eg::InputSnapshot tap;
+    tap.pressedEdge.set(keyIndex);
+    tap.releasedEdge.set(keyIndex);
+    latch.BeginFrame(tap);
+    const eg::InputSnapshot tapTick = latch.ConsumeForTick();
+    Check(tapTick.pressedEdge.test(keyIndex) && tapTick.releasedEdge.test(keyIndex),
+          "a tap that went down and up inside one frame is delivered");
+
+    eg::InputLatch many;
+    eg::InputSnapshot held;
+    held.down.set(keyIndex);
+    many.BeginFrame(held);
+    std::size_t pressEdges = 0;
+    for (int tick = 0; tick < 8; ++tick)
+        pressEdges += many.ConsumeForTick().pressedEdge.test(keyIndex) ? 1 : 0;
+    Check(pressEdges == 1, "a frame with eight ticks delivers the press edge once");
+    Check(many.ConsumeForTick().down.test(keyIndex),
+          "the level state stays on for every tick of the frame");
+
+    many.ReleaseAll();
+    const eg::InputSnapshot cleared = many.ConsumeForTick();
+    Check(!cleared.down.test(keyIndex) && cleared.releasedEdge.test(keyIndex) &&
+              !cleared.pressedEdge.test(keyIndex),
+          "release-all drops held keys and reports their release");
+}
+
 } // namespace
 
 int main()
@@ -816,6 +881,7 @@ int main()
     TestExpressions();
     TestExpressionNames();
     TestObjectMetrics();
+    TestInputLatch();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
