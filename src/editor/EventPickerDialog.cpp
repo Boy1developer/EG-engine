@@ -71,15 +71,6 @@ bool IconSelectable(const EventIcon icon, const char* label, const bool selected
     return ImGui::Selectable(label, selected, ImGuiSelectableFlags_NoAutoClosePopups);
 }
 
-bool ExpressionValid(const std::string& text)
-{
-    if (text.empty())
-        return false;
-    eg::CompiledExpression expression;
-    eg::ExpressionError error;
-    return CompileExpression(text, {}, expression, &error);
-}
-
 int CaptureCursorCallback(ImGuiInputTextCallbackData* data)
 {
     if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways && data->UserData != nullptr)
@@ -98,26 +89,37 @@ void InsertAtCursor(std::string& value, const std::string& text, const int curso
 bool DrawFxPalette(const Scene& scene, std::string& insertion)
 {
     bool inserted = false;
+    const float available = ImGui::GetContentRegionAvail().x;
+    float lineWidth = 0.0F;
+    const auto wrappedButton = [&lineWidth, available](const char* label) {
+        const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        if (lineWidth > 0.0F && lineWidth + spacing + width <= available) {
+            ImGui::SameLine();
+            lineWidth += spacing + width;
+        } else {
+            lineWidth = width;
+        }
+        return ImGui::Button(label);
+    };
     for (const char* item : {" + ", " - ", " * ", " / ", " % ", " ^ ", "(", ")"}) {
-        if (ImGui::Button(item))
-        {
+        if (wrappedButton(item)) {
             insertion = item;
             inserted = true;
         }
-        ImGui::SameLine();
     }
-    ImGui::NewLine();
+    lineWidth = 0.0F;
     ImGui::TextDisabled("Context values");
     for (const char* item : {"TimeDelta", "TimeElapsed", "TickCount"}) {
-        if (ImGui::Button(item)) {
+        if (wrappedButton(item)) {
             insertion = item;
             inserted = true;
         }
-        ImGui::SameLine();
     }
-    ImGui::NewLine();
 
     static char search[64]{};
+    ImGui::TextDisabled("Functions");
+    ImGui::SetNextItemWidth(-1.0F);
     ImGui::InputTextWithHint("##fxSearch", "Search functions", search, sizeof(search));
     ImGui::BeginChild("##fxFunctions", ImVec2(0.0F, 160.0F));
     for (const ExpressionFunctionInfo& function : ExpressionFunctions()) {
@@ -144,6 +146,7 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
     ImGui::TextDisabled("Object values");
     static std::uint64_t objectId = 0;
     const SceneObject* object = scene.FindObject(objectId);
+    ImGui::SetNextItemWidth(-1.0F);
     if (ImGui::BeginCombo("##fxObject", object != nullptr ? object->name.c_str() : "Pick object")) {
         for (const SceneObject& item : scene.Objects()) {
             if (ImGui::Selectable(item.name.c_str(), item.id == objectId))
@@ -152,7 +155,7 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
         ImGui::EndCombo();
     }
     if (object != nullptr) {
-        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1.0F);
         if (ImGui::BeginCombo("##fxProperty", "Pick property")) {
             for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectProperty::Count);
                  ++index) {
@@ -169,6 +172,21 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
     return inserted;
 }
 
+// Plain-language reason the field is not valid yet (empty when it is).
+std::string ExpressionHint(const std::string& text)
+{
+    if (text.empty())
+        return "Enter a number or an expression";
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    if (CompileExpression(text, {}, expression, &error))
+        return {};
+    std::string hint = error.message.empty() ? "Invalid expression" : error.message;
+    if (error.column > 0)
+        hint += " (column " + std::to_string(error.column) + ")";
+    return hint;
+}
+
 // Value input with validation, the fx palette and cursor-aware insertion.
 bool ExpressionField(const Scene& scene, const char* label, std::string& value)
 {
@@ -177,7 +195,8 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
     char buffer[EventSheet::MaxExpressionLength + 1];
     std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
     int cursor = static_cast<int>(value.size());
-    const bool valid = ExpressionValid(value);
+    const std::string hint = ExpressionHint(value);
+    const bool valid = hint.empty();
     if (!valid)
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
@@ -192,8 +211,10 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
         changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("fx"))
+    if (ImGui::Button("fx")) {
+        ImGui::SetNextWindowSizeConstraints(ImVec2(360.0F, 0.0F), ImVec2(360.0F, 520.0F));
         ImGui::OpenPopup("##fxPalette");
+    }
     if (ImGui::BeginPopup("##fxPalette")) {
         std::string insertion;
         if (DrawFxPalette(scene, insertion)) {
@@ -203,7 +224,7 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
         ImGui::EndPopup();
     }
     if (!valid)
-        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "Enter a number or an expression");
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", hint.c_str());
     ImGui::PopID();
     return changed;
 }
