@@ -307,8 +307,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         const std::size_t rowCount =
             (std::max)(event.conditions.size(), event.actions.size());
         ImGui::SetCursorScreenPos({origin.x, top});
-        ImGui::InvisibleButton("##event",
-                               ImVec2(width, kEventPadding + static_cast<float>(rowCount) * rowHeight));
+        ImGui::InvisibleButton("##event", ImVec2(width, eventHeight));
         const bool eventHovered = ImGui::IsItemHovered();
         if (eventHovered)
             drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
@@ -336,6 +335,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             ImGui::EndPopup();
         }
 
+        bool childHovered = false;
         for (std::size_t row = 0; row < rowCount; ++row) {
             const float rowY = top + kEventPadding + static_cast<float>(row) * rowHeight;
             if (row < event.conditions.size()) {
@@ -352,8 +352,13 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                              badgeColor);
                 ImGui::PushID(ImGuiId(condition.id));
                 ImGui::SetCursorScreenPos({leftX, rowY});
-                ImGui::InvisibleButton("##condition", ImVec2(columnWidth, rowHeight));
+                // The row only claims the width of its text: the rest of the
+                // event counts as empty space for the event context menu.
+                const float conditionWidth =
+                    (std::min)(columnWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
+                ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
+                childHovered = childHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
                     if (!context.readOnly)
@@ -392,8 +397,11 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                              badgeColor);
                 ImGui::PushID(ImGuiId(action.id));
                 ImGui::SetCursorScreenPos({rightX, rowY});
-                ImGui::InvisibleButton("##action", ImVec2(rightWidth, rowHeight));
+                const float actionWidth =
+                    (std::min)(rightWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
+                ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
+                childHovered = childHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
                     if (!context.readOnly)
@@ -434,26 +442,27 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         }
         ImGui::PushID(-1);
         ImGui::SetCursorScreenPos({leftX, addY});
-        ImGui::InvisibleButton("##addCondition", ImVec2(columnWidth, rowHeight));
+        ImGui::InvisibleButton("##addCondition",
+                               ImVec2(ImGui::CalcTextSize("+ Add condition").x + 8.0F, rowHeight));
+        childHovered = childHovered || ImGui::IsItemHovered();
         if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewCondition(event.id);
         ImGui::PopID();
         ImGui::PushID(-2);
         ImGui::SetCursorScreenPos({rightX, addY});
-        ImGui::InvisibleButton("##addAction", ImVec2(rightWidth, rowHeight));
+        ImGui::InvisibleButton("##addAction",
+                               ImVec2(ImGui::CalcTextSize("+ Add action").x + 8.0F, rowHeight));
+        childHovered = childHovered || ImGui::IsItemHovered();
         if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewAction(event.id);
         ImGui::PopID();
         ImGui::PopID();
 
-        // Double-click on an empty part of the event duplicates it. Rows and
-        // add bars claim the mouse first, so only the background qualifies.
-        const ImVec2 mouse = ImGui::GetIO().MousePos;
-        const bool insideEvent = mouse.x >= origin.x && mouse.x <= origin.x + width &&
-            mouse.y >= top && mouse.y <= top + eventHeight;
-        if (!context.readOnly && insideEvent && !ImGui::IsAnyItemHovered() &&
+        // Double-click on an empty part of the event duplicates it. Only the
+        // row/add-bar text claims the mouse, so everything else qualifies.
+        if (!context.readOnly && !childHovered &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             RequestEdit(EditKind::DuplicateEvent, event.id);
     }
