@@ -390,10 +390,20 @@ std::string EventPickerDialog::PageLabel(const Page page) const
     return {};
 }
 
+void EventPickerDialog::RequestClose()
+{
+    ImGui::CloseCurrentPopup();
+    Close();
+}
+
 void EventPickerDialog::DrawBreadcrumb()
 {
-    if (ImGui::SmallButton("Back"))
-        GoBack();
+    if (ImGui::SmallButton("Back")) {
+        if (m_page == Page::SourceChoice)
+            RequestClose();
+        else
+            GoBack();
+    }
     std::vector<Page> chain;
     switch (m_page) {
     case Page::SourceChoice: break;
@@ -829,9 +839,12 @@ std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
             ImGui::CloseCurrentPopup();
             Close();
         }
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !ImGui::GetIO().WantTextInput &&
-            m_page != Page::SourceChoice)
-            GoBack();
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !ImGui::GetIO().WantTextInput) {
+            if (m_page == Page::SourceChoice)
+                RequestClose();
+            else
+                GoBack();
+        }
         DrawBreadcrumb();
         ImGui::Separator();
         switch (m_page) {

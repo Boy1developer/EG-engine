@@ -45,6 +45,7 @@ private:
               const Condition* conditionValue, const Action* actionValue);
     void OpenParameters(Page parent);
     void GoBack();
+    void RequestClose();
     void StartObjectItemCondition(ObjectProperty property, bool distance);
     void StartObjectItemAction(ObjectProperty property, ActionKind kind);
     void StartKeyCondition(ConditionKind kind);
