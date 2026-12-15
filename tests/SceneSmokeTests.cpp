@@ -6,6 +6,7 @@
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/ProjectCopy.hpp>
 #include <eg/engine/ProjectPaths.hpp>
@@ -491,6 +492,23 @@ void TestWorldMatrix()
     DirectX::XMStoreFloat3(&transformedX, worldX);
     Check(!NearlyEqual(transformedX.y, 0.0F) && !NearlyEqual(transformedX.z, 0.0F),
           "the shared world matrix consistently composes all three Euler rotations");
+
+    const eg::Mat3 rotation = eg::RotationMatrix(transform.rotation);
+    const DirectX::XMMATRIX reference = DirectX::XMMatrixRotationRollPitchYaw(
+        DirectX::XMConvertToRadians(transform.rotation.x),
+        DirectX::XMConvertToRadians(transform.rotation.y),
+        DirectX::XMConvertToRadians(transform.rotation.z));
+    DirectX::XMFLOAT4X4 referenceValues{};
+    DirectX::XMStoreFloat4x4(&referenceValues, reference);
+    bool rotationMatches = true;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            rotationMatches = rotationMatches &&
+                NearlyEqual(rotation.m[row][column], referenceValues.m[row][column]);
+        }
+    }
+    Check(rotationMatches,
+          "the core rotation matrix matches DirectXMath's Euler order exactly");
 }
 
 void TestViewportGroundIntersection()

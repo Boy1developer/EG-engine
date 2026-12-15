@@ -1,6 +1,7 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -635,6 +637,169 @@ void TestExpressionNames()
           "an unknown object name is rejected");
 }
 
+bool FakeModelBounds(void* context, const eg::SceneObject&, eg::Vec3& minimum,
+                     eg::Vec3& maximum)
+{
+    const auto* extents = static_cast<const eg::Vec3*>(context);
+    minimum = {-extents->x, -extents->y, -extents->z};
+    maximum = *extents;
+    return true;
+}
+
+// Eight-corner reference for the world axis-aligned box.
+void ReferenceWorldBounds(const eg::SceneObject& object, const eg::BoundsProvider& provider,
+                          eg::Vec3& minimum, eg::Vec3& maximum)
+{
+    eg::Vec3 localMinimum{};
+    eg::Vec3 localMaximum{};
+    Check(eg::LocalBounds(object, provider, localMinimum, localMaximum),
+          "reference local bounds");
+    const eg::Mat3 rotation = eg::RotationMatrix(object.transform.rotation);
+    minimum = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+               std::numeric_limits<float>::max()};
+    maximum = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(),
+               -std::numeric_limits<float>::max()};
+    for (int corner = 0; corner < 8; ++corner) {
+        eg::Vec3 local{
+            (corner & 1) != 0 ? localMaximum.x : localMinimum.x,
+            (corner & 2) != 0 ? localMaximum.y : localMinimum.y,
+            (corner & 4) != 0 ? localMaximum.z : localMinimum.z,
+        };
+        local.x *= object.transform.scale.x;
+        local.y *= object.transform.scale.y;
+        local.z *= object.transform.scale.z;
+        const eg::Vec3 rotated = eg::RotateVector(rotation, local);
+        const eg::Vec3 world{
+            object.transform.position.x + rotated.x,
+            object.transform.position.y + rotated.y,
+            object.transform.position.z + rotated.z,
+        };
+        minimum.x = (std::min)(minimum.x, world.x);
+        minimum.y = (std::min)(minimum.y, world.y);
+        minimum.z = (std::min)(minimum.z, world.z);
+        maximum.x = (std::max)(maximum.x, world.x);
+        maximum.y = (std::max)(maximum.y, world.y);
+        maximum.z = (std::max)(maximum.z, world.z);
+    }
+}
+
+void TestObjectMetrics()
+{
+    const eg::BoundsProvider noProvider;
+
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.transform.position = {10.0F, 0.0F, 0.0F};
+    cube.transform.scale = {2.0F, 2.0F, 2.0F};
+    eg::DerivedObject bounds;
+    Check(eg::WorldBounds(cube, noProvider, bounds), "cube world bounds exist");
+    Check(NearlyEqual(bounds.center.x, 10.0F) && NearlyEqual(bounds.center.y, 0.0F) &&
+              NearlyEqual(bounds.halfExtents.x, 1.0F) &&
+              NearlyEqual(bounds.halfExtents.y, 1.0F),
+          "world bounds follow position and scale");
+    Check(NearlyEqual(bounds.minimum.x, 9.0F) && NearlyEqual(bounds.maximum.x, 11.0F),
+          "the world box is centered on the object");
+
+    float width = 0.0F;
+    float height = 0.0F;
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Width, noProvider, width) &&
+              NearlyEqual(width, 2.0F),
+          "width is the local extent times scale");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Height, noProvider, height) &&
+              NearlyEqual(height, 2.0F),
+          "height is the local extent times scale");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Scale, noProvider, width) &&
+              NearlyEqual(width, 2.0F),
+          "scale reads the average of the axes");
+    Check(eg::WriteObjectProperty(cube, eg::ObjectProperty::Width, eg::ModifyOp::Set, 4.0F,
+                                  noProvider),
+          "width can be written");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Width, noProvider, width) &&
+              NearlyEqual(width, 4.0F),
+          "the written width reads back");
+    Check(NearlyEqual(cube.transform.scale.x, 4.0F), "writing width rewrites the scale axis");
+    cube.transform.scale = {2.0F, 2.0F, 2.0F};
+
+    eg::SceneObject rotated = cube;
+    rotated.transform.rotation = {30.0F, 45.0F, 60.0F};
+    rotated.transform.scale = {2.0F, 3.0F, 0.5F};
+    eg::DerivedObject rotatedBounds;
+    Check(eg::WorldBounds(rotated, noProvider, rotatedBounds), "rotated world bounds exist");
+    eg::Vec3 referenceMinimum{};
+    eg::Vec3 referenceMaximum{};
+    ReferenceWorldBounds(rotated, noProvider, referenceMinimum, referenceMaximum);
+    Check(NearlyEqual(rotatedBounds.minimum.x, referenceMinimum.x) &&
+              NearlyEqual(rotatedBounds.minimum.y, referenceMinimum.y) &&
+              NearlyEqual(rotatedBounds.minimum.z, referenceMinimum.z) &&
+              NearlyEqual(rotatedBounds.maximum.x, referenceMaximum.x) &&
+              NearlyEqual(rotatedBounds.maximum.y, referenceMaximum.y) &&
+              NearlyEqual(rotatedBounds.maximum.z, referenceMaximum.z),
+          "the fast world box matches the eight-corner reference");
+
+    const eg::Vec3 savedRotation = rotated.transform.rotation;
+    const eg::Vec3 savedScale = rotated.transform.scale;
+    float centerX = 0.0F;
+    Check(eg::ReadObjectProperty(rotated, eg::ObjectProperty::CenterX, noProvider, centerX),
+          "center x can be read");
+    const float targetCenter = centerX + 3.0F;
+    Check(eg::WriteObjectProperty(rotated, eg::ObjectProperty::CenterX, eg::ModifyOp::Set,
+                                  targetCenter, noProvider),
+          "center x can be written");
+    Check(eg::ReadObjectProperty(rotated, eg::ObjectProperty::CenterX, noProvider, centerX) &&
+              NearlyEqual(centerX, targetCenter),
+          "the written center reads back");
+    Check(rotated.transform.rotation == savedRotation && rotated.transform.scale == savedScale,
+          "setting the center leaves rotation and scale alone");
+
+    eg::SceneObject plane;
+    plane.type = eg::ObjectType::Plane;
+    Check(!eg::WriteObjectProperty(plane, eg::ObjectProperty::Height, eg::ModifyOp::Set, 1.0F,
+                                   noProvider),
+          "a plane has no height to scale");
+
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    Check(!eg::WorldBounds(light, noProvider, bounds), "lights have no world bounds");
+    Check(!eg::ReadObjectProperty(light, eg::ObjectProperty::CenterX, noProvider, centerX),
+          "light center reads are refused");
+
+    eg::Vec3 modelExtents{2.0F, 4.0F, 6.0F};
+    eg::BoundsProvider modelProvider;
+    modelProvider.context = &modelExtents;
+    modelProvider.read = FakeModelBounds;
+    eg::SceneObject model;
+    model.type = eg::ObjectType::Model;
+    eg::Vec3 modelMinimum{};
+    eg::Vec3 modelMaximum{};
+    Check(eg::LocalBounds(model, modelProvider, modelMinimum, modelMaximum) &&
+              NearlyEqual(modelMaximum.x, 2.0F) && NearlyEqual(modelMinimum.z, -6.0F),
+          "model bounds come from the provider");
+    Check(eg::LocalBounds(model, noProvider, modelMinimum, modelMaximum) &&
+              NearlyEqual(modelMaximum.x, 0.5F),
+          "models fall back to unit bounds without a provider");
+
+    eg::SceneObject other = cube;
+    other.transform.position = {13.0F, 4.0F, 0.0F};
+    Check(NearlyEqual(eg::DistanceBetween(cube, other, noProvider), 5.0F),
+          "distance is measured center to center in 3D");
+    float squared = 0.0F;
+    Check(eg::DistanceSquaredBetween(cube, other, noProvider, squared) &&
+              NearlyEqual(squared, 25.0F),
+          "the squared distance avoids a square root");
+
+    eg::DerivedCache cache;
+    cache.Reset(1);
+    cube.transform.position = {1.0F, 0.0F, 0.0F};
+    Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 1.0F),
+          "the derived cache computes on first use");
+    cube.transform.position = {5.0F, 0.0F, 0.0F};
+    Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 1.0F),
+          "the cache serves the stored value until invalidated");
+    cache.Invalidate(0);
+    Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 5.0F),
+          "invalidating recomputes the derived data");
+}
+
 } // namespace
 
 int main()
@@ -650,6 +815,7 @@ int main()
     TestEventSheetProjectRoundTrip();
     TestExpressions();
     TestExpressionNames();
+    TestObjectMetrics();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
