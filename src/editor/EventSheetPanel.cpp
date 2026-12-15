@@ -303,39 +303,20 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                 fired ? firedBackground
                                       : (event.enabled ? background : disabledBackground),
                                 4.0F);
+        const ImVec2 mousePosition = ImGui::GetIO().MousePos;
+        if (mousePosition.x >= origin.x && mousePosition.x <= origin.x + width &&
+            mousePosition.y >= top && mousePosition.y <= top + eventHeight)
+            drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
+                                    rowHover, 4.0F);
         ImGui::PushID(ImGuiId(event.id));
         const std::size_t rowCount =
             (std::max)(event.conditions.size(), event.actions.size());
-        ImGui::SetCursorScreenPos({origin.x, top});
-        ImGui::InvisibleButton("##event", ImVec2(width, eventHeight));
-        const bool eventHovered = ImGui::IsItemHovered();
-        if (eventHovered)
-            drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
-                                    rowHover, 4.0F);
         if (selected)
             AddDashedRect(drawList, {origin.x + 1.0F, top + 1.0F},
                           {origin.x + width - 1.0F, top + eventHeight - 1.0F}, accentColor);
         const std::string& number = m_numbers[index];
         drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
-            m_selectedEventId = event.id;
-        if (!context.readOnly && ImGui::BeginPopupContextItem("##eventMenu")) {
-            if (ImGui::MenuItem("Add event below"))
-                RequestEdit(EditKind::InsertEventAfter, event.id);
-            if (ImGui::MenuItem("Duplicate event"))
-                RequestEdit(EditKind::DuplicateEvent, event.id);
-            if (ImGui::MenuItem(event.enabled ? "Disable event" : "Enable event"))
-                RequestEdit(EditKind::ToggleEvent, event.id);
-            if (ImGui::MenuItem("Move up"))
-                RequestEdit(EditKind::MoveEventUp, event.id);
-            if (ImGui::MenuItem("Move down"))
-                RequestEdit(EditKind::MoveEventDown, event.id);
-            if (ImGui::MenuItem("Delete event"))
-                RequestEdit(EditKind::RemoveEvent, event.id);
-            ImGui::EndPopup();
-        }
 
-        bool childHovered = false;
         for (std::size_t row = 0; row < rowCount; ++row) {
             const float rowY = top + kEventPadding + static_cast<float>(row) * rowHeight;
             if (row < event.conditions.size()) {
@@ -358,7 +339,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     (std::min)(columnWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
                 ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
-                childHovered = childHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
                     if (!context.readOnly)
@@ -401,7 +381,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     (std::min)(rightWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
                 ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
-                childHovered = childHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
                     if (!context.readOnly)
@@ -444,7 +423,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ImGui::SetCursorScreenPos({leftX, addY});
         ImGui::InvisibleButton("##addCondition",
                                ImVec2(ImGui::CalcTextSize("+ Add condition").x + 8.0F, rowHeight));
-        childHovered = childHovered || ImGui::IsItemHovered();
         if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewCondition(event.id);
@@ -453,18 +431,35 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ImGui::SetCursorScreenPos({rightX, addY});
         ImGui::InvisibleButton("##addAction",
                                ImVec2(ImGui::CalcTextSize("+ Add action").x + 8.0F, rowHeight));
-        childHovered = childHovered || ImGui::IsItemHovered();
         if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewAction(event.id);
         ImGui::PopID();
-        ImGui::PopID();
-
-        // Double-click on an empty part of the event duplicates it. Only the
-        // row/add-bar text claims the mouse, so everything else qualifies.
-        if (!context.readOnly && !childHovered &&
+        // The event-wide hit area comes last so the row and add-bar text win
+        // the mouse inside it; everything else is event space.
+        ImGui::SetCursorScreenPos({origin.x, top});
+        ImGui::InvisibleButton("##event", ImVec2(width, eventHeight));
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+            m_selectedEventId = event.id;
+        if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             RequestEdit(EditKind::DuplicateEvent, event.id);
+        if (!context.readOnly && ImGui::BeginPopupContextItem("##eventMenu")) {
+            if (ImGui::MenuItem("Add event below"))
+                RequestEdit(EditKind::InsertEventAfter, event.id);
+            if (ImGui::MenuItem("Duplicate event"))
+                RequestEdit(EditKind::DuplicateEvent, event.id);
+            if (ImGui::MenuItem(event.enabled ? "Disable event" : "Enable event"))
+                RequestEdit(EditKind::ToggleEvent, event.id);
+            if (ImGui::MenuItem("Move up"))
+                RequestEdit(EditKind::MoveEventUp, event.id);
+            if (ImGui::MenuItem("Move down"))
+                RequestEdit(EditKind::MoveEventDown, event.id);
+            if (ImGui::MenuItem("Delete event"))
+                RequestEdit(EditKind::RemoveEvent, event.id);
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
     }
 
     // Full-width add bar after the last event.
