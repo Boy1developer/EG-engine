@@ -266,18 +266,29 @@ void AxisCombo(std::uint8_t& axis)
     }
 }
 
-std::vector<const char*> ArgumentLabels(const ActionKind kind)
+struct ArgumentLabelSet {
+    const char* const* labels = nullptr;
+    std::size_t count = 0;
+};
+
+ArgumentLabelSet LabelsFor(const ActionKind kind)
 {
+    static constexpr const char* value[] = {"Value"};
+    static constexpr const char* position[] = {"X", "Y", "Z"};
+    static constexpr const char* size[] = {"Width", "Height", "Depth"};
+    static constexpr const char* scale[] = {"Scale X", "Scale Y", "Scale Z"};
+    static constexpr const char* aroundObject[] = {"Distance", "Azimuth angle", "Elevation angle"};
+    static constexpr const char* aroundPosition[] = {"X", "Y", "Z", "Distance", "Azimuth angle",
+                                                     "Elevation angle"};
     switch (kind) {
-    case ActionKind::ObjectNumber: return {"Value"};
+    case ActionKind::ObjectNumber: return {value, 1};
     case ActionKind::SetPosition:
-    case ActionKind::SetCenterPosition: return {"X", "Y", "Z"};
-    case ActionKind::SetSize: return {"Width", "Height", "Depth"};
-    case ActionKind::SetScale: return {"Scale X", "Scale Y", "Scale Z"};
-    case ActionKind::PutAroundObject: return {"Distance", "Azimuth angle", "Elevation angle"};
-    case ActionKind::PutAroundPosition:
-        return {"X", "Y", "Z", "Distance", "Azimuth angle", "Elevation angle"};
-    case ActionKind::MoveLocal: return {"Distance"};
+    case ActionKind::SetCenterPosition: return {position, 3};
+    case ActionKind::SetSize: return {size, 3};
+    case ActionKind::SetScale: return {scale, 3};
+    case ActionKind::PutAroundObject: return {aroundObject, 3};
+    case ActionKind::PutAroundPosition: return {aroundPosition, 6};
+    case ActionKind::MoveLocal: return {value, 1};
     default: return {};
     }
 }
@@ -767,9 +778,9 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             ImGui::TextUnformatted("Local axis");
             AxisCombo(draft.localAxis);
         }
-        const std::vector<const char*> labels = ArgumentLabels(draft.kind);
+        const ArgumentLabelSet labels = LabelsFor(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {
-            const char* label = index < labels.size() ? labels[index] : "Value";
+            const char* label = index < labels.count ? labels.labels[index] : "Value";
             ExpressionField(scene, label, draft.args[index]);
         }
     }

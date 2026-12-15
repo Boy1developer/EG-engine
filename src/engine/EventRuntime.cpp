@@ -13,7 +13,7 @@ struct TickContext {
     DerivedCache* derived = nullptr;
     BoundsProvider bounds;
     const InputSnapshot* input = nullptr;
-    float delta = 0.0F;
+    ExpressionEnvironment environment;
 };
 
 namespace {
@@ -88,7 +88,8 @@ bool CompareValues(const float left, const float right, const CompareOp op)
 {
     switch (op) {
     case CompareOp::Equal: {
-        const float scale = (std::max)({1.0F, std::abs(left), std::abs(right)});
+        const float largest = (std::max)(std::abs(left), std::abs(right));
+        const float scale = largest > 1.0F ? largest : 1.0F;
         return std::abs(left - right) <= 1.0e-5F * scale;
     }
     case CompareOp::NotEqual: return !CompareValues(left, right, CompareOp::Equal);
@@ -348,15 +349,8 @@ float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& c
     const CompiledValue& value = m_sheet.values[valueIndex];
     if (value.isConstant)
         return value.constant;
-    ExpressionEnvironment environment;
-    environment.timeDelta = context.delta;
-    environment.timeElapsed = static_cast<float>(m_elapsed);
-    environment.tickCount = m_tickCount;
-    environment.randomState = &m_randomState;
-    environment.readObject = ReadObjectThunk;
-    environment.objectContext = &context;
     return EvaluateExpression(m_sheet.bytecode.data() + value.bytecodeOffset,
-                              value.bytecodeLength, environment);
+                              value.bytecodeLength, context.environment);
 }
 
 bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickContext& context)
@@ -660,7 +654,12 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.derived = &m_derived;
     context.bounds = m_settings.bounds;
     context.input = &input;
-    context.delta = fixedDelta;
+    context.environment.timeDelta = fixedDelta;
+    context.environment.timeElapsed = static_cast<float>(m_elapsed);
+    context.environment.tickCount = m_tickCount;
+    context.environment.randomState = &m_randomState;
+    context.environment.readObject = ReadObjectThunk;
+    context.environment.objectContext = &context;
     for (const CompiledEvent& event : m_sheet.events) {
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {

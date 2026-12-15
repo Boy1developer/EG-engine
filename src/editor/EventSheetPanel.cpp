@@ -141,9 +141,11 @@ void EventSheetPanel::RebuildLayout(const EventSheet& sheet)
 {
     const float rowHeight = RowHeight();
     m_offsets.assign(sheet.events.size() + 1, 0.0F);
+    m_numbers.resize(sheet.events.size());
     float total = 0.0F;
     for (std::size_t index = 0; index < sheet.events.size(); ++index) {
         m_offsets[index] = total;
+        m_numbers[index] = std::to_string(index + 1);
         total += EventHeight(sheet.events[index], rowHeight) + 4.0F;
     }
     m_offsets.back() = total;
@@ -314,7 +316,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         if (selected)
             AddDashedRect(drawList, {origin.x + 1.0F, top + 1.0F},
                           {origin.x + width - 1.0F, top + eventHeight - 1.0F}, accentColor);
-        const std::string number = std::to_string(index + 1);
+        const std::string& number = m_numbers[index];
         drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
             m_selectedEventId = event.id;

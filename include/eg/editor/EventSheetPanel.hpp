@@ -84,6 +84,7 @@ private:
     float m_split = 0.5F;
     bool m_layoutDirty = true;
     std::vector<float> m_offsets; // one entry per event plus the total height
+    std::vector<std::string> m_numbers; // precomputed gutter labels
     std::unordered_map<std::uint64_t, CachedRow> m_rows;
     std::size_t m_nameSignature = 0;
     PendingEdit m_pending;
