@@ -407,14 +407,16 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
         }
         ImGui::EndPopup();
     }
-    if (autoComplete.open && inputActive && !autoComplete.suggestions.empty()) {
+    if (autoComplete.open && !autoComplete.suggestions.empty()) {
         ImGui::SetNextWindowPos(ImVec2(inputMinimum.x, inputMaximum.y));
         ImGui::SetNextWindowSizeConstraints(ImVec2(220.0F, 0.0F), ImVec2(420.0F, 260.0F));
+        bool hovered = false;
         if (ImGui::Begin("##autocomplete", nullptr,
                          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_AlwaysAutoResize |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+            hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
             for (std::size_t index = 0; index < autoComplete.suggestions.size(); ++index) {
                 const bool selected = static_cast<int>(index) == autoComplete.selected;
                 if (ImGui::Selectable(autoComplete.suggestions[index].c_str(), selected,
@@ -423,12 +425,20 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
                     updated.replace(autoComplete.prefixStart,
                                     autoComplete.cursorPos - autoComplete.prefixStart,
                                     autoComplete.suggestions[index]);
+                    autoComplete.suppressedText = updated;
                     value = std::move(updated);
+                    autoComplete.open = false;
                     changed = true;
                 }
             }
         }
         ImGui::End();
+        // The input loses keyboard focus when the suggestion list is clicked;
+        // keep the list alive for the release that commits the choice, and
+        // close it on a click anywhere else.
+        if (autoComplete.open && !inputActive && !hovered &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            autoComplete.open = false;
     }
     if (!valid)
         ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", hint.c_str());
