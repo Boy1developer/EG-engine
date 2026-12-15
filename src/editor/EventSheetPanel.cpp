@@ -320,9 +320,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
             m_selectedEventId = event.id;
-        if (!context.readOnly && eventHovered &&
-            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-            m_picker.OpenForNewCondition(event.id);
         if (!context.readOnly && ImGui::BeginPopupContextItem("##eventMenu")) {
             if (ImGui::MenuItem("Add event below"))
                 RequestEdit(EditKind::InsertEventAfter, event.id);
@@ -357,13 +354,13 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 ImGui::SetCursorScreenPos({leftX, rowY});
                 ImGui::InvisibleButton("##condition", ImVec2(columnWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
-                if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
+                    if (!context.readOnly)
+                        m_picker.OpenForCondition(event.id, condition);
+                }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
-                if (!context.readOnly && hovered &&
-                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                    m_picker.OpenForCondition(event.id, condition);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##conditionMenu")) {
                     if (ImGui::MenuItem("Edit"))
                         m_picker.OpenForCondition(event.id, condition);
@@ -397,13 +394,13 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 ImGui::SetCursorScreenPos({rightX, rowY});
                 ImGui::InvisibleButton("##action", ImVec2(rightWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
-                if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
+                    if (!context.readOnly)
+                        m_picker.OpenForAction(event.id, action);
+                }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
-                if (!context.readOnly && hovered &&
-                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                    m_picker.OpenForAction(event.id, action);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {
                     if (ImGui::MenuItem("Edit"))
                         m_picker.OpenForAction(event.id, action);
