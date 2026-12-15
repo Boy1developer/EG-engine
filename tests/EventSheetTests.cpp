@@ -598,6 +598,12 @@ void TestExpressions()
           "an unknown property is reported by name");
     Check(errorOf("sin(1, 2)").find(")") != std::string::npos,
           "too many arguments are reported");
+    Check(errorOf("obj(1).depthrp").find("did you mean 'Depth'") != std::string::npos,
+          "an unknown property suggests the closest one");
+    Check(errorOf("timedelt").find("did you mean 'TimeDelta'") != std::string::npos,
+          "an unknown name suggests the closest one");
+    Check(errorOf("sqr(4)").find("did you mean 'sqrt'") != std::string::npos,
+          "an unknown function suggests the closest one");
 
     {
         eg::CompiledExpression expression;

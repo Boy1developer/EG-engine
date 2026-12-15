@@ -39,6 +39,29 @@ bool EqualsIgnoreCase(const std::string_view left, const std::string_view right)
     return true;
 }
 
+bool StartsWithIgnoreCase(const std::string_view text, const std::string_view prefix)
+{
+    if (prefix.size() > text.size())
+        return false;
+    return EqualsIgnoreCase(text.substr(0, prefix.size()), prefix);
+}
+
+// Keeps the closest related candidate (prefix match either way) for
+// "did you mean" hints.
+void ConsiderSuggestion(const std::string_view input, const std::string_view candidate,
+                        std::string& suggestion, std::size_t& bestDifference)
+{
+    if (!StartsWithIgnoreCase(candidate, input) && !StartsWithIgnoreCase(input, candidate))
+        return;
+    const std::size_t difference = candidate.size() > input.size()
+        ? candidate.size() - input.size()
+        : input.size() - candidate.size();
+    if (difference < bestDifference) {
+        bestDifference = difference;
+        suggestion = std::string(candidate);
+    }
+}
+
 std::string ToLower(const std::string_view text)
 {
     std::string result(text);
@@ -495,10 +518,18 @@ private:
         const std::size_t start = m_position;
         while (m_position < m_text.size() && IsIdentifierChar(m_text[m_position]))
             ++m_position;
-        const std::string_view propertyName = m_text.substr(start, m_position - start);
+            const std::string_view propertyName = m_text.substr(start, m_position - start);
         const auto property = PropertyFromName(propertyName);
         if (!property) {
-            SetError("Unknown object property '" + std::string(propertyName) + "'", start + 1);
+            std::string suggestion;
+            std::size_t bestDifference = std::string::npos;
+            for (const PropertyName& entry : kExpressionProperties)
+                ConsiderSuggestion(propertyName, entry.name, suggestion, bestDifference);
+            std::string message =
+                "Unknown object property '" + std::string(propertyName) + "'";
+            if (!suggestion.empty())
+                message += " - did you mean '" + suggestion + "'?";
+            SetError(std::move(message), start + 1);
             return false;
         }
         std::uint64_t objectId = 0;
@@ -564,7 +595,14 @@ private:
         const FunctionInfo* info = FindFunction(lowered);
         const bool isRandom = lowered == "random" || lowered == "randomint";
         if (info == nullptr && !isRandom) {
-            SetError("Unknown function '" + std::string(name) + "'");
+            std::string suggestion;
+            std::size_t bestDifference = std::string::npos;
+            for (const FunctionInfo& candidate : kFunctions)
+                ConsiderSuggestion(name, candidate.name, suggestion, bestDifference);
+            std::string message = "Unknown function '" + std::string(name) + "'";
+            if (!suggestion.empty())
+                message += " - did you mean '" + suggestion + "'?";
+            SetError(std::move(message));
             return false;
         }
         const std::size_t argumentCount = isRandom ? 2 : info->arity;
@@ -616,7 +654,15 @@ private:
             Push(op);
             return true;
         }
-        SetError("Unknown name '" + std::string(word) + "'");
+        std::string suggestion;
+        std::size_t bestDifference = std::string::npos;
+        for (const std::string_view candidate :
+             {"pi", "tau", "e", "TimeDelta", "TimeElapsed", "TickCount"})
+            ConsiderSuggestion(word, candidate, suggestion, bestDifference);
+        std::string message = "Unknown name '" + std::string(word) + "'";
+        if (!suggestion.empty())
+            message += " - did you mean '" + suggestion + "'?";
+        SetError(std::move(message));
         return false;
     }
 
