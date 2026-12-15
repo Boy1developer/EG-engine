@@ -31,8 +31,8 @@ jobs:
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
 
-      - name: Build engine and smoke tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_smoke_tests --parallel
+      - name: Build engine and tests
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_smoke_tests eg_engine_event_tests --parallel
 
       - name: Run smoke tests
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure

@@ -1,0 +1,159 @@
+#pragma once
+
+#include <eg/engine/KeyCode.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace eg {
+
+// Event sheets are per-scene visual logic: a list of events, each with
+// conditions (ANDed together) and actions that run in order when every
+// condition passes. Values are plain expression source text; the catalog
+// owns the stable names used by the file format and the UI.
+
+enum class CompareOp : std::uint8_t {
+    Equal,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
+    NotEqual,
+    Count,
+};
+
+enum class ModifyOp : std::uint8_t {
+    Set,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Count,
+};
+
+// Numeric values an object exposes (world units, Y up).
+enum class ObjectProperty : std::uint8_t {
+    PositionX,
+    PositionY,
+    PositionZ,
+    CenterX,
+    CenterY,
+    CenterZ,
+    BoundsLeft,
+    BoundsRight,
+    BoundsBottom,
+    BoundsTop,
+    BoundsBack,
+    BoundsFront,
+    BoundsCenterX,
+    BoundsCenterY,
+    BoundsCenterZ,
+    Width,
+    Height,
+    Depth,
+    Scale,
+    ScaleX,
+    ScaleY,
+    ScaleZ,
+    Count,
+};
+
+enum class ConditionKind : std::uint8_t {
+    AnyKeyPressed,
+    AnyKeyReleased,
+    KeyJustPressed,
+    KeyPressed,
+    KeyReleased,
+    ObjectNumber,
+    ObjectDistance,
+    Count,
+};
+
+enum class ActionKind : std::uint8_t {
+    ObjectNumber,
+    SetPosition,
+    SetCenterPosition,
+    SetSize,
+    SetScale,
+    PutAroundObject,
+    PutAroundPosition,
+    SeparateObjects,
+    MoveLocal,
+    Count,
+};
+
+struct Condition {
+    std::uint64_t id = 0; // unique inside the sheet, never reused
+    ConditionKind kind = ConditionKind::AnyKeyPressed;
+    bool negate = false; // "NOT" modifier
+    std::uint64_t objectId = 0; // 0 = none
+    std::uint64_t otherObjectId = 0;
+    ObjectProperty property = ObjectProperty::PositionX;
+    KeyCode key = KeyCode::None;
+    CompareOp compare = CompareOp::Equal;
+    std::string value; // expression source
+    bool operator==(const Condition&) const = default;
+};
+
+struct Action {
+    std::uint64_t id = 0;
+    ActionKind kind = ActionKind::ObjectNumber;
+    std::uint64_t objectId = 0;
+    std::uint64_t otherObjectId = 0;
+    ObjectProperty property = ObjectProperty::PositionX;
+    ModifyOp modify = ModifyOp::Set;
+    std::uint8_t localAxis = 0;
+    std::vector<std::string> args; // expression sources, count fixed per kind
+    bool operator==(const Action&) const = default;
+};
+
+struct Event {
+    std::uint64_t id = 0;
+    bool enabled = true;
+    std::vector<Condition> conditions; // AND; empty = always
+    std::vector<Action> actions; // run in order
+    bool operator==(const Event&) const = default;
+};
+
+// Owned by Scene. Ids come from one shared monotonic counter and are never
+// reused, so events keep referring to objects (and rows keep their identity)
+// across edits, undo and reloads.
+struct EventSheet {
+    static constexpr std::size_t MaxEvents = 10000;
+    static constexpr std::size_t MaxConditionsPerEvent = 256;
+    static constexpr std::size_t MaxActionsPerEvent = 256;
+    static constexpr std::size_t MaxExpressionLength = 2048;
+    static constexpr std::size_t MaxArgsPerAction = 8;
+
+    std::vector<Event> events;
+    std::uint64_t nextId = 1;
+
+    bool operator==(const EventSheet&) const = default;
+
+    std::uint64_t AllocateId() { return nextId++; }
+
+    Event* FindEvent(std::uint64_t id);
+    const Event* FindEvent(std::uint64_t id) const;
+
+    // Each add returns nullptr when the hard limit is reached or the parent
+    // row does not exist. Removes and moves return false in the same cases.
+    Event* AddEvent();
+    Event* InsertEventAfter(std::uint64_t eventId);
+    bool RemoveEvent(std::uint64_t id);
+    bool MoveEvent(std::uint64_t id, int delta); // delta < 0 moves up
+    Event* DuplicateEvent(std::uint64_t id); // inserted after the source
+
+    Condition* AddCondition(std::uint64_t eventId);
+    bool RemoveCondition(std::uint64_t eventId, std::uint64_t conditionId);
+    bool MoveCondition(std::uint64_t eventId, std::uint64_t conditionId, int delta);
+    Condition* DuplicateCondition(std::uint64_t eventId, std::uint64_t conditionId);
+
+    Action* AddAction(std::uint64_t eventId);
+    bool RemoveAction(std::uint64_t eventId, std::uint64_t actionId);
+    bool MoveAction(std::uint64_t eventId, std::uint64_t actionId, int delta);
+    Action* DuplicateAction(std::uint64_t eventId, std::uint64_t actionId);
+};
+
+} // namespace eg

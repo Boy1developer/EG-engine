@@ -51,6 +51,8 @@ add_library(eg_engine_core
     src/engine/Project.cpp
     src/engine/ProjectSerializer.cpp
     src/engine/ProjectCopy.cpp
+    src/engine/EventSheet.cpp
+    src/engine/EventCatalog.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -75,6 +77,14 @@ if(BUILD_TESTING)
         EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
     add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
+
+    add_executable(eg_engine_event_tests
+        tests/EventSheetTests.cpp
+    )
+    target_link_libraries(eg_engine_event_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_event_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_event_tests)
+    add_test(NAME eg_engine_event_tests COMMAND eg_engine_event_tests)
 endif()
 
 include(FetchContent)
