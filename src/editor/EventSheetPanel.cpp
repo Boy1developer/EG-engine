@@ -353,9 +353,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                         RequestEdit(EditKind::InvertCondition, event.id, condition.id);
                     if (ImGui::MenuItem("Duplicate"))
                         RequestEdit(EditKind::DuplicateCondition, event.id, condition.id);
-                    if (ImGui::MenuItem("Move up"))
+                    if (ImGui::MenuItem("Move up", nullptr, false, row > 0))
                         RequestEdit(EditKind::MoveConditionUp, event.id, condition.id);
-                    if (ImGui::MenuItem("Move down"))
+                    if (ImGui::MenuItem("Move down", nullptr, false,
+                                        row + 1 < event.conditions.size()))
                         RequestEdit(EditKind::MoveConditionDown, event.id, condition.id);
                     if (ImGui::MenuItem("Delete"))
                         RequestEdit(EditKind::RemoveCondition, event.id, condition.id);
@@ -393,9 +394,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                         m_picker.OpenForAction(event.id, action);
                     if (ImGui::MenuItem("Duplicate"))
                         RequestEdit(EditKind::DuplicateAction, event.id, action.id);
-                    if (ImGui::MenuItem("Move up"))
+                    if (ImGui::MenuItem("Move up", nullptr, false, row > 0))
                         RequestEdit(EditKind::MoveActionUp, event.id, action.id);
-                    if (ImGui::MenuItem("Move down"))
+                    if (ImGui::MenuItem("Move down", nullptr, false,
+                                        row + 1 < event.actions.size()))
                         RequestEdit(EditKind::MoveActionDown, event.id, action.id);
                     if (ImGui::MenuItem("Delete"))
                         RequestEdit(EditKind::RemoveAction, event.id, action.id);
@@ -451,9 +453,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 RequestEdit(EditKind::DuplicateEvent, event.id);
             if (ImGui::MenuItem(event.enabled ? "Disable event" : "Enable event"))
                 RequestEdit(EditKind::ToggleEvent, event.id);
-            if (ImGui::MenuItem("Move up"))
+            if (ImGui::MenuItem("Move up", nullptr, false, index > 0))
                 RequestEdit(EditKind::MoveEventUp, event.id);
-            if (ImGui::MenuItem("Move down"))
+            if (ImGui::MenuItem("Move down", nullptr, false, index + 1 < sheet.events.size()))
                 RequestEdit(EditKind::MoveEventDown, event.id);
             if (ImGui::MenuItem("Delete event"))
                 RequestEdit(EditKind::RemoveEvent, event.id);

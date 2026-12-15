@@ -9,6 +9,28 @@ endif()
 
 include(CTest)
 
+# Short commit stamped into the editor title so downloaded artifacts are
+# identifiable at a glance.
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE EG_ENGINE_BUILD_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT EG_ENGINE_BUILD_COMMIT)
+    set(EG_ENGINE_BUILD_COMMIT "unknown")
+else()
+    execute_process(
+        COMMAND git status --porcelain
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE EG_ENGINE_GIT_STATUS
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(EG_ENGINE_GIT_STATUS)
+        string(APPEND EG_ENGINE_BUILD_COMMIT "-dirty")
+    endif()
+endif()
+
 set(EG_ENGINE_AR "" CACHE FILEPATH "Optional archiver executable, such as Zig's ar wrapper")
 set(EG_ENGINE_RANLIB "" CACHE FILEPATH "Optional archive indexer, such as Zig's ranlib wrapper")
 if(EG_ENGINE_AR)
@@ -217,6 +239,8 @@ add_library(eg_editor_panels STATIC
     src/editor/SceneViewportRenderer.cpp
 )
 target_include_directories(eg_editor_panels PUBLIC include)
+target_compile_definitions(eg_editor_panels PRIVATE
+    EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
 target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
 eg_engine_enable_strict_warnings(eg_editor_panels)
 

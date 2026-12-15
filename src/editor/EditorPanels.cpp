@@ -1,3 +1,7 @@
+#ifndef EG_ENGINE_BUILD_COMMIT
+#define EG_ENGINE_BUILD_COMMIT "unknown"
+#endif
+
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
 #include <eg/editor/EventInputMap.hpp>
@@ -1163,6 +1167,9 @@ void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const boo
 {
     std::string title =
         m_hasProject ? ("EG Engine - " + m_project.DisplayName()) : "EG Engine";
+    title += " [";
+    title += EG_ENGINE_BUILD_COMMIT;
+    title += "]";
     if (dirty)
         title += " *";
     if (title == m_lastWindowTitle)
