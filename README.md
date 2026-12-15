@@ -48,7 +48,7 @@ renderer.
 | **Language** | C++20 |
 | **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
 | **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
-| **Scene format** | `.egscene` documents (JSON, v9) embedded in `.egproj` projects |
+| **Scene format** | `.egscene` documents (JSON, v10) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [MIT](LICENSE) |
@@ -174,11 +174,18 @@ discards them.
 - Old `.egscene` files are no longer opened directly: version 1 projects
   that reference them still load (their scenes are read into the project
   and saved in the new format), and loose scene files can be converted to
-  a project with the engine's conversion helper. Scene format v9 is
-  current; v1-v8 scene documents inside old projects load and are
+  a project with the engine's conversion helper. Scene format v10 is
+  current; v1-v9 scene documents inside old projects load and are
   upgraded on the next save.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
+- **Event Sheets** are per-scene visual logic: switch the center panel with
+  the **Events** / **Scene** buttons on the Play row. Each event has
+  conditions (all must pass) and actions that run in order; the picker adds
+  keyboard conditions and object position/size conditions and actions, and
+  values are numbers or expressions (`TimeDelta`, `sin()`, object values,
+  ...). Sheets are saved inside the scene document, run in Play mode, and are
+  read-only while playing.
 
 ---
 
@@ -401,17 +408,15 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode
 
 **Next**
 
-1. **Event Sheets**
-   - [ ] Visual, condition-and-action logic attached to objects and scenes
-   - [ ] Built on components, with events for input, collisions, and timers
-2. **Preview window**
+1. **Preview window**
    - [ ] Run the scene in a separate, dockable window instead of the editor viewport
    - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
    - [ ] Keeps the editor viewport free for editing while the scene runs
-3. **Components and physics**
+2. **Components and physics**
    - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
    - [ ] Rigid body and collider components, built on the component system
    - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
@@ -436,7 +441,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - At most eight directional lights are shaded at once; additional lights
   stay in the scene data but contribute nothing.
 - The Vulkan backend is a disabled stub.
-- There is no physics, scripting, or Event Sheets yet.
+- There is no physics or scripting yet.
 
 ---
 

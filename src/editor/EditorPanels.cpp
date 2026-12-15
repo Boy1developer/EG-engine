@@ -636,21 +636,41 @@ void EditorPanels::DrawUnsavedChangesPrompt()
     }
 }
 
-bool EditorPanels::IsSceneDirty(const Scene& scene) const
+bool EditorPanels::IsSceneDirty(const Scene& scene)
 {
     if (!m_hasSavedScene)
         return false;
-    std::string current;
-    std::string saved;
-    if (!SerializeScene(scene, current) || !SerializeScene(m_savedScene, saved))
-        return false;
-    return current != saved;
+    // Serializing two scenes every frame is wasteful. Recheck only when the
+    // user interacted, the object list changed shape, or the history moved;
+    // otherwise reuse the cached answer. Any scene edit needs one of those.
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool interacted = io.MouseDelta.x != 0.0F || io.MouseDelta.y != 0.0F ||
+        io.MouseDown[0] || io.MouseDown[1] || io.MouseWheel != 0.0F ||
+        ImGui::IsAnyItemActive();
+    const bool stateChanged = scene.StructureRevision() != m_dirtyCacheStructureRevision ||
+        m_history.Cursor() != m_dirtyCacheHistoryCursor ||
+        m_history.Size() != m_dirtyCacheHistoryCount;
+    if (!m_dirtyCacheValid || interacted || stateChanged) {
+        if (m_savedSceneText.empty() && !SerializeScene(m_savedScene, m_savedSceneText))
+            return false;
+        std::string current;
+        if (!SerializeScene(scene, current))
+            return false;
+        m_dirtyCacheResult = current != m_savedSceneText;
+        m_dirtyCacheValid = true;
+        m_dirtyCacheStructureRevision = scene.StructureRevision();
+        m_dirtyCacheHistoryCursor = m_history.Cursor();
+        m_dirtyCacheHistoryCount = m_history.Size();
+    }
+    return m_dirtyCacheResult;
 }
 
 void EditorPanels::NoteSceneSaved(const Scene& scene)
 {
     m_savedScene = scene;
     m_hasSavedScene = true;
+    m_savedSceneText.clear();
+    m_dirtyCacheValid = false;
 }
 
 bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
@@ -836,6 +856,7 @@ void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
         m_inputLatch.ReleaseAll();
     }
     m_eventSheetPanel.Reset();
+    m_dirtyCacheValid = false;
     m_selectedObjectId = 0;
     m_selectedObjectIds.clear();
     m_propertyEditActive = false;

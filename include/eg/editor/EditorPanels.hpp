@@ -108,7 +108,7 @@ private:
     void ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
                               std::uintptr_t ownerWindow);
     void DrawUnsavedChangesPrompt();
-    bool IsSceneDirty(const Scene& scene) const;
+    bool IsSceneDirty(const Scene& scene);
     bool SaveCurrentSceneAndProject(Scene& scene);
     void NoteSceneSaved(const Scene& scene);
     void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
@@ -192,6 +192,12 @@ private:
     bool m_hasProject = false;
     std::size_t m_currentSceneIndex = 0;
     Scene m_savedScene{};
+    std::string m_savedSceneText;
+    bool m_dirtyCacheValid = false;
+    bool m_dirtyCacheResult = false;
+    std::uint64_t m_dirtyCacheStructureRevision = 0;
+    std::size_t m_dirtyCacheHistoryCursor = 0;
+    std::size_t m_dirtyCacheHistoryCount = 0;
     bool m_hasSavedScene = true; // Baseline: the empty startup scene.
     std::optional<FileDialogResult> m_projectDialogResult;
     std::optional<PendingProjectSwitch> m_pendingSwitch;

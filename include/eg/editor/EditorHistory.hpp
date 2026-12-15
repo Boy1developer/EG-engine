@@ -66,6 +66,9 @@ public:
     void Clear();
     bool Undo(Scene& scene);
     bool Redo(Scene& scene);
+    // Cheap state identifiers for caches that must notice history changes.
+    std::size_t Cursor() const { return m_cursor; }
+    std::size_t Size() const { return m_commands.size(); }
 
 private:
     std::vector<std::unique_ptr<EditorCommand>> m_commands;
