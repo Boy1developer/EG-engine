@@ -53,6 +53,7 @@ add_library(eg_engine_core
     src/engine/ProjectCopy.cpp
     src/engine/EventSheet.cpp
     src/engine/EventCatalog.cpp
+    src/engine/Expression.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)

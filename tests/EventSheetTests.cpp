@@ -1,9 +1,11 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventSheet.hpp>
+#include <eg/engine/Expression.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
@@ -22,6 +24,11 @@ void Check(const bool condition, const std::string_view message)
         std::cerr << "FAIL: " << message << '\n';
         std::exit(EXIT_FAILURE);
     }
+}
+
+bool NearlyEqual(const float left, const float right)
+{
+    return std::abs(left - right) <= 1.0e-4F;
 }
 
 void TestEnumNames()
@@ -410,6 +417,224 @@ void TestEventSheetProjectRoundTrip()
     std::filesystem::remove_all(root, ignored);
 }
 
+float EvaluateText(const std::string_view text, const eg::ExpressionEnvironment& environment = {})
+{
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    Check(eg::CompileExpression(text, {}, expression, &error),
+          "expression compiles: " + std::string(text));
+    return eg::EvaluateExpression(expression, environment);
+}
+
+float ReadTestObject(void* context, const std::uint64_t object, const eg::ObjectProperty property)
+{
+    auto* readings =
+        static_cast<std::vector<std::pair<std::uint64_t, eg::ObjectProperty>>*>(context);
+    readings->emplace_back(object, property);
+    return 42.5F;
+}
+
+std::uint64_t ResolveTestObject(void* context, const std::string_view name)
+{
+    const auto* names =
+        static_cast<const std::vector<std::pair<std::string, std::uint64_t>>*>(context);
+    for (const auto& [candidate, id] : *names) {
+        if (candidate == name)
+            return id;
+    }
+    return 0;
+}
+
+void TestExpressions()
+{
+    Check(NearlyEqual(EvaluateText("2 + 3 * 4"), 14.0F),
+          "multiplication binds tighter than addition");
+    Check(NearlyEqual(EvaluateText("(2 + 3) * 4"), 20.0F), "parentheses override precedence");
+    Check(NearlyEqual(EvaluateText("2 ^ 3 ^ 2"), 512.0F), "power is right associative");
+    Check(NearlyEqual(EvaluateText("-2 ^ 2"), -4.0F), "power binds tighter than unary minus");
+    Check(NearlyEqual(EvaluateText("2 ^ -1"), 0.5F), "a unary sign works in the exponent");
+    Check(NearlyEqual(EvaluateText("10 % 3"), 1.0F), "modulo works");
+    Check(NearlyEqual(EvaluateText("1e2 + 1"), 101.0F), "scientific notation is accepted");
+    Check(NearlyEqual(EvaluateText("+5"), 5.0F), "a unary plus is accepted");
+    Check(NearlyEqual(EvaluateText("pi"), 3.14159265F), "pi is available");
+    Check(NearlyEqual(EvaluateText("tau"), 6.28318531F), "tau is available");
+    Check(NearlyEqual(EvaluateText("e"), 2.71828183F), "e is available");
+
+    Check(NearlyEqual(EvaluateText("abs(-3)"), 3.0F), "abs works");
+    Check(NearlyEqual(EvaluateText("sign(-5)"), -1.0F), "sign works");
+    Check(NearlyEqual(EvaluateText("sqrt(9)"), 3.0F), "sqrt works");
+    Check(NearlyEqual(EvaluateText("pow(2, 10)"), 1024.0F), "pow works");
+    Check(NearlyEqual(EvaluateText("exp(0)"), 1.0F), "exp works");
+    Check(NearlyEqual(EvaluateText("ln(e)"), 1.0F), "ln works");
+    Check(NearlyEqual(EvaluateText("log10(100)"), 2.0F), "log10 works");
+    Check(NearlyEqual(EvaluateText("sin(90)"), 1.0F), "sin takes degrees");
+    Check(NearlyEqual(EvaluateText("cos(180)"), -1.0F), "cos takes degrees");
+    Check(NearlyEqual(EvaluateText("tan(45)"), 1.0F), "tan takes degrees");
+    Check(NearlyEqual(EvaluateText("asin(1)"), 90.0F), "asin returns degrees");
+    Check(NearlyEqual(EvaluateText("acos(0)"), 90.0F), "acos returns degrees");
+    Check(NearlyEqual(EvaluateText("atan(1)"), 45.0F), "atan returns degrees");
+    Check(NearlyEqual(EvaluateText("atan2(0, 1)"), 0.0F), "atan2 takes y then x");
+    Check(NearlyEqual(EvaluateText("floor(2.9)"), 2.0F), "floor works");
+    Check(NearlyEqual(EvaluateText("ceil(2.1)"), 3.0F), "ceil works");
+    Check(NearlyEqual(EvaluateText("round(2.5)"), 3.0F), "round works");
+    Check(NearlyEqual(EvaluateText("trunc(-2.9)"), -2.0F), "trunc works");
+    Check(NearlyEqual(EvaluateText("frac(2.75)"), 0.75F), "frac works");
+    Check(NearlyEqual(EvaluateText("min(3, 5)"), 3.0F), "min works");
+    Check(NearlyEqual(EvaluateText("max(3, 5)"), 5.0F), "max works");
+    Check(NearlyEqual(EvaluateText("clamp(5, 0, 3)"), 3.0F), "clamp works");
+    Check(NearlyEqual(EvaluateText("lerp(0, 10, 0.5)"), 5.0F), "lerp works");
+    Check(NearlyEqual(EvaluateText("mod(7, 4)"), 3.0F), "mod works");
+    Check(NearlyEqual(EvaluateText("deg(pi)"), 180.0F), "deg converts radians to degrees");
+    Check(NearlyEqual(EvaluateText("rad(180)"), 3.14159265F),
+          "rad converts degrees to radians");
+
+    std::uint64_t randomState = 12345;
+    eg::ExpressionEnvironment randomEnvironment;
+    randomEnvironment.randomState = &randomState;
+    const float firstRandom = EvaluateText("random(0, 10)", randomEnvironment);
+    const float secondRandom = EvaluateText("random(0, 10)", randomEnvironment);
+    Check(firstRandom >= 0.0F && firstRandom <= 10.0F && secondRandom >= 0.0F &&
+              secondRandom <= 10.0F,
+          "random stays inside its range");
+    Check(randomState != 12345, "the caller's random state advances");
+    const float integerRandom = EvaluateText("randomInt(1, 6)", randomEnvironment);
+    Check(integerRandom >= 1.0F && integerRandom <= 6.0F &&
+              integerRandom == std::floor(integerRandom),
+          "randomInt returns a whole number in range");
+
+    eg::ExpressionEnvironment timed;
+    timed.timeDelta = 0.016F;
+    timed.timeElapsed = 2.5F;
+    timed.tickCount = 7;
+    Check(NearlyEqual(EvaluateText("TimeDelta", timed), 0.016F), "TimeDelta is available");
+    Check(NearlyEqual(EvaluateText("timeelapsed", timed), 2.5F),
+          "context names are case-insensitive");
+    Check(NearlyEqual(EvaluateText("TickCount", timed), 7.0F), "TickCount is available");
+
+    std::vector<std::pair<std::uint64_t, eg::ObjectProperty>> readings;
+    eg::ExpressionEnvironment objects;
+    objects.readObject = ReadTestObject;
+    objects.objectContext = &readings;
+    Check(NearlyEqual(EvaluateText("obj(12).Y", objects), 42.5F),
+          "object values read through the environment");
+    Check(readings.size() == 1 && readings[0].first == 12 &&
+              readings[0].second == eg::ObjectProperty::PositionY,
+          "the object id and property reach the reader");
+    readings.clear();
+    Check(NearlyEqual(EvaluateText("obj(3).width", objects), 42.5F),
+          "stable property names are accepted");
+    Check(readings.size() == 1 && readings[0].second == eg::ObjectProperty::Width,
+          "the stable name maps to the right property");
+
+    std::vector<std::pair<std::string, std::uint64_t>> names{{"My Cube", 7}, {"Ball", 9}};
+    eg::ExpressionContext nameContext;
+    nameContext.resolveObject = ResolveTestObject;
+    nameContext.objectContext = &names;
+    eg::CompiledExpression named;
+    eg::ExpressionError error;
+    Check(eg::CompileExpression("\"My Cube\".X", nameContext, named, &error) &&
+              named.code.size() == 1 && named.code[0].object == 7,
+          "a quoted object name resolves to its id");
+    Check(eg::CompileExpression("Ball.Y", nameContext, named, &error) &&
+              named.code.size() == 1 && named.code[0].object == 9,
+          "a bare object name resolves to its id");
+    Check(!eg::CompileExpression("Ghost.X", nameContext, named, &error),
+          "an unknown object name is rejected");
+
+    eg::CompiledExpression folded;
+    Check(eg::CompileExpression("2 * pi * 3", {}, folded, &error) && folded.isConstant &&
+              folded.code.size() == 1,
+          "constant sub-expressions fold to a single push");
+    Check(NearlyEqual(folded.constantValue, 6.0F * 3.14159265F),
+          "the folded value is correct");
+    Check(eg::CompileExpression("random(1, 2) + 1", {}, folded, &error) &&
+              !folded.isConstant,
+          "random is never folded");
+
+    const auto errorOf = [](const std::string_view text) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        Check(!eg::CompileExpression(text, {}, expression, &parseError),
+              "expression is rejected: " + std::string(text));
+        Check(!parseError.message.empty() && parseError.column != 0,
+              "the error carries a message and a column");
+        return parseError.message;
+    };
+    Check(errorOf("1 +").find("end") != std::string::npos,
+          "a trailing operator reports the missing operand");
+    Check(errorOf("foo").find("foo") != std::string::npos,
+          "an unknown name is reported by name");
+    Check(errorOf("(1").find(")") != std::string::npos, "a missing parenthesis is reported");
+    Check(errorOf("random(1)").find("2 arguments") != std::string::npos,
+          "an arity error names the expected count");
+    Check(errorOf("obj(1).Nope").find("Nope") != std::string::npos,
+          "an unknown property is reported by name");
+    Check(errorOf("sin(1, 2)").find(")") != std::string::npos,
+          "too many arguments are reported");
+
+    {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        const std::string longText = std::string(100000, '1') + " + 1";
+        Check(!eg::CompileExpression(longText, {}, expression, &parseError),
+              "a very long expression is rejected");
+    }
+    {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        const std::string nested = std::string(5000, '(') + "1" + std::string(5000, ')');
+        Check(!eg::CompileExpression(nested, {}, expression, &parseError),
+              "deep nesting is rejected");
+    }
+    {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        // Must terminate and leave the parser in a safe state, whatever it
+        // decides about the input.
+        (void)eg::CompileExpression("))( 1 +^ \"obj( ) % \"", {}, expression, &parseError);
+        Check(true, "garbage input returns without crashing");
+    }
+
+    const float notANumber = EvaluateText("0 / 0");
+    Check(std::isnan(notANumber), "0/0 evaluates to NaN instead of crashing");
+}
+
+void TestExpressionNames()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+    Check(scene.FindObject(cubeId)->name == "Cube 1", "the first cube is named Cube 1");
+
+    std::string stored;
+    std::string error;
+    Check(eg::ToStorageForm("\"Cube 1\".Y + \"Sphere 1\".X", scene, stored, &error),
+          "display names convert to storage form: " + error);
+    Check(stored == "obj(" + std::to_string(cubeId) + ").Y + obj(" +
+              std::to_string(sphereId) + ").X",
+          "object names become ids");
+    Check(eg::ToDisplayForm(stored, scene) == "\"Cube 1\".Y + \"Sphere 1\".X",
+          "ids become quoted display names");
+    std::string restorage;
+    Check(eg::ToStorageForm(eg::ToDisplayForm(stored, scene), scene, restorage, &error) &&
+              restorage == stored,
+          "display and storage forms round trip");
+
+    Check(eg::ToDisplayForm("obj(999).Y", scene) == "obj(999).Y",
+          "an unknown id stays in storage form");
+    Check(eg::ToDisplayForm("sin(30) + 1", scene) == "sin(30) + 1",
+          "plain math is untouched");
+
+    scene.FindObject(cubeId)->name = "Shared";
+    scene.FindObject(sphereId)->name = "Shared";
+    Check(!eg::ToStorageForm("Shared.X", scene, stored, &error),
+          "an ambiguous object name is rejected");
+    Check(error.find("several objects") != std::string::npos,
+          "the ambiguity error explains the problem");
+    Check(!eg::ToStorageForm("Ghost.X", scene, stored, &error),
+          "an unknown object name is rejected");
+}
+
 } // namespace
 
 int main()
@@ -423,6 +648,8 @@ int main()
     TestLimits();
     TestEventSheetSerialization();
     TestEventSheetProjectRoundTrip();
+    TestExpressions();
+    TestExpressionNames();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
