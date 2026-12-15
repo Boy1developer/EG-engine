@@ -212,7 +212,11 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
     }
     ImGui::SameLine();
     if (ImGui::Button("fx")) {
-        ImGui::SetNextWindowSizeConstraints(ImVec2(360.0F, 0.0F), ImVec2(360.0F, 520.0F));
+        const ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
+        const float paletteWidth = (std::min)(360.0F, (std::max)(workSize.x * 0.5F, 220.0F));
+        const float paletteHeight = (std::max)(workSize.y - 40.0F, 160.0F);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(paletteWidth, 0.0F),
+                                           ImVec2(paletteWidth, paletteHeight));
         ImGui::OpenPopup("##fxPalette");
     }
     if (ImGui::BeginPopup("##fxPalette")) {
@@ -795,9 +799,15 @@ std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
         m_justOpened = false;
     }
     const ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
-    ImGui::SetNextWindowSize(ImVec2((std::max)(640.0F, workSize.x * 0.7F),
-                                   (std::max)(420.0F, workSize.y * 0.7F)),
-                            ImGuiCond_Appearing);
+    const float margin = 24.0F;
+    const float maximumWidth = (std::max)(workSize.x - margin * 2.0F, 200.0F);
+    const float maximumHeight = (std::max)(workSize.y - margin * 2.0F, 160.0F);
+    const float width = (std::min)((std::max)(workSize.x * 0.7F, 480.0F), maximumWidth);
+    const float height = (std::min)((std::max)(workSize.y * 0.7F, 320.0F), maximumHeight);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2((std::min)(320.0F, maximumWidth), (std::min)(200.0F, maximumHeight)),
+        ImVec2(maximumWidth, maximumHeight));
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_Appearing,
                             ImVec2(0.5F, 0.5F));
 
