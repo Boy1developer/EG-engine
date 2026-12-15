@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace eg::editor {
@@ -168,11 +169,20 @@ std::vector<std::string> SuggestionsFor(const std::string& text, const std::size
 struct AutoCompleteContext {
     std::vector<std::string> suggestions;
     std::string suppressedText; // text right after an accepted suggestion
+    std::string prefix;
     std::size_t prefixStart = 0;
     std::size_t cursorPos = 0;
     int selected = 0;
     bool open = false;
 };
+
+// One state per input field, kept across frames so arrow-key selection
+// survives until the next frame.
+AutoCompleteContext& AutoCompleteStateFor(const ImGuiID id)
+{
+    static std::unordered_map<ImGuiID, AutoCompleteContext> states;
+    return states[id];
+}
 
 int AutoCompleteCallback(ImGuiInputTextCallbackData* data)
 {
@@ -192,6 +202,12 @@ int AutoCompleteCallback(ImGuiInputTextCallbackData* data)
         context->prefixStart = cursor;
         while (context->prefixStart > 0 && IsWordChar(text[context->prefixStart - 1]))
             --context->prefixStart;
+        const std::string prefix =
+            text.substr(context->prefixStart, cursor - context->prefixStart);
+        if (prefix != context->prefix) {
+            context->prefix = prefix;
+            context->selected = 0;
+        }
         context->suggestions = SuggestionsFor(text, cursor);
         if (context->selected >= static_cast<int>(context->suggestions.size()))
             context->selected = 0;
@@ -356,7 +372,7 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
     std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
     const std::string hint = ExpressionHint(value, scene);
     const bool valid = hint.empty();
-    AutoCompleteContext autoComplete;
+    AutoCompleteContext& autoComplete = AutoCompleteStateFor(ImGui::GetID("##text"));
     if (!valid)
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
