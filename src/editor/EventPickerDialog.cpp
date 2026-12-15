@@ -66,7 +66,9 @@ void IconItem(const EventIcon icon)
 bool IconSelectable(const EventIcon icon, const char* label, const bool selected = false)
 {
     IconItem(icon);
-    return ImGui::Selectable(label, selected);
+    // Without this flag ImGui closes the enclosing popup as soon as a
+    // Selectable is pressed, which would dismiss the picker on every click.
+    return ImGui::Selectable(label, selected, ImGuiSelectableFlags_NoAutoClosePopups);
 }
 
 bool ExpressionValid(const std::string& text)
@@ -129,7 +131,7 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
             label += "x" + std::to_string(argument + 1);
         }
         label += ")";
-        if (ImGui::Selectable(label.c_str())) {
+        if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups)) {
             insertion = std::string(function.name) + "(";
             inserted = true;
         }
