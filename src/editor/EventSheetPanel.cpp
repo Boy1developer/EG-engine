@@ -435,13 +435,15 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ImGui::PushID(-1);
         ImGui::SetCursorScreenPos({leftX, addY});
         ImGui::InvisibleButton("##addCondition", ImVec2(columnWidth, rowHeight));
-        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        if (!context.readOnly && ImGui::IsItemHovered() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewCondition(event.id);
         ImGui::PopID();
         ImGui::PushID(-2);
         ImGui::SetCursorScreenPos({rightX, addY});
         ImGui::InvisibleButton("##addAction", ImVec2(rightWidth, rowHeight));
-        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        if (!context.readOnly && ImGui::IsItemHovered() &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewAction(event.id);
         ImGui::PopID();
         ImGui::PopID();
