@@ -71,10 +71,165 @@ bool IconSelectable(const EventIcon icon, const char* label, const bool selected
     return ImGui::Selectable(label, selected, ImGuiSelectableFlags_NoAutoClosePopups);
 }
 
-int CaptureCursorCallback(ImGuiInputTextCallbackData* data)
+bool IsWordChar(const char c)
 {
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways && data->UserData != nullptr)
-        *static_cast<int*>(data->UserData) = data->CursorPos;
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '_';
+}
+
+bool StartsWithIgnoreCase(const std::string_view text, const std::string_view prefix)
+{
+    if (prefix.size() > text.size())
+        return false;
+    for (std::size_t index = 0; index < prefix.size(); ++index) {
+        char a = text[index];
+        char b = prefix[index];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + 32);
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + 32);
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+bool IsValidIdentifierName(const std::string_view name)
+{
+    if (name.empty() || IsWordChar(name.front()) == false || (name.front() >= '0' && name.front() <= '9'))
+        return false;
+    return std::all_of(name.begin() + 1, name.end(), [](const char c) { return IsWordChar(c); });
+}
+
+std::string DisplayReference(const std::string& name)
+{
+    if (IsValidIdentifierName(name))
+        return name;
+    std::string quoted = "\"";
+    for (const char c : name) {
+        if (c == '"' || c == '\\')
+            quoted.push_back('\\');
+        quoted.push_back(c);
+    }
+    quoted += '"';
+    return quoted;
+}
+
+std::uint64_t ResolveSceneObjectName(void* context, const std::string_view name)
+{
+    const auto& scene = *static_cast<const Scene*>(context);
+    std::uint64_t foundId = 0;
+    std::size_t matches = 0;
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.name == name) {
+            foundId = object.id;
+            ++matches;
+        }
+    }
+    return matches == 1 ? foundId : 0;
+}
+
+// Suggestions for the word before the cursor: object properties after a dot,
+// otherwise functions, constants and context values.
+std::vector<std::string> SuggestionsFor(const std::string& text, const std::size_t cursor)
+{
+    std::vector<std::string> suggestions;
+    const std::size_t position = (std::min)(cursor, text.size());
+    std::size_t start = position;
+    while (start > 0 && IsWordChar(text[start - 1]))
+        --start;
+    const std::string prefix = text.substr(start, position - start);
+    const bool afterDot = start > 0 && text[start - 1] == '.';
+    if (afterDot) {
+        for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectProperty::Count);
+             ++index) {
+            const auto property = static_cast<ObjectProperty>(index);
+            const std::string_view name = ToString(property);
+            if (StartsWithIgnoreCase(name, prefix))
+                suggestions.emplace_back(name);
+        }
+    } else if (!prefix.empty()) {
+        for (const ExpressionFunctionInfo& function : ExpressionFunctions()) {
+            if (StartsWithIgnoreCase(function.name, prefix))
+                suggestions.push_back(std::string(function.name) + "(");
+        }
+        for (const char* constant : {"pi", "tau", "e"}) {
+            if (StartsWithIgnoreCase(constant, prefix))
+                suggestions.emplace_back(constant);
+        }
+        for (const char* value : {"TimeDelta", "TimeElapsed", "TickCount"}) {
+            if (StartsWithIgnoreCase(value, prefix))
+                suggestions.emplace_back(value);
+        }
+    }
+    if (suggestions.size() > 8)
+        suggestions.resize(8);
+    return suggestions;
+}
+
+struct AutoCompleteContext {
+    std::vector<std::string> suggestions;
+    std::string suppressedText; // text right after an accepted suggestion
+    std::size_t prefixStart = 0;
+    std::size_t cursorPos = 0;
+    int selected = 0;
+    bool open = false;
+};
+
+int AutoCompleteCallback(ImGuiInputTextCallbackData* data)
+{
+    auto* context = static_cast<AutoCompleteContext*>(data->UserData);
+    if (context == nullptr)
+        return 0;
+    const std::string text(data->Buf, data->Buf + data->BufTextLen);
+    switch (data->EventFlag) {
+    case ImGuiInputTextFlags_CallbackAlways: {
+        if (text == context->suppressedText) {
+            context->open = false;
+            break;
+        }
+        context->suppressedText.clear();
+        const auto cursor = static_cast<std::size_t>(data->CursorPos);
+        context->cursorPos = cursor;
+        context->prefixStart = cursor;
+        while (context->prefixStart > 0 && IsWordChar(text[context->prefixStart - 1]))
+            --context->prefixStart;
+        context->suggestions = SuggestionsFor(text, cursor);
+        if (context->selected >= static_cast<int>(context->suggestions.size()))
+            context->selected = 0;
+        context->open = !context->suggestions.empty();
+        break;
+    }
+    case ImGuiInputTextFlags_CallbackHistory: {
+        const int count = static_cast<int>(context->suggestions.size());
+        if (count == 0)
+            break;
+        if (data->EventKey == ImGuiKey_UpArrow)
+            context->selected = (context->selected + count - 1) % count;
+        else
+            context->selected = (context->selected + 1) % count;
+        break;
+    }
+    case ImGuiInputTextFlags_CallbackCompletion: {
+        if (context->suggestions.empty())
+            break;
+        const std::string& suggestion =
+            context->suggestions[static_cast<std::size_t>(context->selected)];
+        std::string updated = text;
+        updated.replace(context->prefixStart,
+                        static_cast<std::size_t>(data->CursorPos) - context->prefixStart,
+                        suggestion);
+        const auto cursor = static_cast<int>(context->prefixStart + suggestion.size());
+        std::snprintf(data->Buf, static_cast<std::size_t>(data->BufSize), "%s", updated.c_str());
+        data->BufTextLen = static_cast<int>(updated.size());
+        data->CursorPos = cursor;
+        data->SelectionStart = cursor;
+        data->SelectionEnd = cursor;
+        data->BufDirty = true;
+        context->suppressedText = updated;
+        context->open = false;
+        break;
+    }
+    default: break;
+    }
     return 0;
 }
 
@@ -161,7 +316,7 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
                  ++index) {
                 const auto property = static_cast<ObjectProperty>(index);
                 if (ImGui::Selectable(std::string(ObjectPropertyLabel(property)).c_str())) {
-                    insertion = "obj(" + std::to_string(objectId) + ")." +
+                    insertion = DisplayReference(object->name) + "." +
                         std::string(ToString(property));
                     inserted = true;
                 }
@@ -173,13 +328,16 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
 }
 
 // Plain-language reason the field is not valid yet (empty when it is).
-std::string ExpressionHint(const std::string& text)
+std::string ExpressionHint(const std::string& text, const Scene& scene)
 {
     if (text.empty())
         return "Enter a number or an expression";
+    ExpressionContext context;
+    context.resolveObject = ResolveSceneObjectName;
+    context.objectContext = const_cast<Scene*>(&scene);
     eg::CompiledExpression expression;
     eg::ExpressionError error;
-    if (CompileExpression(text, {}, expression, &error))
+    if (CompileExpression(text, context, expression, &error))
         return {};
     std::string hint = error.message.empty() ? "Invalid expression" : error.message;
     if (error.column > 0)
@@ -187,24 +345,30 @@ std::string ExpressionHint(const std::string& text)
     return hint;
 }
 
-// Value input with validation, the fx palette and cursor-aware insertion.
+// Value input with validation, autocomplete and the fx palette. The text is
+// shown with object names; the caller converts it to the stored id form when
+// the row is applied.
 bool ExpressionField(const Scene& scene, const char* label, std::string& value)
 {
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
     char buffer[EventSheet::MaxExpressionLength + 1];
     std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
-    int cursor = static_cast<int>(value.size());
-    const std::string hint = ExpressionHint(value);
+    const std::string hint = ExpressionHint(value, scene);
     const bool valid = hint.empty();
+    AutoCompleteContext autoComplete;
     if (!valid)
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
-    const bool edited = ImGui::InputText("##text", buffer, sizeof(buffer),
-                                        ImGuiInputTextFlags_CallbackAlways,
-                                        CaptureCursorCallback, &cursor);
+    constexpr ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackAlways |
+        ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackCompletion;
+    const bool edited = ImGui::InputText("##text", buffer, sizeof(buffer), flags,
+                                        AutoCompleteCallback, &autoComplete);
     if (!valid)
         ImGui::PopStyleColor();
+    const bool inputActive = ImGui::IsItemActive();
+    const ImVec2 inputMinimum = ImGui::GetItemRectMin();
+    const ImVec2 inputMaximum = ImGui::GetItemRectMax();
     bool changed = false;
     if (edited) {
         value = buffer;
@@ -222,10 +386,33 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
     if (ImGui::BeginPopup("##fxPalette")) {
         std::string insertion;
         if (DrawFxPalette(scene, insertion)) {
-            InsertAtCursor(value, insertion, cursor);
+            InsertAtCursor(value, insertion, static_cast<int>(autoComplete.cursorPos));
             changed = true;
         }
         ImGui::EndPopup();
+    }
+    if (autoComplete.open && inputActive && !autoComplete.suggestions.empty()) {
+        ImGui::SetNextWindowPos(ImVec2(inputMinimum.x, inputMaximum.y));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(220.0F, 0.0F), ImVec2(420.0F, 260.0F));
+        if (ImGui::Begin("##autocomplete", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+            for (std::size_t index = 0; index < autoComplete.suggestions.size(); ++index) {
+                const bool selected = static_cast<int>(index) == autoComplete.selected;
+                if (ImGui::Selectable(autoComplete.suggestions[index].c_str(), selected,
+                                      ImGuiSelectableFlags_NoAutoClosePopups)) {
+                    std::string updated = value;
+                    updated.replace(autoComplete.prefixStart,
+                                    autoComplete.cursorPos - autoComplete.prefixStart,
+                                    autoComplete.suggestions[index]);
+                    value = std::move(updated);
+                    changed = true;
+                }
+            }
+        }
+        ImGui::End();
     }
     if (!valid)
         ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", hint.c_str());
@@ -331,6 +518,8 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_search[0] = '\0';
     m_keySearch[0] = '\0';
     m_keyListening = false;
+    m_needsDisplayConversion = true;
+    m_parameterError.clear();
     m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
     m_actionDraft = actionValue != nullptr ? *actionValue : Action{};
     if (rowId == 0)
@@ -741,6 +930,25 @@ std::optional<EventPickerResult> EventPickerDialog::Confirm()
     return result;
 }
 
+bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
+{
+    // The fields show object names; the sheet stores ids.
+    if (m_condition) {
+        std::string stored;
+        if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
+            return false;
+        m_conditionDraft.value = std::move(stored);
+    } else {
+        for (std::string& argument : m_actionDraft.args) {
+            std::string stored;
+            if (!ToStorageForm(argument, scene, stored, &error))
+                return false;
+            argument = std::move(stored);
+        }
+    }
+    return true;
+}
+
 std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
 {
     std::optional<EventPickerResult> result;
@@ -805,9 +1013,18 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                                            : DescribeAction(scene, m_actionDraft);
     ImGui::Separator();
     ImGui::TextWrapped("%s", preview.c_str());
+    if (!m_parameterError.empty())
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", m_parameterError.c_str());
     ImGui::BeginDisabled(!DraftValid());
-    if (ImGui::Button(m_editingRowId == 0 ? "Add" : "Apply"))
-        result = Confirm();
+    if (ImGui::Button(m_editingRowId == 0 ? "Add" : "Apply")) {
+        std::string error;
+        if (NormalizeDraft(scene, error)) {
+            m_parameterError.clear();
+            result = Confirm();
+        } else {
+            m_parameterError = std::move(error);
+        }
+    }
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Cancel")) {
@@ -821,6 +1038,15 @@ std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
 {
     if (!m_open)
         return std::nullopt;
+    if (m_needsDisplayConversion) {
+        // Stored expressions use object ids; the fields show current names.
+        if (m_condition)
+            m_conditionDraft.value = ToDisplayForm(m_conditionDraft.value, scene);
+        else
+            for (std::string& argument : m_actionDraft.args)
+                argument = ToDisplayForm(argument, scene);
+        m_needsDisplayConversion = false;
+    }
     if (m_justOpened) {
         ImGui::OpenPopup("Add event row");
         m_justOpened = false;

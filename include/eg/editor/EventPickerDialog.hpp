@@ -51,6 +51,7 @@ private:
     void StartKeyCondition(ConditionKind kind);
     std::string PageLabel(Page page) const;
     bool DraftValid() const;
+    bool NormalizeDraft(Scene& scene, std::string& error);
     std::optional<EventPickerResult> Confirm();
 
     void DrawBreadcrumb();
@@ -78,6 +79,8 @@ private:
     bool m_distance = false;
     ActionKind m_actionKind = ActionKind::ObjectNumber;
     bool m_keyListening = false;
+    bool m_needsDisplayConversion = true;
+    std::string m_parameterError;
 };
 
 } // namespace eg::editor
