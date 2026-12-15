@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/editor/EventPickerDialog.hpp>
 #include <eg/engine/EventSheet.hpp>
 
 #include <cstdint>
@@ -74,7 +75,6 @@ private:
     const CachedRow& Row(Scene& scene, std::uint64_t id, const Action& action);
     void RequestEdit(const EditKind kind, std::uint64_t eventId, std::uint64_t rowId = 0);
     void ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output);
-    void DrawPlaceholderEditor();
 
     std::uint64_t m_selectedEventId = 0;
     float m_split = 0.5F;
@@ -83,12 +83,7 @@ private:
     std::unordered_map<std::uint64_t, CachedRow> m_rows;
     std::size_t m_nameSignature = 0;
     PendingEdit m_pending;
-    // Placeholder dialog until the picker arrives with the next step.
-    bool m_editorRequested = false;
-    bool m_editorIsCondition = true;
-    std::uint64_t m_editorEventId = 0;
-    std::uint64_t m_editorRowId = 0;
-    std::string m_editorSummary;
+    EventPickerDialog m_picker;
 };
 
 } // namespace eg::editor

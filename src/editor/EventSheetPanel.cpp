@@ -221,25 +221,6 @@ void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput&
     m_rows.clear();
 }
 
-void EventSheetPanel::DrawPlaceholderEditor()
-{
-    if (m_editorRequested) {
-        ImGui::OpenPopup("Edit event row");
-        m_editorRequested = false;
-    }
-    const ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
-    ImGui::SetNextWindowSize(ImVec2(workSize.x * 0.5F, workSize.y * 0.4F), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal("Edit event row", nullptr,
-                              ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::TextUnformatted(m_editorSummary.c_str());
-        ImGui::Separator();
-        ImGui::TextDisabled("The full condition/action editor arrives with the next step.");
-        if (ImGui::Button("Close"))
-            ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-}
-
 EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelContext& context)
 {
     EventSheetPanelOutput output;
@@ -316,13 +297,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
             m_selectedEventId = event.id;
-        if (eventHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            m_editorRequested = true;
-            m_editorIsCondition = true;
-            m_editorEventId = event.id;
-            m_editorRowId = 0;
-            m_editorSummary = "Event " + std::to_string(event.id) + ": add a condition or action";
-        }
+        if (!context.readOnly && eventHovered &&
+            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            m_picker.OpenForNewCondition(event.id);
         if (!context.readOnly && ImGui::BeginPopupContextItem("##eventMenu")) {
             if (ImGui::MenuItem("Add event below"))
                 RequestEdit(EditKind::InsertEventAfter, event.id);
@@ -362,23 +339,12 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 if (hovered && cached.incomplete)
                     ImGui::SetTooltip("Incomplete: a value is empty or invalid, or an object "
                                       "does not exist");
-                if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    m_editorRequested = true;
-                    m_editorIsCondition = true;
-                    m_editorEventId = event.id;
-                    m_editorRowId = condition.id;
-                    m_editorSummary = "Condition " + std::to_string(condition.id) + ": " +
-                        cached.sentence;
-                }
+                if (!context.readOnly && hovered &&
+                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    m_picker.OpenForCondition(event.id, condition);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##conditionMenu")) {
-                    if (ImGui::MenuItem("Edit")) {
-                        m_editorRequested = true;
-                        m_editorIsCondition = true;
-                        m_editorEventId = event.id;
-                        m_editorRowId = condition.id;
-                        m_editorSummary = "Condition " + std::to_string(condition.id) + ": " +
-                            cached.sentence;
-                    }
+                    if (ImGui::MenuItem("Edit"))
+                        m_picker.OpenForCondition(event.id, condition);
                     if (ImGui::MenuItem("Invert condition"))
                         RequestEdit(EditKind::InvertCondition, event.id, condition.id);
                     if (ImGui::MenuItem("Duplicate"))
@@ -414,23 +380,12 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 if (hovered && cached.incomplete)
                     ImGui::SetTooltip("Incomplete: a value is empty or invalid, or an object "
                                       "does not exist");
-                if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    m_editorRequested = true;
-                    m_editorIsCondition = false;
-                    m_editorEventId = event.id;
-                    m_editorRowId = action.id;
-                    m_editorSummary = "Action " + std::to_string(action.id) + ": " +
-                        cached.sentence;
-                }
+                if (!context.readOnly && hovered &&
+                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    m_picker.OpenForAction(event.id, action);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {
-                    if (ImGui::MenuItem("Edit")) {
-                        m_editorRequested = true;
-                        m_editorIsCondition = false;
-                        m_editorEventId = event.id;
-                        m_editorRowId = action.id;
-                        m_editorSummary = "Action " + std::to_string(action.id) + ": " +
-                            cached.sentence;
-                    }
+                    if (ImGui::MenuItem("Edit"))
+                        m_picker.OpenForAction(event.id, action);
                     if (ImGui::MenuItem("Duplicate"))
                         RequestEdit(EditKind::DuplicateAction, event.id, action.id);
                     if (ImGui::MenuItem("Move up"))
@@ -451,24 +406,14 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ImGui::PushID(-1);
         ImGui::SetCursorScreenPos({leftX, addY});
         ImGui::InvisibleButton("##addCondition", ImVec2(columnWidth, rowHeight));
-        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            m_editorRequested = true;
-            m_editorIsCondition = true;
-            m_editorEventId = event.id;
-            m_editorRowId = 0;
-            m_editorSummary = "Add a condition to event " + std::to_string(event.id);
-        }
+        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            m_picker.OpenForNewCondition(event.id);
         ImGui::PopID();
         ImGui::PushID(-2);
         ImGui::SetCursorScreenPos({rightX, addY});
         ImGui::InvisibleButton("##addAction", ImVec2(rightWidth, rowHeight));
-        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            m_editorRequested = true;
-            m_editorIsCondition = false;
-            m_editorEventId = event.id;
-            m_editorRowId = 0;
-            m_editorSummary = "Add an action to event " + std::to_string(event.id);
-        }
+        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            m_picker.OpenForNewAction(event.id);
         ImGui::PopID();
         ImGui::PopID();
     }
@@ -511,7 +456,38 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ApplyPendingEdit(sheet, output);
     }
 
-    DrawPlaceholderEditor();
+    if (const auto picked = m_picker.Draw(scene)) {
+        output.before = sheet;
+        if (picked->rowId == 0) {
+            if (picked->condition) {
+                if (Condition* condition = sheet.AddCondition(picked->eventId)) {
+                    const std::uint64_t id = condition->id;
+                    *condition = picked->conditionValue;
+                    condition->id = id;
+                }
+            } else if (Action* action = sheet.AddAction(picked->eventId)) {
+                const std::uint64_t id = action->id;
+                *action = picked->actionValue;
+                action->id = id;
+            }
+        } else if (Event* event = sheet.FindEvent(picked->eventId)) {
+            if (picked->condition) {
+                for (Condition& condition : event->conditions) {
+                    if (condition.id == picked->rowId)
+                        condition = picked->conditionValue;
+                }
+            } else {
+                for (Action& action : event->actions) {
+                    if (action.id == picked->rowId)
+                        action = picked->actionValue;
+                }
+            }
+        }
+        output.changed = true;
+        output.after = sheet;
+        m_layoutDirty = true;
+        m_rows.clear();
+    }
     return output;
 }
 

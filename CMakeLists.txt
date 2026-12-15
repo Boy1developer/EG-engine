@@ -209,6 +209,8 @@ add_library(eg_editor_panels STATIC
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
     src/editor/EventInputMap.cpp
+    src/editor/EventIcons.cpp
+    src/editor/EventPickerDialog.cpp
     src/editor/EventSheetPanel.cpp
     src/editor/ModelCache.cpp
     src/editor/ModelImportDialog.cpp
