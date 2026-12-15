@@ -60,32 +60,46 @@ bool Compiles(const std::string& text)
     return CompileExpression(text, {}, expression, &error);
 }
 
-template <typename Row>
-bool RowIncomplete(const Row& row, const Scene& scene)
+std::string ConditionIncompleteReason(const Condition& condition, const Scene& scene)
 {
-    if (row.objectId != 0 && scene.FindObject(row.objectId) == nullptr)
-        return true;
-    if (row.otherObjectId != 0 && scene.FindObject(row.otherObjectId) == nullptr)
-        return true;
-    return false;
-}
-
-bool ConditionIncomplete(const Condition& condition, const Scene& scene)
-{
-    if (RowIncomplete(condition, scene))
-        return true;
+    if (condition.objectId != 0 && scene.FindObject(condition.objectId) == nullptr)
+        return "The object no longer exists.";
+    if (condition.otherObjectId != 0 && scene.FindObject(condition.otherObjectId) == nullptr)
+        return "The other object no longer exists.";
     if (condition.kind == ConditionKind::ObjectNumber ||
-        condition.kind == ConditionKind::ObjectDistance)
-        return condition.objectId == 0 || !Compiles(condition.value);
-    return false;
+        condition.kind == ConditionKind::ObjectDistance) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        if (condition.value.empty())
+            return "The value to compare is empty.";
+        if (!Compiles(condition.value))
+            return "The value is not a valid expression.";
+        return {};
+    }
+    if (condition.kind != ConditionKind::AnyKeyPressed &&
+        condition.kind != ConditionKind::AnyKeyReleased &&
+        condition.key == KeyCode::None)
+        return "No key is selected.";
+    return {};
 }
 
-bool ActionIncomplete(const Action& action, const Scene& scene)
+std::string ActionIncompleteReason(const Action& action, const Scene& scene)
 {
-    if (RowIncomplete(action, scene) || action.objectId == 0)
-        return true;
-    return std::any_of(action.args.begin(), action.args.end(),
-                       [](const std::string& argument) { return !Compiles(argument); });
+    if (action.objectId == 0 || scene.FindObject(action.objectId) == nullptr)
+        return "The object no longer exists.";
+    if (action.otherObjectId != 0 && scene.FindObject(action.otherObjectId) == nullptr)
+        return "The other object no longer exists.";
+    if ((action.kind == ActionKind::PutAroundObject ||
+         action.kind == ActionKind::SeparateObjects) &&
+        action.otherObjectId == 0)
+        return "No other object is selected.";
+    for (const std::string& argument : action.args) {
+        if (argument.empty())
+            return "A value is empty.";
+        if (!Compiles(argument))
+            return "A value is not a valid expression.";
+    }
+    return {};
 }
 
 std::size_t NameSignature(const Scene& scene)
@@ -151,7 +165,7 @@ const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::
     if (found != m_rows.end())
         return found->second;
     return m_rows.emplace(id, CachedRow{DescribeCondition(scene, condition),
-                                       ConditionIncomplete(condition, scene)})
+                                       ConditionIncompleteReason(condition, scene)})
         .first->second;
 }
 
@@ -162,7 +176,8 @@ const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::
     if (found != m_rows.end())
         return found->second;
     return m_rows
-        .emplace(id, CachedRow{DescribeAction(scene, action), ActionIncomplete(action, scene)})
+        .emplace(id, CachedRow{DescribeAction(scene, action),
+                               ActionIncompleteReason(action, scene)})
         .first->second;
 }
 
@@ -264,6 +279,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     const ImU32 background = ImGui::GetColorU32(ImGuiCol_FrameBg, 0.35F);
     const ImU32 disabledBackground = ImGui::GetColorU32(ImGuiCol_FrameBg, 0.15F);
     const ImU32 rowHover = ImGui::GetColorU32(ImGuiCol_HeaderHovered, 0.4F);
+    const ImU32 firedBackground = ImGui::GetColorU32(ImGuiCol_ButtonActive, 0.22F);
 
     for (std::size_t index = firstVisible; index < sheet.events.size(); ++index) {
         if (m_offsets[index] > scrollY + viewHeight)
@@ -272,6 +288,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         const float top = origin.y + m_offsets[index];
         const float eventHeight = EventHeight(event, rowHeight);
         const bool selected = event.id == m_selectedEventId;
+        const bool fired = context.firedEvents != nullptr &&
+            std::find(context.firedEvents->begin(), context.firedEvents->end(), event.id) !=
+                context.firedEvents->end();
         const float leftX = origin.x + kNumberGutter;
         const float usable = width - kNumberGutter;
         const float columnWidth = usable * m_split - kColumnGap;
@@ -279,7 +298,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         const float rightWidth = usable - columnWidth - kColumnGap;
 
         drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
-                                event.enabled ? background : disabledBackground, 4.0F);
+                                fired ? firedBackground
+                                      : (event.enabled ? background : disabledBackground),
+                                4.0F);
         ImGui::PushID(ImGuiId(event.id));
         const std::size_t rowCount =
             (std::max)(event.conditions.size(), event.actions.size());
@@ -327,7 +348,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                   event.enabled ? textColor : dimTextColor,
                                   cached.sentence.c_str());
                 drawList->PopClipRect();
-                if (cached.incomplete)
+                if (cached.Incomplete())
                     drawList->AddCircleFilled({leftX + columnWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              badgeColor);
                 ImGui::PushID(ImGuiId(condition.id));
@@ -336,9 +357,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 const bool hovered = ImGui::IsItemHovered();
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
                     m_selectedEventId = event.id;
-                if (hovered && cached.incomplete)
-                    ImGui::SetTooltip("Incomplete: a value is empty or invalid, or an object "
-                                      "does not exist");
+                if (hovered && cached.Incomplete())
+                    ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
                 if (!context.readOnly && hovered &&
                     ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                     m_picker.OpenForCondition(event.id, condition);
@@ -368,7 +388,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                   event.enabled ? textColor : dimTextColor,
                                   cached.sentence.c_str());
                 drawList->PopClipRect();
-                if (cached.incomplete)
+                if (cached.Incomplete())
                     drawList->AddCircleFilled({rightX + rightWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              badgeColor);
                 ImGui::PushID(ImGuiId(action.id));
@@ -377,9 +397,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 const bool hovered = ImGui::IsItemHovered();
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
                     m_selectedEventId = event.id;
-                if (hovered && cached.incomplete)
-                    ImGui::SetTooltip("Incomplete: a value is empty or invalid, or an object "
-                                      "does not exist");
+                if (hovered && cached.Incomplete())
+                    ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
                 if (!context.readOnly && hovered &&
                     ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                     m_picker.OpenForAction(event.id, action);

@@ -1270,6 +1270,8 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         !ImGui::GetIO().WantTextInput && !ImGui::GetIO().AppFocusLost) {
         m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
     }
+    m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
+                                 m_centerView == CenterView::Events);
     m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
                              [this](Scene& runtimeScene, double fixedDelta) {
                                  m_eventRuntime.Tick(runtimeScene,
@@ -2404,7 +2406,8 @@ void EditorPanels::DrawEventSheet(Scene& scene)
         }
         ImGui::EndDisabled();
     } else {
-        const EventSheetPanelOutput output = m_eventSheetPanel.Draw(scene, {readOnly});
+        const EventSheetPanelOutput output =
+            m_eventSheetPanel.Draw(scene, {readOnly, &m_eventRuntime.FiredEvents()});
         if (output.changed)
             m_history.PushEventSheetEdit(output.before, output.after);
     }

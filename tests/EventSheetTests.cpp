@@ -1191,6 +1191,29 @@ void TestEventRuntime()
                   NearlyEqual(edit.FindObject(cubeId)->transform.position.x, 0.0F),
               "Stop keeps the edit scene unchanged");
     }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.FiredEvents().empty(), "event tracing is off by default");
+        runtime.SetDebugTrace(true);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.FiredEvents().size() == 1 &&
+                  runtime.FiredEvents()[0] == fixture.event->id,
+              "event tracing records the source event id");
+        runtime.SetDebugTrace(false);
+        Check(runtime.FiredEvents().empty(), "turning tracing off clears the record");
+    }
 }
 
 void TestEventHistory()

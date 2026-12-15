@@ -16,6 +16,9 @@ namespace eg::editor {
 
 struct EventSheetPanelContext {
     bool readOnly = false;
+    // Source event ids that ran in the last tick (debug highlight). Null when
+    // tracing is off.
+    const std::vector<std::uint64_t>* firedEvents = nullptr;
 };
 
 struct EventSheetPanelOutput {
@@ -38,7 +41,8 @@ public:
 private:
     struct CachedRow {
         std::string sentence;
-        bool incomplete = false;
+        std::string reason; // empty when the row is complete
+        bool Incomplete() const { return !reason.empty(); }
     };
 
     enum class EditKind {

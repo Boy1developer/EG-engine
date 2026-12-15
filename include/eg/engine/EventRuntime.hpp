@@ -92,6 +92,7 @@ struct CompiledAction {
 struct CompiledEvent {
     std::uint32_t conditionBegin = 0;
     std::uint32_t actionBegin = 0;
+    std::uint64_t sourceId = 0; // Event::id, for debug highlighting
     std::uint16_t conditionCount = 0;
     std::uint16_t actionCount = 0;
 };
@@ -124,6 +125,11 @@ public:
     void Tick(Scene& scene, float fixedDelta, const InputSnapshot& input);
     void Stop();
 
+    // Debug highlighting: when enabled, Tick records the source ids of the
+    // events that ran. Off by default and costs one branch per event.
+    void SetDebugTrace(bool enabled);
+    const std::vector<std::uint64_t>& FiredEvents() const { return m_firedEvents; }
+
     bool IsRunning() const { return m_running; }
     const CompiledSheet& Sheet() const { return m_sheet; }
 
@@ -143,6 +149,8 @@ private:
     EventRuntimeSettings m_settings;
     DerivedCache m_derived;
     std::vector<bool> m_logged;
+    std::vector<std::uint64_t> m_firedEvents;
+    bool m_debugTrace = false;
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;

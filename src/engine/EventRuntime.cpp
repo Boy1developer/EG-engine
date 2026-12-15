@@ -134,8 +134,16 @@ void EventRuntime::Stop()
     m_sheet = CompiledSheet{};
     m_derived.Reset(0);
     m_logged.clear();
+    m_firedEvents.clear();
     m_elapsed = 0.0;
     m_tickCount = 0;
+}
+
+void EventRuntime::SetDebugTrace(const bool enabled)
+{
+    m_debugTrace = enabled;
+    if (!enabled)
+        m_firedEvents.clear();
 }
 
 void EventRuntime::Compile(const Scene& scene)
@@ -177,9 +185,12 @@ void EventRuntime::Compile(const Scene& scene)
         compiled.actionBegin = actionBegin;
         compiled.actionCount =
             static_cast<std::uint16_t>(m_sheet.actions.size() - actionBegin);
+        compiled.sourceId = event.id;
         m_sheet.events.push_back(compiled);
     }
     m_logged.assign(m_sheet.actions.size(), false);
+    m_firedEvents.clear();
+    m_firedEvents.reserve(m_sheet.events.size());
 }
 
 bool EventRuntime::CompileCondition(const Condition& condition, const Scene& scene)
@@ -642,6 +653,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     ++m_tickCount;
     if (m_sheet.events.empty())
         return;
+    if (m_debugTrace)
+        m_firedEvents.clear();
     TickContext context;
     context.scene = &scene;
     context.derived = &m_derived;
@@ -658,6 +671,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
         }
         if (!passed)
             continue;
+        if (m_debugTrace)
+            m_firedEvents.push_back(event.sourceId);
         for (std::uint16_t index = 0; index < event.actionCount; ++index) {
             const std::size_t actionIndex = event.actionBegin + index;
             RunAction(actionIndex, m_sheet.actions[actionIndex], context);
