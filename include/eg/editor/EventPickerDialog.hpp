@@ -43,7 +43,7 @@ private:
 
     void Open(std::uint64_t eventId, bool condition, std::uint64_t rowId,
               const Condition* conditionValue, const Action* actionValue);
-    void PushPage(Page page);
+    void OpenParameters(Page parent);
     void GoBack();
     void StartObjectItemCondition(ObjectProperty property, bool distance);
     void StartObjectItemAction(ObjectProperty property, ActionKind kind);
@@ -66,7 +66,7 @@ private:
     std::uint64_t m_eventId = 0;
     std::uint64_t m_editingRowId = 0;
     Page m_page = Page::SourceChoice;
-    std::vector<Page> m_history;
+    Page m_parametersParent = Page::ObjectItems;
     std::uint64_t m_objectId = 0;
     std::string m_objectName;
     char m_search[128]{};

@@ -287,7 +287,7 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_eventId = eventId;
     m_editingRowId = rowId;
     m_page = Page::SourceChoice;
-    m_history.clear();
+    m_parametersParent = Page::ObjectItems;
     m_objectId = 0;
     m_objectName.clear();
     m_search[0] = '\0';
@@ -309,9 +309,9 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     }
     if (m_objectId != 0) {
         m_objectName = "Object";
-        m_history = {Page::SourceChoice, Page::ObjectList, Page::ObjectItems};
+        m_parametersParent = Page::ObjectItems;
     } else {
-        m_history = {Page::SourceChoice, Page::GlobalItems};
+        m_parametersParent = Page::GlobalItems;
     }
     m_page = Page::Parameters;
 }
@@ -319,21 +319,25 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
 void EventPickerDialog::Close()
 {
     m_open = false;
-    m_history.clear();
 }
 
-void EventPickerDialog::PushPage(const Page page)
+void EventPickerDialog::OpenParameters(const Page parent)
 {
-    m_history.push_back(m_page);
-    m_page = page;
+    m_parametersParent = parent;
+    m_page = Page::Parameters;
 }
 
 void EventPickerDialog::GoBack()
 {
-    if (m_history.empty())
-        return;
-    m_page = m_history.back();
-    m_history.pop_back();
+    // Stateless navigation: the parent of each page is fixed, so Back can
+    // never get stuck on a stale history stack.
+    switch (m_page) {
+    case Page::SourceChoice: break;
+    case Page::ObjectList: m_page = Page::SourceChoice; break;
+    case Page::ObjectItems: m_page = Page::ObjectList; break;
+    case Page::GlobalItems: m_page = Page::SourceChoice; break;
+    case Page::Parameters: m_page = m_parametersParent; break;
+    }
 }
 
 std::string EventPickerDialog::PageLabel(const Page page) const
@@ -352,18 +356,27 @@ void EventPickerDialog::DrawBreadcrumb()
 {
     if (ImGui::SmallButton("Back"))
         GoBack();
-    ImGui::SameLine();
-    for (std::size_t index = 0; index < m_history.size(); ++index) {
+    std::vector<Page> chain;
+    switch (m_page) {
+    case Page::SourceChoice: break;
+    case Page::ObjectList: chain = {Page::SourceChoice}; break;
+    case Page::ObjectItems: chain = {Page::SourceChoice, Page::ObjectList}; break;
+    case Page::GlobalItems: chain = {Page::SourceChoice}; break;
+    case Page::Parameters:
+        chain = m_parametersParent == Page::GlobalItems
+            ? std::vector<Page>{Page::SourceChoice, Page::GlobalItems}
+            : std::vector<Page>{Page::SourceChoice, Page::ObjectList, Page::ObjectItems};
+        break;
+    }
+    for (std::size_t index = 0; index < chain.size(); ++index) {
         ImGui::SameLine();
         ImGui::TextDisabled(">");
         ImGui::SameLine();
-        const std::string label = PageLabel(m_history[index]);
+        const std::string label = PageLabel(chain[index]);
         char id[96];
         std::snprintf(id, sizeof(id), "%s##crumb%zu", label.c_str(), index);
-        if (ImGui::SmallButton(id)) {
-            while (m_history.size() > index)
-                GoBack();
-        }
+        if (ImGui::SmallButton(id))
+            m_page = chain[index];
     }
     ImGui::SameLine();
     ImGui::TextDisabled(">");
@@ -374,17 +387,13 @@ void EventPickerDialog::DrawBreadcrumb()
 void EventPickerDialog::DrawSourceChoice(Scene&)
 {
     const ImVec2 cardSize(ImGui::GetContentRegionAvail().x * 0.5F - 8.0F, 96.0F);
-    if (ImGui::Button(m_condition ? "Objects\nPick an object from the scene"
-                                 : "Objects\nPick an object from the scene",
-                      cardSize)) {
-        PushPage(Page::ObjectList);
-    }
+    if (ImGui::Button("Objects\nPick an object from the scene", cardSize))
+        m_page = Page::ObjectList;
     ImGui::SameLine();
     if (ImGui::Button(m_condition ? "More conditions\nKeyboard and global conditions"
                                  : "More actions\nGlobal actions",
-                      cardSize)) {
-        PushPage(Page::GlobalItems);
-    }
+                      cardSize))
+        m_page = Page::GlobalItems;
 }
 
 void EventPickerDialog::DrawObjectList(Scene& scene)
@@ -404,7 +413,7 @@ void EventPickerDialog::DrawObjectList(Scene& scene)
                                object.id == m_objectId)) {
                 m_objectId = object.id;
                 m_objectName = object.name;
-                PushPage(Page::ObjectItems);
+                m_page = Page::ObjectItems;
             }
             ImGui::PopID();
         }
@@ -421,7 +430,7 @@ void EventPickerDialog::StartObjectItemCondition(const ObjectProperty property,
     m_conditionDraft.property = property;
     m_property = property;
     m_distance = distance;
-    PushPage(Page::Parameters);
+    OpenParameters(Page::ObjectItems);
 }
 
 void EventPickerDialog::StartObjectItemAction(const ObjectProperty property,
@@ -446,7 +455,7 @@ void EventPickerDialog::StartObjectItemAction(const ObjectProperty property,
     default: argumentCount = 1; break;
     }
     m_actionDraft.args.assign(argumentCount, std::string{});
-    PushPage(Page::Parameters);
+    OpenParameters(Page::ObjectItems);
 }
 
 void EventPickerDialog::DrawObjectItems(Scene&)
@@ -600,7 +609,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene&)
             if (item.kind == ConditionKind::AnyKeyPressed ||
                 item.kind == ConditionKind::AnyKeyReleased)
                 return Confirm();
-            PushPage(Page::Parameters);
+            OpenParameters(Page::GlobalItems);
         }
         ImGui::TreePop();
     }
@@ -776,6 +785,9 @@ std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
             ImGui::CloseCurrentPopup();
             Close();
         }
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !ImGui::GetIO().WantTextInput &&
+            m_page != Page::SourceChoice)
+            GoBack();
         DrawBreadcrumb();
         ImGui::Separator();
         switch (m_page) {
