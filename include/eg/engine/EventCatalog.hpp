@@ -24,12 +24,14 @@ std::string_view ToString(ModifyOp op);
 std::string_view ToString(ObjectProperty property);
 std::string_view ToString(ConditionKind kind);
 std::string_view ToString(ActionKind kind);
+std::string_view ToString(KeyCode key);
 
 std::optional<CompareOp> CompareOpFromString(std::string_view name);
 std::optional<ModifyOp> ModifyOpFromString(std::string_view name);
 std::optional<ObjectProperty> ObjectPropertyFromString(std::string_view name);
 std::optional<ConditionKind> ConditionKindFromString(std::string_view name);
 std::optional<ActionKind> ActionKindFromString(std::string_view name);
+std::optional<KeyCode> KeyCodeFromString(std::string_view name);
 
 // Catalog tables, filled in by the UI and semantics steps. Empty spans mean
 // the catalog for that page has no items yet.

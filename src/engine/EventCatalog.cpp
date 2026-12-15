@@ -41,6 +41,26 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
                      "separate_objects", "move_local"};
+// Must stay in the same order as KeyCode.hpp.
+constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
+    "None",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "Left", "Right", "Up", "Down",
+    "Space", "Enter", "Escape", "Tab", "Backspace", "Delete", "Insert",
+    "Home", "End", "PageUp", "PageDown",
+    "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt",
+    "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4",
+    "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9",
+    "NumpadAdd", "NumpadSubtract", "NumpadMultiply", "NumpadDivide",
+    "NumpadDecimal", "NumpadEnter",
+    "Semicolon", "Equals", "Comma", "Minus", "Period", "Slash", "Backslash",
+    "LeftBracket", "RightBracket", "Apostrophe", "Grave",
+});
+static_assert(kKeyCodeNames.size() == static_cast<std::size_t>(KeyCode::Count),
+              "every KeyCode needs exactly one stable name");
 
 constexpr std::array<EventCatalogItem, 0> kNoItems{};
 
@@ -54,6 +74,7 @@ std::string_view ToString(const ObjectProperty property)
 }
 std::string_view ToString(const ConditionKind kind) { return NameOf(kind, kConditionKindNames); }
 std::string_view ToString(const ActionKind kind) { return NameOf(kind, kActionKindNames); }
+std::string_view ToString(const KeyCode key) { return NameOf(key, kKeyCodeNames); }
 
 std::optional<CompareOp> CompareOpFromString(const std::string_view name)
 {
@@ -78,6 +99,11 @@ std::optional<ConditionKind> ConditionKindFromString(const std::string_view name
 std::optional<ActionKind> ActionKindFromString(const std::string_view name)
 {
     return EnumFromName<ActionKind>(name, kActionKindNames);
+}
+
+std::optional<KeyCode> KeyCodeFromString(const std::string_view name)
+{
+    return EnumFromName<KeyCode>(name, kKeyCodeNames);
 }
 
 std::span<const EventCatalogItem> ObjectConditionItems() { return kNoItems; }

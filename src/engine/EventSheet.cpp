@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <unordered_set>
+#include <utility>
 
 namespace eg {
 
@@ -184,6 +186,70 @@ Action* EventSheet::DuplicateAction(const std::uint64_t eventId, const std::uint
     if (event == nullptr || event->actions.size() >= MaxActionsPerEvent)
         return nullptr;
     return DuplicateRow(event->actions, actionId, *this);
+}
+
+bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
+{
+    const auto fail = [error](std::string message) {
+        if (error != nullptr)
+            *error = std::move(message);
+        return false;
+    };
+
+    if (sheet.events.size() > EventSheet::MaxEvents)
+        return fail("Event sheet has too many events.");
+
+    std::unordered_set<std::uint64_t> ids;
+    std::uint64_t largestId = 0;
+    const auto acceptId = [&ids, &largestId](const std::uint64_t id) {
+        if (id == 0 || !ids.insert(id).second)
+            return false;
+        largestId = (std::max)(largestId, id);
+        return true;
+    };
+    const auto validEnum = [](const auto value, const auto count) {
+        return static_cast<std::size_t>(value) < static_cast<std::size_t>(count);
+    };
+
+    for (const Event& event : sheet.events) {
+        if (!acceptId(event.id))
+            return fail("Event sheet has a missing or duplicate row id.");
+        if (event.conditions.size() > EventSheet::MaxConditionsPerEvent)
+            return fail("Event has too many conditions.");
+        if (event.actions.size() > EventSheet::MaxActionsPerEvent)
+            return fail("Event has too many actions.");
+        for (const Condition& condition : event.conditions) {
+            if (!acceptId(condition.id))
+                return fail("Event sheet has a missing or duplicate row id.");
+            if (!validEnum(condition.kind, ConditionKind::Count) ||
+                !validEnum(condition.property, ObjectProperty::Count) ||
+                !validEnum(condition.compare, CompareOp::Count) ||
+                !validEnum(condition.key, KeyCode::Count))
+                return fail("Event sheet condition has an invalid type or value.");
+            if (condition.value.size() > EventSheet::MaxExpressionLength)
+                return fail("Event sheet expression exceeds the length limit.");
+        }
+        for (const Action& action : event.actions) {
+            if (!acceptId(action.id))
+                return fail("Event sheet has a missing or duplicate row id.");
+            if (!validEnum(action.kind, ActionKind::Count) ||
+                !validEnum(action.property, ObjectProperty::Count) ||
+                !validEnum(action.modify, ModifyOp::Count))
+                return fail("Event sheet action has an invalid type or value.");
+            if (action.args.size() > EventSheet::MaxArgsPerAction)
+                return fail("Event sheet action has too many arguments.");
+            for (const std::string& argument : action.args) {
+                if (argument.size() > EventSheet::MaxExpressionLength)
+                    return fail("Event sheet expression exceeds the length limit.");
+            }
+        }
+    }
+
+    if (sheet.nextId == 0 || sheet.nextId <= largestId)
+        return fail("Event sheet id counter is not ahead of every row id.");
+    if (error != nullptr)
+        error->clear();
+    return true;
 }
 
 } // namespace eg

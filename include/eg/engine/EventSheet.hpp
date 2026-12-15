@@ -156,4 +156,9 @@ struct EventSheet {
     Action* DuplicateAction(std::uint64_t eventId, std::uint64_t actionId);
 };
 
+// Checks the hard limits, enum ranges, id uniqueness and that nextId is ahead
+// of every stored id. The editor and the scene loader both call it; an empty
+// sheet is valid.
+bool ValidateEventSheet(const EventSheet& sheet, std::string* error = nullptr);
+
 } // namespace eg

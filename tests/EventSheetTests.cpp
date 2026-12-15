@@ -1,12 +1,16 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventSheet.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneSerializer.hpp>
 
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -253,6 +257,159 @@ void TestLimits()
           "duplicating an event fails at the limit");
 }
 
+void TestEventSheetSerialization()
+{
+    std::string error;
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    const std::uint64_t eventId = event->id;
+    eg::Condition* condition = scene.Events().AddCondition(eventId);
+    condition->kind = eg::ConditionKind::KeyPressed;
+    condition->key = eg::KeyCode::W;
+    condition->negate = true;
+    condition->value = "10";
+    const std::uint64_t conditionId = condition->id;
+    eg::Action* action = scene.Events().AddAction(eventId);
+    action->kind = eg::ActionKind::ObjectNumber;
+    action->objectId = 7;
+    action->property = eg::ObjectProperty::PositionY;
+    action->modify = eg::ModifyOp::Add;
+    action->args = {"5 * TimeDelta"};
+    action->localAxis = 1;
+    const std::uint64_t actionId = action->id;
+
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
+    const std::string withEvents = document;
+    Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
+    Check(document.find("\"version\": 10") != std::string::npos,
+          "scene documents are version 10");
+
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(withEvents, loaded, &error),
+          "the document loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "the event sheet round trips identically");
+    Check(loaded.Events().events[0].id == eventId &&
+              loaded.Events().events[0].conditions[0].id == conditionId &&
+              loaded.Events().events[0].actions[0].id == actionId,
+          "event and row ids survive the round trip");
+
+    eg::Scene empty;
+    Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
+    Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
+
+    const std::string version10 = "\"version\": 10";
+    const auto versionPosition = document.find(version10);
+    Check(versionPosition != std::string::npos, "the version field is found");
+    document.replace(versionPosition, version10.size(), "\"version\": 9");
+    eg::Scene v9Scene;
+    v9Scene.Events().AddEvent();
+    Check(eg::DeserializeScene(document, v9Scene, &error), "a v9 document still loads: " + error);
+    Check(v9Scene.Events().events.empty(), "a v9 document loads with an empty sheet");
+
+    const auto withReplacement = [](std::string text, const std::string& from,
+                                    const std::string& to) {
+        const auto position = text.find(from);
+        Check(position != std::string::npos, "test fixture contains " + from);
+        text.replace(position, from.size(), to);
+        return text;
+    };
+
+    {
+        eg::Scene rejected;
+        const std::string badType =
+            withReplacement(withEvents, "\"type\": \"key_pressed\"", "\"type\": \"nonsense\"");
+        Check(!eg::DeserializeScene(badType, rejected, &error),
+              "an unknown condition type is rejected");
+        Check(error.find("nonsense") != std::string::npos,
+              "the error names the unknown type");
+    }
+    {
+        eg::Scene rejected;
+        const std::string badKey =
+            withReplacement(withEvents, "\"key\": \"W\"", "\"key\": \"NoSuchKey\"");
+        Check(!eg::DeserializeScene(badKey, rejected, &error), "an unknown key is rejected");
+    }
+    {
+        eg::Scene rejected;
+        const std::string badOp =
+            withReplacement(withEvents, "\"op\": \"=\"", "\"op\": \"~\"");
+        Check(!eg::DeserializeScene(badOp, rejected, &error),
+              "an unknown compare operator is rejected");
+    }
+    {
+        eg::Scene rejected;
+        const std::string oversized =
+            withReplacement(withEvents, "\"value\": \"10\"",
+                            "\"value\": \"" +
+                                std::string(eg::EventSheet::MaxExpressionLength + 1, 'a') + "\"");
+        Check(!eg::DeserializeScene(oversized, rejected, &error),
+              "an oversized expression is rejected");
+    }
+    {
+        eg::EventSheet sheet;
+        sheet.events.resize(1);
+        sheet.events[0].id = 5;
+        sheet.nextId = 5;
+        Check(!eg::ValidateEventSheet(sheet, &error),
+              "the id counter must be ahead of every stored id");
+        sheet.nextId = 6;
+        Check(eg::ValidateEventSheet(sheet, &error), "a consistent sheet validates");
+    }
+}
+
+void TestEventSheetProjectRoundTrip()
+{
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg_engine_event_project_test";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root, ignored);
+    Check(!ignored, "the event project test folder can be created");
+
+    eg::Scene first;
+    eg::Event* firstEvent = first.Events().AddEvent();
+    first.Events().AddCondition(firstEvent->id)->kind = eg::ConditionKind::KeyJustPressed;
+
+    eg::Scene second;
+    eg::Event* secondEvent = second.Events().AddEvent();
+    eg::Action* secondAction = second.Events().AddAction(secondEvent->id);
+    secondAction->kind = eg::ActionKind::MoveLocal;
+    secondAction->args = {"1", "2"};
+
+    std::string error;
+    std::string document;
+    eg::Project project;
+    project.manifestPath = root / "Events.egproj";
+    project.name = "Events";
+    project.engineVersion = std::string(eg::kEngineVersion);
+    project.created = "2026-12-15T00:00:00Z";
+    project.modified = project.created;
+    Check(eg::SerializeScene(first, document, &error), "scene 1 serializes: " + error);
+    project.scenes.push_back({"Scene 1", document, {}});
+    Check(eg::SerializeScene(second, document, &error), "scene 2 serializes: " + error);
+    project.scenes.push_back({"Scene 2", document, {}});
+
+    Check(eg::SaveProject(project, &error), "the project with event sheets saves: " + error);
+    eg::Project loaded;
+    Check(eg::LoadProject(project.manifestPath, loaded, &error),
+          "the project with event sheets loads: " + error);
+    Check(loaded.scenes.size() == 2, "both scenes are embedded in the manifest");
+
+    eg::Scene loadedFirst;
+    eg::Scene loadedSecond;
+    Check(eg::DeserializeScene(loaded.scenes[0].document, loadedFirst, &error),
+          "scene 1 document loads: " + error);
+    Check(eg::DeserializeScene(loaded.scenes[1].document, loadedSecond, &error),
+          "scene 2 document loads: " + error);
+    Check(loadedFirst.Events() == first.Events(), "scene 1 keeps its own sheet");
+    Check(loadedSecond.Events() == second.Events(), "scene 2 keeps its own sheet");
+    Check(loadedFirst.Events() != loadedSecond.Events(),
+          "the two scenes keep different sheets");
+
+    std::filesystem::remove_all(root, ignored);
+}
+
 } // namespace
 
 int main()
@@ -264,6 +421,8 @@ int main()
     TestSceneOwnsSheet();
     TestStructureRevision();
     TestLimits();
+    TestEventSheetSerialization();
+    TestEventSheetProjectRoundTrip();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
