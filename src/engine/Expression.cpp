@@ -762,12 +762,19 @@ bool CompileExpression(const std::string_view text, const ExpressionContext& con
 float EvaluateExpression(const CompiledExpression& expression,
                          const ExpressionEnvironment& environment)
 {
+    return EvaluateExpression(expression.code.data(), expression.code.size(), environment);
+}
+
+float EvaluateExpression(const ExprOp* const code, const std::size_t length,
+                         const ExpressionEnvironment& environment)
+{
     float stack[kMaxExpressionStackDepth]{};
     std::size_t depth = 0;
     std::uint64_t localRandomState = kDefaultRandomSeed;
     std::uint64_t& randomState =
         environment.randomState != nullptr ? *environment.randomState : localRandomState;
-    for (const ExprOp& op : expression.code) {
+    for (std::size_t index = 0; index < length; ++index) {
+        const ExprOp& op = code[index];
         switch (op.opcode) {
         case ExprOpCode::PushConstant: stack[depth++] = op.constant; break;
         case ExprOpCode::PushTimeDelta: stack[depth++] = environment.timeDelta; break;

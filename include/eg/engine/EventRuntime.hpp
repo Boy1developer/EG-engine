@@ -1,0 +1,152 @@
+#pragma once
+
+#include <eg/engine/EventSheet.hpp>
+#include <eg/engine/Expression.hpp>
+#include <eg/engine/KeyCode.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
+#include <eg/engine/Scene.hpp>
+
+#include <cstdint>
+#include <vector>
+
+namespace eg {
+
+// The event runtime compiles a sheet into flat arrays once (at Play start or
+// when the scene structure changes) and then executes it per fixed tick with
+// no allocation, no string work and no searches.
+
+enum class EventLogKind : std::uint8_t {
+    DivideByZero,
+    NonFiniteResult,
+    UnsupportedWrite,
+};
+
+struct EventLogEntry {
+    EventLogKind kind = EventLogKind::NonFiniteResult;
+    std::uint64_t rowId = 0; // source condition/action id, unique in the sheet
+};
+
+using EventLogSink = void (*)(void* context, const EventLogEntry& entry);
+
+inline constexpr std::uint32_t kNoObjectIndex = 0xffffffffU;
+
+enum class ConditionOp : std::uint8_t {
+    AnyKeyPressed,
+    AnyKeyReleased,
+    KeyJustPressed,
+    KeyPressed,
+    KeyReleased,
+    ObjectNumber,
+    ObjectDistance,
+    AlwaysFalse, // missing object reference: never true, even when negated
+    Count,
+};
+
+enum class ActionOp : std::uint8_t {
+    ObjectNumber,
+    SetPosition,
+    SetCenterPosition,
+    SetSize,
+    SetScale,
+    PutAroundObject,
+    PutAroundPosition,
+    SeparateObjects,
+    MoveLocal,
+    Count,
+};
+
+// One expression slot: either a folded constant or a slice of the shared
+// bytecode array.
+struct CompiledValue {
+    std::uint32_t bytecodeOffset = 0;
+    std::uint16_t bytecodeLength = 0;
+    bool isConstant = false;
+    float constant = 0.0F;
+};
+
+struct CompiledCondition {
+    std::uint32_t object = kNoObjectIndex;
+    std::uint32_t otherObject = kNoObjectIndex;
+    std::uint32_t value = 0; // index into CompiledSheet::values
+    float constant = 0.0F;
+    ConditionOp opcode = ConditionOp::AnyKeyPressed;
+    bool negate = false;
+    bool constantValue = false;
+    ObjectProperty property = ObjectProperty::PositionX;
+    CompareOp compare = CompareOp::Equal;
+    KeyCode key = KeyCode::None;
+};
+
+struct CompiledAction {
+    std::uint32_t object = kNoObjectIndex;
+    std::uint32_t otherObject = kNoObjectIndex;
+    std::uint32_t args = 0; // first index into CompiledSheet::values
+    std::uint64_t rowId = 0;
+    std::uint8_t argCount = 0;
+    ActionOp opcode = ActionOp::ObjectNumber;
+    ObjectProperty property = ObjectProperty::PositionX;
+    ModifyOp modify = ModifyOp::Set;
+    std::uint8_t localAxis = 0;
+};
+
+struct CompiledEvent {
+    std::uint32_t conditionBegin = 0;
+    std::uint32_t actionBegin = 0;
+    std::uint16_t conditionCount = 0;
+    std::uint16_t actionCount = 0;
+};
+
+struct CompiledSheet {
+    std::vector<CompiledEvent> events;
+    std::vector<CompiledCondition> conditions;
+    std::vector<CompiledAction> actions;
+    std::vector<CompiledValue> values;
+    std::vector<ExprOp> bytecode;
+    std::uint64_t sceneRevision = 0;
+    bool empty() const { return events.empty(); }
+};
+
+struct EventRuntimeSettings {
+    BoundsProvider bounds;
+    EventLogSink logSink = nullptr;
+    void* logContext = nullptr;
+    std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;
+};
+
+struct TickContext;
+
+class EventRuntime {
+public:
+    // Compiles the scene's sheet, seeds the random state and resets time.
+    void Start(const Scene& scene, const EventRuntimeSettings& settings);
+    // Executes one fixed tick on the runtime scene. Recompiles first when the
+    // scene's structure revision changed since the last compile.
+    void Tick(Scene& scene, float fixedDelta, const InputSnapshot& input);
+    void Stop();
+
+    bool IsRunning() const { return m_running; }
+    const CompiledSheet& Sheet() const { return m_sheet; }
+
+private:
+    void Compile(const Scene& scene);
+    bool CompileCondition(const Condition& condition, const Scene& scene);
+    bool CompileAction(const Action& action, const Scene& scene);
+    bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
+    float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
+    bool EvaluateCondition(const CompiledCondition& condition, TickContext& context);
+    void RunAction(std::size_t actionIndex, const CompiledAction& action,
+                   TickContext& context);
+    void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,
+                       EventLogKind kind);
+
+    CompiledSheet m_sheet;
+    EventRuntimeSettings m_settings;
+    DerivedCache m_derived;
+    std::vector<bool> m_logged;
+    double m_elapsed = 0.0;
+    std::uint64_t m_tickCount = 0;
+    std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
+    bool m_running = false;
+};
+
+} // namespace eg

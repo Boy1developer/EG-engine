@@ -1,5 +1,6 @@
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/EventInputMap.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/ProjectCopy.hpp>
@@ -43,6 +44,23 @@ constexpr FileDialogFilter kMaterialFilters[] = {
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
+
+// Adapters for the event runtime: model bounds come from the editor cache and
+// runtime diagnostics go to the Console panel.
+bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum, Vec3& maximum)
+{
+    return static_cast<const ModelCache*>(context)->BoundsFor(object, minimum, maximum);
+}
+
+void RuntimeLogSink(void* context, const EventLogEntry& entry)
+{
+    auto& messages = *static_cast<std::deque<std::string>*>(context);
+    const char* reason = entry.kind == EventLogKind::DivideByZero
+        ? "divide by zero"
+        : entry.kind == EventLogKind::NonFiniteResult ? "non-finite result" : "unsupported write";
+    messages.push_back("Event action " + std::to_string(entry.rowId) + " skipped (" + reason +
+                       ")");
+}
 
 // Whether directional light objects appear in the Objects list. Flip to
 // hide their rows (lights stay editable from the Add Light window and the
@@ -812,8 +830,11 @@ void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
 void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
                                    eg::render::IRenderer& renderer)
 {
-    if (m_runtimeSession.IsPlaying())
+    if (m_runtimeSession.IsPlaying()) {
         m_runtimeSession.Stop();
+        m_eventRuntime.Stop();
+        m_inputLatch.ReleaseAll();
+    }
     m_selectedObjectId = 0;
     m_selectedObjectIds.clear();
     m_propertyEditActive = false;
@@ -1244,7 +1265,16 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene);
     DrawUnsavedChangesPrompt();
-    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
+    if (m_runtimeSession.IsPlaying() && !m_runtimeSession.IsPaused() &&
+        !ImGui::GetIO().WantTextInput && !ImGui::GetIO().AppFocusLost) {
+        m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
+    }
+    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
+                             [this](Scene& runtimeScene, double fixedDelta) {
+                                 m_eventRuntime.Tick(runtimeScene,
+                                                     static_cast<float>(fixedDelta),
+                                                     m_inputLatch.ConsumeForTick());
+                             });
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
@@ -1478,6 +1508,12 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
+            m_inputLatch.ReleaseAll();
+            EventRuntimeSettings runtimeSettings;
+            runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
+            runtimeSettings.logSink = RuntimeLogSink;
+            runtimeSettings.logContext = &m_consoleMessages;
+            m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
             SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
@@ -1486,6 +1522,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             toolbar.Place(76.0F);
             if (ImGui::Button("Resume")) {
                 m_runtimeSession.Resume();
+                m_inputLatch.ReleaseAll();
                 SetStatus("Runtime resumed");
             }
             toolbar.Record();
@@ -1493,6 +1530,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             toolbar.Place(68.0F);
             if (ImGui::Button("Pause")) {
                 m_runtimeSession.Pause();
+                m_inputLatch.ReleaseAll();
                 SetStatus("Runtime paused");
             }
             toolbar.Record();
@@ -1500,6 +1538,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(60.0F);
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
+            m_eventRuntime.Stop();
+            m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
         }
         toolbar.Record();

@@ -116,6 +116,10 @@ bool CompileExpression(std::string_view text, const ExpressionContext& context,
                        CompiledExpression& result, ExpressionError* error = nullptr);
 float EvaluateExpression(const CompiledExpression& expression,
                          const ExpressionEnvironment& environment);
+// Evaluates a slice of already-compiled bytecode (the runtime shares one
+// flat bytecode array between all expressions in a sheet).
+float EvaluateExpression(const ExprOp* code, std::size_t length,
+                         const ExpressionEnvironment& environment);
 
 // Converts between the stored form (object ids: obj(12).Y) and the displayed
 // form (current names: "Cube 1".Y). Display conversion never fails; storage

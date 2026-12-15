@@ -1,8 +1,10 @@
 #include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
@@ -12,11 +14,32 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
+
+namespace {
+std::size_t g_allocationCount = 0;
+bool g_countAllocations = false;
+} // namespace
+
+// Counts heap allocations while the zero-allocation runtime test runs.
+void* operator new(const std::size_t size)
+{
+    if (g_countAllocations)
+        ++g_allocationCount;
+    if (void* pointer = std::malloc(size == 0 ? 1 : size))
+        return pointer;
+    throw std::bad_alloc();
+}
+void* operator new[](const std::size_t size) { return ::operator new(size); }
+void operator delete(void* pointer) noexcept { std::free(pointer); }
+void operator delete[](void* pointer) noexcept { std::free(pointer); }
+void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
 
 namespace {
 
@@ -865,6 +888,309 @@ void TestInputLatch()
           "release-all drops held keys and reports their release");
 }
 
+struct EventFixture {
+    eg::Event* event = nullptr;
+    eg::Condition* condition = nullptr;
+    eg::Action* action = nullptr;
+};
+
+EventFixture AddEventFixture(eg::Scene& scene)
+{
+    EventFixture fixture;
+    fixture.event = scene.Events().AddEvent();
+    fixture.condition = scene.Events().AddCondition(fixture.event->id);
+    fixture.action = scene.Events().AddAction(fixture.event->id);
+    return fixture;
+}
+
+eg::InputSnapshot Pressed(const eg::KeyCode key)
+{
+    eg::InputSnapshot input;
+    input.down.set(static_cast<std::size_t>(key));
+    input.anyDown = true;
+    return input;
+}
+
+void TestEventRuntime()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"5 * TimeDelta"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 2.5F),
+              "a key condition drives an action");
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 2.5F),
+              "the event stops running when its condition is false");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyJustPressed;
+        fixture.condition->key = eg::KeyCode::Space;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::InputLatch latch;
+        eg::InputSnapshot frame;
+        frame.down.set(static_cast<std::size_t>(eg::KeyCode::Space));
+        frame.pressedEdge.set(static_cast<std::size_t>(eg::KeyCode::Space));
+        frame.anyDown = true;
+        frame.anyPressedEdge = true;
+        latch.BeginFrame(frame);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "a just-pressed condition fires once");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::A;
+        fixture.condition->negate = true;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionZ;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "a negated condition runs when the key is up");
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::A));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "the negated event stops when the key is down");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* first = scene.Events().AddCondition(event->id);
+        first->kind = eg::ConditionKind::KeyPressed;
+        first->key = eg::KeyCode::W;
+        eg::Condition* second = scene.Events().AddCondition(event->id);
+        second->kind = eg::ConditionKind::ObjectNumber;
+        second->objectId = cubeId;
+        second->property = eg::ObjectProperty::PositionX;
+        second->compare = eg::CompareOp::Greater;
+        second->value = "100";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 0.0F),
+              "every condition must pass before the actions run");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* set = scene.Events().AddAction(event->id);
+        set->kind = eg::ActionKind::ObjectNumber;
+        set->objectId = cubeId;
+        set->property = eg::ObjectProperty::PositionX;
+        set->modify = eg::ModifyOp::Set;
+        set->args = {"1"};
+        eg::Action* multiply = scene.Events().AddAction(event->id);
+        multiply->kind = eg::ActionKind::ObjectNumber;
+        multiply->objectId = cubeId;
+        multiply->property = eg::ObjectProperty::PositionX;
+        multiply->modify = eg::ModifyOp::Multiply;
+        multiply->args = {"3"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 3.0F),
+              "actions run in order (set 1, then multiply by 3)");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->enabled = false;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a disabled event is dropped at compile time");
+        Check(runtime.Sheet().events.empty(), "the disabled event is not compiled");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectNumber;
+        condition->objectId = 9999;
+        condition->negate = true;
+        condition->value = "0";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = 9999;
+        action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        Check(runtime.Sheet().conditions[0].opcode == eg::ConditionOp::AlwaysFalse,
+              "a missing object condition compiles to always-false");
+        Check(runtime.Sheet().actions.empty(), "a missing object action is skipped");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a missing object never crashes or moves another object");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Divide;
+        fixture.action->args = {"0"};
+
+        std::vector<eg::EventLogEntry> logs;
+        eg::EventRuntimeSettings settings;
+        settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+            static_cast<std::vector<eg::EventLogEntry>*>(context)->push_back(entry);
+        };
+        settings.logContext = &logs;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::DivideByZero &&
+                  logs[0].rowId == fixture.action->id,
+              "a divide by zero is logged once per action");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetPosition;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"1", "2", "3"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        const eg::Vec3 position = scene.FindObject(cubeId)->transform.position;
+        Check(NearlyEqual(position.x, 1.0F) && NearlyEqual(position.y, 2.0F) &&
+                  NearlyEqual(position.z, 3.0F),
+              "a vector action writes all three components");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.position = {10.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetCenterPosition;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"0", "0", "0"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "setting the center moves the position by the delta");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"TimeDelta * 2"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand runtime ticks allocate nothing");
+    }
+    {
+        eg::Scene scene;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(runtime.Sheet().empty(), "an empty sheet compiles to nothing");
+    }
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(edit);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        session.Advance(1.0 / 30.0, [&runtime, &input](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        });
+        Check(NearlyEqual(edit.FindObject(cubeId)->transform.position.x, 0.0F),
+              "the edit scene stays untouched while playing");
+        Check(NearlyEqual(session.RuntimeScene()->FindObject(cubeId)->transform.position.x, 2.0F),
+              "the runtime scene runs two fixed ticks");
+        session.Stop();
+        Check(session.State() == eg::RuntimeState::Stopped &&
+                  NearlyEqual(edit.FindObject(cubeId)->transform.position.x, 0.0F),
+              "Stop keeps the edit scene unchanged");
+    }
+}
+
 } // namespace
 
 int main()
@@ -882,6 +1208,7 @@ int main()
     TestExpressionNames();
     TestObjectMetrics();
     TestInputLatch();
+    TestEventRuntime();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;

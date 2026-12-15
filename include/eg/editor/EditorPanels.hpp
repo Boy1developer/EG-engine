@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/EditorSettings.hpp>
+#include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/RuntimeSession.hpp>
@@ -174,6 +175,8 @@ private:
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
+    EventRuntime m_eventRuntime;
+    InputLatch m_inputLatch;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first
     // save writes one; the scenes (and their documents) live in m_project.
