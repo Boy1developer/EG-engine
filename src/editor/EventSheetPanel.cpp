@@ -421,6 +421,17 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         const float addY = top + kEventPadding + static_cast<float>(rowCount) * rowHeight;
         drawList->AddText({leftX, addY}, accentColor, "+ Add condition");
         drawList->AddText({rightX, addY}, accentColor, "+ Add action");
+        if (event.conditions.empty()) {
+            // The event has no conditions, so it runs every tick. Show the
+            // hint centered between the two add labels when it fits.
+            constexpr const char* hint = "Runs every tick";
+            const float hintWidth = ImGui::CalcTextSize(hint).x;
+            const float leftEnd = leftX + ImGui::CalcTextSize("+ Add condition").x;
+            const float rightStart = rightX;
+            const float hintX = origin.x + width * 0.5F - hintWidth * 0.5F;
+            if (hintX > leftEnd + 8.0F && hintX + hintWidth < rightStart - 8.0F)
+                drawList->AddText({hintX, addY}, dimTextColor, hint);
+        }
         ImGui::PushID(-1);
         ImGui::SetCursorScreenPos({leftX, addY});
         ImGui::InvisibleButton("##addCondition", ImVec2(columnWidth, rowHeight));
@@ -434,6 +445,21 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             m_picker.OpenForNewAction(event.id);
         ImGui::PopID();
         ImGui::PopID();
+    }
+
+    // Full-width add bar after the last event.
+    {
+        const float top = origin.y + m_offsets.back() + 4.0F;
+        ImGui::SetCursorScreenPos({origin.x, top});
+        ImGui::InvisibleButton("##addEvent", ImVec2(width, rowHeight));
+        const bool hovered = ImGui::IsItemHovered();
+        drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + rowHeight},
+                                hovered ? rowHover
+                                        : ImGui::GetColorU32(ImGuiCol_FrameBg, 0.2F),
+                                4.0F);
+        drawList->AddText({origin.x + kNumberGutter, top}, accentColor, "+ Add event");
+        if (!context.readOnly && ImGui::IsItemClicked(ImGuiMouseButton_Left))
+            RequestEdit(EditKind::AddEvent, 0);
     }
 
     // Draggable column split, drawn last so it wins the mouse in its strip.
