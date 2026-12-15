@@ -51,12 +51,22 @@ std::string ModifyLabel(const ModifyOp op)
         std::string(index < words.size() ? words[index] : "") + ")";
 }
 
-void DrawIconText(const EventIcon icon, const char* text, const bool selected = false)
+void IconItem(const EventIcon icon)
 {
-    DrawEventIcon(ImGui::GetWindowDrawList(), icon, ImGui::GetCursorScreenPos(),
-                  ImGui::GetTextLineHeight(), ImGui::GetColorU32(ImGuiCol_Text));
+    // A Dummy reserves layout space for the icon; drawing alone would make
+    // SameLine() refer to the previous widget and glue rows together.
+    const float size = ImGui::GetTextLineHeight();
+    const ImVec2 position = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(size, size));
+    DrawEventIcon(ImGui::GetWindowDrawList(), icon, position, size,
+                  ImGui::GetColorU32(ImGuiCol_Text));
     ImGui::SameLine();
-    ImGui::Selectable(text, selected);
+}
+
+bool IconSelectable(const EventIcon icon, const char* label, const bool selected = false)
+{
+    IconItem(icon);
+    return ImGui::Selectable(label, selected);
 }
 
 bool ExpressionValid(const std::string& text)
@@ -390,11 +400,8 @@ void EventPickerDialog::DrawObjectList(Scene& scene)
             if (!MatchesSearch(object.name, m_search))
                 continue;
             ImGui::PushID(static_cast<int>(object.id));
-            DrawEventIcon(ImGui::GetWindowDrawList(), ObjectIcon(object.type),
-                          ImGui::GetCursorScreenPos(), ImGui::GetTextLineHeight(),
-                          ImGui::GetColorU32(ImGuiCol_Text));
-            ImGui::SameLine();
-            if (ImGui::Selectable(object.name.c_str(), object.id == m_objectId)) {
+            if (IconSelectable(ObjectIcon(object.type), object.name.c_str(),
+                               object.id == m_objectId)) {
                 m_objectId = object.id;
                 m_objectName = object.name;
                 PushPage(Page::ObjectItems);
@@ -447,8 +454,7 @@ void EventPickerDialog::DrawObjectItems(Scene&)
     const auto conditionItem = [this](const char* label, const EventIcon icon,
                                       const ObjectProperty property, const bool distance = false) {
         ImGui::PushID(static_cast<int>(property) * 2 + (distance ? 1 : 0));
-        DrawIconText(icon, label);
-        const bool clicked = ImGui::IsItemClicked();
+        const bool clicked = IconSelectable(icon, label);
         ImGui::PopID();
         if (clicked)
             StartObjectItemCondition(property, distance);
@@ -456,8 +462,7 @@ void EventPickerDialog::DrawObjectItems(Scene&)
     const auto actionItem = [this](const char* label, const EventIcon icon,
                                    const ObjectProperty property, const ActionKind kind) {
         ImGui::PushID(1000 + static_cast<int>(kind));
-        DrawIconText(icon, label);
-        const bool clicked = ImGui::IsItemClicked();
+        const bool clicked = IconSelectable(icon, label);
         ImGui::PopID();
         if (clicked)
             StartObjectItemAction(property, kind);
@@ -571,10 +576,7 @@ void EventPickerDialog::StartKeyCondition(const ConditionKind kind)
 std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene&)
 {
     ImGui::InputTextWithHint("##globalSearch", "Search", m_search, sizeof(m_search));
-    DrawEventIcon(ImGui::GetWindowDrawList(), EventIcon::Keyboard,
-                  ImGui::GetCursorScreenPos(), ImGui::GetTextLineHeight(),
-                  ImGui::GetColorU32(ImGuiCol_Text));
-    ImGui::SameLine();
+    IconItem(EventIcon::Keyboard);
     if (ImGui::TreeNodeEx("Keyboard", ImGuiTreeNodeFlags_DefaultOpen)) {
         constexpr struct {
             const char* label;
@@ -590,11 +592,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene&)
             if (!MatchesSearch(item.label, m_search))
                 continue;
             ImGui::PushID(static_cast<int>(item.kind));
-            DrawEventIcon(ImGui::GetWindowDrawList(), EventIcon::Keyboard,
-                          ImGui::GetCursorScreenPos(), ImGui::GetTextLineHeight(),
-                          ImGui::GetColorU32(ImGuiCol_Text));
-            ImGui::SameLine();
-            const bool clicked = ImGui::Selectable(item.label);
+            const bool clicked = IconSelectable(EventIcon::Keyboard, item.label);
             ImGui::PopID();
             if (!clicked)
                 continue;
