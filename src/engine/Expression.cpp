@@ -786,6 +786,12 @@ std::optional<std::uint64_t> ResolveObjectName(const Scene& scene, const std::st
     return foundId;
 }
 
+bool FollowedByDot(const std::string_view text, const std::size_t position)
+{
+    const std::size_t next = text.find_first_not_of(" \t\r\n", position);
+    return next != std::string_view::npos && text[next] == '.';
+}
+
 } // namespace
 
 bool CompileExpression(const std::string_view text, const ExpressionContext& context,
@@ -933,7 +939,7 @@ bool ToStorageForm(const std::string_view text, const Scene& scene, std::string&
                 result.append(text.substr(start));
                 break;
             }
-            if (position < text.size() && text[position] == '.') {
+            if (FollowedByDot(text, position)) {
                 const auto id = ResolveObjectName(scene, name, error);
                 if (!id)
                     return false;
@@ -950,7 +956,7 @@ bool ToStorageForm(const std::string_view text, const Scene& scene, std::string&
             const std::string_view word = text.substr(start, position - start);
             const bool alreadyStorage =
                 word == "obj" && position < text.size() && text[position] == '(';
-            if (!alreadyStorage && position < text.size() && text[position] == '.') {
+            if (!alreadyStorage && FollowedByDot(text, position)) {
                 const auto id = ResolveObjectName(scene, word, error);
                 if (!id)
                     return false;
