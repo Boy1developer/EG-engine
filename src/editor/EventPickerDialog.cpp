@@ -170,6 +170,9 @@ struct AutoCompleteContext {
     std::vector<std::string> suggestions;
     std::string suppressedText; // text right after an accepted suggestion
     std::string prefix;
+    std::string* target = nullptr; // the field being edited this frame
+    ImVec2 anchorMin{};
+    ImVec2 anchorMax{};
     std::size_t prefixStart = 0;
     std::size_t cursorPos = 0;
     int selected = 0;
@@ -363,8 +366,10 @@ std::string ExpressionHint(const std::string& text, const Scene& scene)
 
 // Value input with validation, autocomplete and the fx palette. The text is
 // shown with object names; the caller converts it to the stored id form when
-// the row is applied.
-bool ExpressionField(const Scene& scene, const char* label, std::string& value)
+// the row is applied. When the suggestion list is open, overlay points at its
+// state so the caller can draw it on top of the whole page.
+bool ExpressionField(const Scene& scene, const char* label, std::string& value,
+                     AutoCompleteContext*& overlay)
 {
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
@@ -373,6 +378,7 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
     const std::string hint = ExpressionHint(value, scene);
     const bool valid = hint.empty();
     AutoCompleteContext& autoComplete = AutoCompleteStateFor(ImGui::GetID("##text"));
+    autoComplete.target = &value;
     if (!valid)
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
@@ -383,8 +389,8 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
     if (!valid)
         ImGui::PopStyleColor();
     const bool inputActive = ImGui::IsItemActive();
-    const ImVec2 inputMinimum = ImGui::GetItemRectMin();
-    const ImVec2 inputMaximum = ImGui::GetItemRectMax();
+    autoComplete.anchorMin = ImGui::GetItemRectMin();
+    autoComplete.anchorMax = ImGui::GetItemRectMax();
     bool changed = false;
     if (edited) {
         value = buffer;
@@ -427,43 +433,54 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
         }
         ImGui::EndPopup();
     }
-    if (autoComplete.open && !autoComplete.suggestions.empty()) {
-        ImGui::SetNextWindowPos(ImVec2(inputMinimum.x, inputMaximum.y));
-        ImGui::SetNextWindowSizeConstraints(ImVec2(220.0F, 0.0F), ImVec2(420.0F, 260.0F));
-        bool hovered = false;
-        if (ImGui::Begin("##autocomplete", nullptr,
-                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_AlwaysAutoResize |
-                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
-            hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
-            for (std::size_t index = 0; index < autoComplete.suggestions.size(); ++index) {
-                const bool selected = static_cast<int>(index) == autoComplete.selected;
-                if (ImGui::Selectable(autoComplete.suggestions[index].c_str(), selected,
-                                      ImGuiSelectableFlags_NoAutoClosePopups)) {
-                    std::string updated = value;
-                    updated.replace(autoComplete.prefixStart,
-                                    autoComplete.cursorPos - autoComplete.prefixStart,
-                                    autoComplete.suggestions[index]);
-                    autoComplete.suppressedText = updated;
-                    value = std::move(updated);
-                    autoComplete.open = false;
-                    changed = true;
-                }
-            }
-        }
-        ImGui::End();
-        // The input loses keyboard focus when the suggestion list is clicked;
-        // keep the list alive for the release that commits the choice, and
-        // close it on a click anywhere else.
-        if (autoComplete.open && !inputActive && !hovered &&
-            ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-            autoComplete.open = false;
-    }
+    if (autoComplete.open && inputActive && !autoComplete.suggestions.empty())
+        overlay = &autoComplete;
+    else if (overlay == &autoComplete)
+        overlay = nullptr;
     if (!valid)
         ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", hint.c_str());
     ImGui::PopID();
     return changed;
+}
+
+// Drawn at the very end of the page with the modal's own draw list, so it can
+// never end up behind another window.
+void DrawAutoCompleteOverlay(AutoCompleteContext* context)
+{
+    if (context == nullptr || !context->open || context->suggestions.empty() ||
+        context->target == nullptr)
+        return;
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+    const ImVec2 minimum{context->anchorMin.x, context->anchorMax.y + 2.0F};
+    const float width = (std::max)(context->anchorMax.x - context->anchorMin.x, 160.0F);
+    const ImVec2 maximum{
+        minimum.x + width,
+        minimum.y + rowHeight * static_cast<float>(context->suggestions.size()) + 8.0F};
+    drawList->AddRectFilled(minimum, maximum, ImGui::GetColorU32(ImGuiCol_PopupBg), 4.0F);
+    drawList->AddRect(minimum, maximum, ImGui::GetColorU32(ImGuiCol_Border), 4.0F);
+    const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 selectedColor = ImGui::GetColorU32(ImGuiCol_Header);
+    for (std::size_t index = 0; index < context->suggestions.size(); ++index) {
+        const ImVec2 rowMinimum{minimum.x + 4.0F, minimum.y + 4.0F + rowHeight * index};
+        const ImVec2 rowMaximum{maximum.x - 4.0F, rowMinimum.y + rowHeight};
+        const bool hovered = ImGui::IsMouseHoveringRect(rowMinimum, rowMaximum);
+        if (hovered)
+            context->selected = static_cast<int>(index);
+        if (static_cast<int>(index) == context->selected)
+            drawList->AddRectFilled(rowMinimum, rowMaximum, selectedColor, 3.0F);
+        drawList->AddText({rowMinimum.x + 4.0F, rowMinimum.y}, textColor,
+                          context->suggestions[index].c_str());
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            std::string updated = *context->target;
+            updated.replace(context->prefixStart, context->cursorPos - context->prefixStart,
+                            context->suggestions[index]);
+            context->suppressedText = updated;
+            *context->target = std::move(updated);
+            context->open = false;
+            break;
+        }
+    }
 }
 
 bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId)
@@ -1005,6 +1022,7 @@ bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
 std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
 {
     std::optional<EventPickerResult> result;
+    AutoCompleteContext* overlay = nullptr;
     if (m_condition) {
         Condition& draft = m_conditionDraft;
         if (draft.kind == ConditionKind::KeyJustPressed ||
@@ -1029,7 +1047,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
                 ImGui::EndCombo();
             }
-            ExpressionField(scene, "Value to compare", draft.value);
+            ExpressionField(scene, "Value to compare", draft.value, overlay);
         }
     } else {
         Action& draft = m_actionDraft;
@@ -1058,7 +1076,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         const ArgumentLabelSet labels = LabelsFor(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {
             const char* label = index < labels.count ? labels.labels[index] : "Value";
-            ExpressionField(scene, label, draft.args[index]);
+            ExpressionField(scene, label, draft.args[index], overlay);
         }
     }
 
@@ -1084,6 +1102,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         ImGui::CloseCurrentPopup();
         Close();
     }
+    DrawAutoCompleteOverlay(overlay);
     return result;
 }
 
