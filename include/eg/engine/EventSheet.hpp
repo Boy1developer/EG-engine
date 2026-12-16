@@ -57,6 +57,9 @@ enum class ObjectProperty : std::uint8_t {
     ScaleX,
     ScaleY,
     ScaleZ,
+    RotationX, // Euler pitch, degrees, wrapped to [-180, 180)
+    RotationY, // Euler yaw
+    RotationZ, // Euler roll
     Count,
 };
 

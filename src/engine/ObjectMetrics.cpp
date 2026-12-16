@@ -1,5 +1,6 @@
 #include <eg/engine/ObjectMetrics.hpp>
 
+#include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventNumeric.hpp>
 
 #include <algorithm>
@@ -10,8 +11,6 @@ namespace eg {
 
 namespace {
 
-constexpr float kPi = 3.14159265358979323846F;
-constexpr float kDegreesToRadians = kPi / 180.0F;
 constexpr float kMinimumExtent = 1.0e-6F;
 
 float ApplyModify(const float current, const ModifyOp modify, const float value)
@@ -163,6 +162,9 @@ bool ReadObjectProperty(const SceneObject& object, const ObjectProperty property
     case ObjectProperty::ScaleX: result = transform.scale.x; return true;
     case ObjectProperty::ScaleY: result = transform.scale.y; return true;
     case ObjectProperty::ScaleZ: result = transform.scale.z; return true;
+    case ObjectProperty::RotationX: result = WrapDegrees180(transform.rotation.x); return true;
+    case ObjectProperty::RotationY: result = WrapDegrees180(transform.rotation.y); return true;
+    case ObjectProperty::RotationZ: result = WrapDegrees180(transform.rotation.z); return true;
     default: break;
     }
 
@@ -233,6 +235,18 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
     case ObjectProperty::ScaleZ:
         return CheckedWrite(transform.scale.z,
                             ApplyModify(transform.scale.z, modify, value));
+    case ObjectProperty::RotationX:
+        return CheckedWrite(
+            transform.rotation.x,
+            WrapDegrees180(ApplyModify(transform.rotation.x, modify, value)));
+    case ObjectProperty::RotationY:
+        return CheckedWrite(
+            transform.rotation.y,
+            WrapDegrees180(ApplyModify(transform.rotation.y, modify, value)));
+    case ObjectProperty::RotationZ:
+        return CheckedWrite(
+            transform.rotation.z,
+            WrapDegrees180(ApplyModify(transform.rotation.z, modify, value)));
     case ObjectProperty::Width:
     case ObjectProperty::Height:
     case ObjectProperty::Depth: {

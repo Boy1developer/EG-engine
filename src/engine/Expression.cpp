@@ -140,6 +140,9 @@ constexpr std::array kExpressionProperties{
     PropertyName{"ScaleX", ObjectProperty::ScaleX},
     PropertyName{"ScaleY", ObjectProperty::ScaleY},
     PropertyName{"ScaleZ", ObjectProperty::ScaleZ},
+    PropertyName{"Pitch", ObjectProperty::RotationX},
+    PropertyName{"Yaw", ObjectProperty::RotationY},
+    PropertyName{"Roll", ObjectProperty::RotationZ},
 };
 
 std::optional<ObjectProperty> PropertyFromName(const std::string_view name)

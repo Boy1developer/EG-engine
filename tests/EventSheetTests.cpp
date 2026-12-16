@@ -1588,6 +1588,55 @@ void TestObjectIdsAreNotReused()
           "without the stored counter the deleted id is reused (documented limitation)");
 }
 
+void TestRotationProperties()
+{
+    const eg::BoundsProvider noProvider;
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.transform.rotation = {30.0F, 190.0F, -45.0F};
+    float value = 0.0F;
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::RotationX, noProvider, value) &&
+              NearlyEqual(value, 30.0F),
+          "rotation X reads the stored pitch");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::RotationY, noProvider, value) &&
+              NearlyEqual(value, -170.0F),
+          "rotation Y reads wrapped to [-180, 180)");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::RotationZ, noProvider, value) &&
+              NearlyEqual(value, -45.0F),
+          "rotation Z reads the stored roll");
+
+    Check(eg::WriteObjectProperty(cube, eg::ObjectProperty::RotationY, eg::ModifyOp::Set, 270.0F,
+                                  noProvider),
+          "a rotation can be written");
+    Check(NearlyEqual(cube.transform.rotation.y, -90.0F),
+          "written rotations are stored wrapped");
+    Check(eg::WriteObjectProperty(cube, eg::ObjectProperty::RotationY, eg::ModifyOp::Add, 350.0F,
+                                  noProvider),
+          "a rotation can be added to");
+    Check(NearlyEqual(cube.transform.rotation.y, -100.0F),
+          "adding a rotation wraps across the seam");
+    Check(!eg::WriteObjectProperty(cube, eg::ObjectProperty::RotationX, eg::ModifyOp::Set,
+                                   std::numeric_limits<float>::quiet_NaN(), noProvider),
+          "a non-finite rotation is rejected");
+    Check(NearlyEqual(cube.transform.rotation.x, 30.0F),
+          "the rejected write leaves the rotation untouched");
+
+    Check(eg::ObjectPropertyFromString("rotation_y") == eg::ObjectProperty::RotationY,
+          "rotation properties have stable file names");
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    Check(eg::CompileExpression("obj(1).Yaw", {}, expression, &error) &&
+              expression.code.size() == 1 &&
+              expression.code[0].property == eg::ObjectProperty::RotationY,
+          "Yaw is an expression alias for rotation Y");
+    Check(eg::CompileExpression("obj(1).Pitch", {}, expression, &error) &&
+              expression.code[0].property == eg::ObjectProperty::RotationX,
+          "Pitch is an expression alias for rotation X");
+    Check(eg::CompileExpression("obj(1).Roll", {}, expression, &error) &&
+              expression.code[0].property == eg::ObjectProperty::RotationZ,
+          "Roll is an expression alias for rotation Z");
+}
+
 void TestActionArgumentCounts()
 {
     using eg::ActionKind;
@@ -1626,6 +1675,7 @@ int main()
     TestExpressions();
     TestExpressionNames();
     TestObjectMetrics();
+    TestRotationProperties();
     TestInputLatch();
     TestEventRuntime();
     TestEventHistory();

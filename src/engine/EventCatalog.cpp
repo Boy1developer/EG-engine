@@ -35,7 +35,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ObjectProperty::
         "position_x", "position_y", "position_z", "center_x", "center_y", "center_z",
         "bounds_left", "bounds_right", "bounds_bottom", "bounds_top", "bounds_back",
         "bounds_front", "bounds_center_x", "bounds_center_y", "bounds_center_z",
-        "width", "height", "depth", "scale", "scale_x", "scale_y", "scale_z"};
+        "width", "height", "depth", "scale", "scale_x", "scale_y", "scale_z",
+        "rotation_x", "rotation_y", "rotation_z"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::Count)>
     kConditionKindNames{"any_key_pressed", "any_key_released", "key_just_pressed",
                         "key_pressed", "key_released", "object_number", "object_distance"};
@@ -141,6 +142,8 @@ std::string_view ObjectPropertyLabel(const ObjectProperty property)
         "Bounding box center Z position",
         "Width", "Height", "Depth", "Scale", "Scale on X axis", "Scale on Y axis",
         "Scale on Z axis",
+        "Rotation on X axis (pitch)", "Rotation on Y axis (yaw)",
+        "Rotation on Z axis (roll)",
     });
     static_assert(labels.size() == static_cast<std::size_t>(ObjectProperty::Count));
     return NameOf(property, labels);
