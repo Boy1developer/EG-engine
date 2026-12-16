@@ -1353,6 +1353,62 @@ void TestEventSheetInvariants()
 
 } // namespace
 
+void TestReviewRegressions()
+{
+    eg::Scene scene;
+    const std::uint64_t cube = scene.AddObject(eg::ObjectType::Cube).id;
+
+    // A rejected write must leave the object untouched.
+    eg::SceneObject object = *scene.FindObject(cube);
+    for (const auto property : {eg::ObjectProperty::PositionX, eg::ObjectProperty::ScaleX,
+                                eg::ObjectProperty::CenterX, eg::ObjectProperty::Scale}) {
+        const eg::Transform before = object.transform;
+        Check(!eg::WriteObjectProperty(object, property, eg::ModifyOp::Divide, 0.0F, {}),
+              "divide by zero is rejected");
+        Check(object.transform.position.x == before.position.x &&
+                  object.transform.scale.x == before.scale.x,
+              "divide by zero changes nothing");
+    }
+
+    // NaN never satisfies a distance condition.
+    const std::uint64_t other = scene.AddObject(eg::ObjectType::Cube).id;
+    const EventFixture fixture = AddEventFixture(scene);
+    fixture.condition->kind = eg::ConditionKind::ObjectDistance;
+    fixture.condition->objectId = cube;
+    fixture.condition->otherObjectId = other;
+    fixture.condition->compare = eg::CompareOp::Greater;
+    fixture.condition->value = "0/0";
+    fixture.action->kind = eg::ActionKind::ObjectNumber;
+    fixture.action->objectId = cube;
+    fixture.action->args = {"5"};
+    eg::EventRuntime runtime;
+    runtime.Start(scene, {});
+    runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    Check(scene.FindObject(cube)->transform.position.x == 0.0F, "NaN distance never passes");
+
+    // Reversed clamp bounds are well defined.
+    eg::CompiledExpression expression;
+    Check(eg::CompileExpression("clamp(5, 10, 0)", {}, expression, nullptr) &&
+              expression.constantValue == 5.0F,
+          "clamp accepts reversed bounds");
+
+    // A space before the dot still stores the id.
+    std::string stored;
+    scene.FindObject(cube)->name = "Box";
+    Check(eg::ToStorageForm("Box .X", scene, stored, nullptr) &&
+              stored.find("obj(") != std::string::npos,
+          "spaced references are stored by id");
+
+    // Ids the sheet still refers to are not reused after a reload.
+    fixture.action->args = {"obj(" + std::to_string(other) + ").X"};
+    scene.RemoveObject(other);
+    std::string document;
+    eg::Scene loaded;
+    Check(eg::SerializeScene(scene, document) && eg::DeserializeScene(document, loaded),
+          "a sheet with a deleted reference round-trips");
+    Check(loaded.AddObject(eg::ObjectType::Cube).id > other, "deleted ids are not reused");
+}
+
 int main()
 {
     TestEnumNames();
@@ -1371,6 +1427,7 @@ int main()
     TestEventRuntime();
     TestEventHistory();
     TestEventSheetInvariants();
+    TestReviewRegressions();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
