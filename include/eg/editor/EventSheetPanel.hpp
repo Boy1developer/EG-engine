@@ -43,9 +43,7 @@ private:
         std::string sentence;
         std::string reason; // empty when the row is complete
         bool Incomplete() const { return !reason.empty(); }
-    };
-
-    enum class EditKind {
+    };    enum class EditKind {
         None,
         AddEvent,
         InsertEventAfter,
@@ -73,7 +71,7 @@ private:
 
     float RowHeight() const;
     float EventHeight(const Event& event, float rowHeight) const;
-    void RebuildLayout(const EventSheet& sheet);
+    void RebuildLayout(EventSheet& sheet, Scene& scene, float usableWidth);
     void RefreshSentences(Scene& scene);
     const CachedRow& Row(Scene& scene, std::uint64_t id, const Condition& condition);
     const CachedRow& Row(Scene& scene, std::uint64_t id, const Action& action);
@@ -82,6 +80,7 @@ private:
 
     std::uint64_t m_selectedEventId = 0;
     float m_split = 0.5F;
+    bool m_splitManual = false;
     bool m_layoutDirty = true;
     std::vector<float> m_offsets; // one entry per event plus the total height
     std::vector<std::string> m_numbers; // precomputed gutter labels

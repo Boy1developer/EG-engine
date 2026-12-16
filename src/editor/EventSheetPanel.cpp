@@ -137,18 +137,43 @@ float EventSheetPanel::EventHeight(const Event& event, const float rowHeight) co
     return kEventPadding + static_cast<float>(rows + 1) * rowHeight + 2.0F;
 }
 
-void EventSheetPanel::RebuildLayout(const EventSheet& sheet)
+void EventSheetPanel::RebuildLayout(EventSheet& sheet, Scene& scene, const float usableWidth)
 {
     const float rowHeight = RowHeight();
     m_offsets.assign(sheet.events.size() + 1, 0.0F);
     m_numbers.resize(sheet.events.size());
     float total = 0.0F;
+    float widestCondition = 0.0F;
+    float widestAction = 0.0F;
     for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        Event& event = sheet.events[index];
         m_offsets[index] = total;
         m_numbers[index] = std::to_string(index + 1);
-        total += EventHeight(sheet.events[index], rowHeight) + 4.0F;
+        total += EventHeight(event, rowHeight) + 4.0F;
+        for (Condition& condition : event.conditions) {
+            widestCondition = (std::max)(
+                widestCondition,
+                ImGui::CalcTextSize(Row(scene, condition.id, condition).sentence.c_str()).x);
+        }
+        for (Action& action : event.actions) {
+            widestAction = (std::max)(
+                widestAction,
+                ImGui::CalcTextSize(Row(scene, action.id, action).sentence.c_str()).x);
+        }
     }
     m_offsets.back() = total;
+    // Fit both columns to their widest text unless the user dragged the
+    // splitter; a sheet that cannot fit either way is split toward its
+    // longer side and rows show the full sentence in a tooltip.
+    if (!m_splitManual && usableWidth > 0.0F) {
+        const float needed = widestCondition + widestAction + kColumnGap * 2.0F;
+        if (needed <= usableWidth) {
+            m_split = std::clamp((widestCondition + kColumnGap) / usableWidth,
+                                 kMinimumSplit, 1.0F - kMinimumSplit);
+        } else {
+            m_split = widestCondition >= widestAction ? 1.0F - kMinimumSplit : kMinimumSplit;
+        }
+    }
 }
 
 void EventSheetPanel::RefreshSentences(Scene& scene)
@@ -247,16 +272,16 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         return output;
     }
     RefreshSentences(scene);
-    if (m_layoutDirty) {
-        RebuildLayout(sheet);
-        m_layoutDirty = false;
-    }
 
     const ImGuiStyle& style = ImGui::GetStyle();
     const float rowHeight = RowHeight();
     ImGui::BeginChild("##EventTable", ImVec2(0.0F, 0.0F));
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x - style.ScrollbarSize;
+    if (m_layoutDirty) {
+        RebuildLayout(sheet, scene, width - kNumberGutter);
+        m_layoutDirty = false;
+    }
     const float totalHeight =
         (m_offsets.empty() ? 0.0F : m_offsets.back()) + rowHeight + 8.0F;
     ImGui::Dummy(ImVec2(width, totalHeight));
@@ -348,6 +373,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
+                else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > conditionWidth)
+                    ImGui::SetTooltip("%s", cached.sentence.c_str());
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##conditionMenu")) {
                     if (ImGui::MenuItem("Edit"))
                         m_picker.OpenForCondition(event.id, condition);
@@ -392,6 +419,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
+                else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > actionWidth)
+                    ImGui::SetTooltip("%s", cached.sentence.c_str());
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {
                     if (ImGui::MenuItem("Edit"))
                         m_picker.OpenForAction(event.id, action);
@@ -493,6 +522,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         {origin.x + kNumberGutter + (width - kNumberGutter) * m_split - 2.0F, origin.y});
     ImGui::InvisibleButton("##columnSplit", ImVec2(4.0F, ImGui::GetWindowHeight()));
     if (ImGui::IsItemActive() && width > kNumberGutter) {
+        m_splitManual = true;
         m_split = std::clamp(m_split + ImGui::GetIO().MouseDelta.x / (width - kNumberGutter),
                              kMinimumSplit, 1.0F - kMinimumSplit);
     }
