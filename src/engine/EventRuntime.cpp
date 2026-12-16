@@ -372,8 +372,10 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
             return false;
-        result = CompareValues(objectValue, EvaluateValue(condition.value, context),
-                               condition.compare);
+        const float expected = EvaluateValue(condition.value, context);
+        if (std::isnan(expected))
+            return false;
+        result = CompareValues(objectValue, expected, condition.compare);
         break;
     }
     case ConditionOp::ObjectDistance: {
@@ -389,6 +391,8 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
         const float deltaY = firstBounds.center.y - secondBounds.center.y;
         const float deltaZ = firstBounds.center.z - secondBounds.center.z;
         const float squared = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+        if (condition.constantValue && std::isnan(condition.constant))
+            return false;
         if (condition.constantValue) {
             const float constant = condition.constant;
             const bool nonNegative = constant >= 0.0F;
@@ -407,8 +411,10 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
             default: break;
             }
         } else {
-            result = CompareValues(std::sqrt(squared), EvaluateValue(condition.value, context),
-                                   condition.compare);
+            const float expected = EvaluateValue(condition.value, context);
+            if (std::isnan(expected))
+                return false;
+            result = CompareValues(std::sqrt(squared), expected, condition.compare);
         }
         break;
     }
