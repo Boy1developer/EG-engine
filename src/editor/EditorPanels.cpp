@@ -1443,6 +1443,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             const SceneSnapshot before = CaptureSceneSnapshot(scene);
             scene.ReplaceObjects({});
             scene.ReplaceHemisphereLights({});
+            scene.SetEventSheet({});
+            m_eventSheetPanel.Reset();
             m_propertyEditActive = false;
             m_propertyEditObjectId = 0;
             m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
