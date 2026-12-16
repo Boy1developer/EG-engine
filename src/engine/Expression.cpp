@@ -1,5 +1,6 @@
 #include <eg/engine/Expression.hpp>
 
+#include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/Scene.hpp>
@@ -15,9 +16,6 @@ namespace eg {
 
 namespace {
 
-constexpr float kPi = 3.14159265358979323846F;
-constexpr float kDegreesToRadians = kPi / 180.0F;
-constexpr float kRadiansToDegrees = 180.0F / kPi;
 constexpr std::uint64_t kDefaultRandomSeed = 0x9e3779b97f4a7c15ULL;
 
 bool IsDigit(const char c) { return c >= '0' && c <= '9'; }
@@ -106,6 +104,12 @@ constexpr std::array kFunctions{
     FunctionInfo{"mod", ExprFunction::Mod, 2},
     FunctionInfo{"deg", ExprFunction::Deg, 1},
     FunctionInfo{"rad", ExprFunction::Rad, 1},
+    FunctionInfo{"wrap180", ExprFunction::Wrap180, 1},
+    FunctionInfo{"wrap360", ExprFunction::Wrap360, 1},
+    FunctionInfo{"anglediff", ExprFunction::AngleDiff, 2},
+    FunctionInfo{"anglelerp", ExprFunction::AngleLerp, 3},
+    FunctionInfo{"azimuth", ExprFunction::Azimuth, 2},
+    FunctionInfo{"elevation", ExprFunction::Elevation, 3},
 };
 
 const FunctionInfo* FindFunction(const std::string_view name)
@@ -197,6 +201,14 @@ float ApplyFunction(const ExprFunction function, const float* args)
     case ExprFunction::Mod: return std::fmod(args[0], args[1]);
     case ExprFunction::Deg: return args[0] * kRadiansToDegrees;
     case ExprFunction::Rad: return args[0] * kDegreesToRadians;
+    case ExprFunction::Wrap180: return WrapDegrees180(args[0]);
+    case ExprFunction::Wrap360: return WrapDegrees360(args[0]);
+    case ExprFunction::AngleDiff: return ShortestAngleDelta(args[0], args[1]);
+    case ExprFunction::AngleLerp:
+        return WrapDegrees180(args[0] + ShortestAngleDelta(args[0], args[1]) * args[2]);
+    case ExprFunction::Azimuth: return std::atan2(args[1], args[0]) * kRadiansToDegrees;
+    case ExprFunction::Elevation:
+        return std::atan2(args[1], std::hypot(args[0], args[2])) * kRadiansToDegrees;
     default: return 0.0F;
     }
 }
@@ -662,7 +674,7 @@ private:
         if (lowered == "pi" || lowered == "tau" || lowered == "e") {
             ExprOp op;
             op.opcode = ExprOpCode::PushConstant;
-            op.constant = lowered == "pi" ? kPi : lowered == "tau" ? 2.0F * kPi : 2.718281828F;
+            op.constant = lowered == "pi" ? kAnglePi : lowered == "tau" ? 2.0F * kAnglePi : 2.718281828F;
             Push(op);
             return true;
         }

@@ -67,6 +67,12 @@ enum class ExprFunction : std::uint8_t {
     Mod,
     Deg,
     Rad,
+    Wrap180,
+    Wrap360,
+    AngleDiff,
+    AngleLerp,
+    Azimuth,
+    Elevation,
     Count,
 };
 

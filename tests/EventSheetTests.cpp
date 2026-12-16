@@ -515,6 +515,23 @@ void TestExpressions()
     Check(NearlyEqual(EvaluateText("deg(pi)"), 180.0F), "deg converts radians to degrees");
     Check(NearlyEqual(EvaluateText("rad(180)"), 3.14159265F),
           "rad converts degrees to radians");
+    Check(NearlyEqual(EvaluateText("wrap180(190)"), -170.0F),
+          "wrap180 keeps angles in [-180, 180)");
+    Check(NearlyEqual(EvaluateText("wrap360(-90)"), 270.0F),
+          "wrap360 keeps angles in [0, 360)");
+    Check(NearlyEqual(EvaluateText("angleDiff(170, -170)"), 20.0F),
+          "angleDiff takes the short way across the seam");
+    Check(NearlyEqual(EvaluateText("angleLerp(10, 20, 0.5)"), 15.0F),
+          "angleLerp interpolates along the short arc");
+    Check(NearlyEqual(EvaluateText("angleLerp(170, -170, 0.5)"), -180.0F),
+          "angleLerp wraps its result");
+    Check(NearlyEqual(EvaluateText("azimuth(0, 5)"), 90.0F),
+          "azimuth measures from +X toward +Z");
+    Check(NearlyEqual(EvaluateText("azimuth(10, 0)"), 0.0F), "azimuth of +X is zero");
+    Check(NearlyEqual(EvaluateText("elevation(0, 5, 0)"), 90.0F),
+          "elevation of straight up is 90");
+    Check(NearlyEqual(EvaluateText("elevation(1, 1, 0)"), 45.0F),
+          "elevation is the angle above the XZ plane");
 
     std::uint64_t randomState = 12345;
     eg::ExpressionEnvironment randomEnvironment;
