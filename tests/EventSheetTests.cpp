@@ -1554,6 +1554,40 @@ void TestDistanceConditionWithInvalidConstant()
     }
 }
 
+void TestObjectIdsAreNotReused()
+{
+    eg::Scene scene;
+    scene.AddObject(eg::ObjectType::Cube);
+    scene.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t doomed = scene.AddObject(eg::ObjectType::Cube).id;
+    Check(scene.RemoveObject(doomed), "the highest object id is deleted");
+
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error), "the scene serializes: " + error);
+    Check(document.find("\"nextIds\"") != std::string::npos,
+          "the id counters are part of the document");
+    eg::Scene reloaded;
+    Check(eg::DeserializeScene(document, reloaded, &error), "the scene loads: " + error);
+    const std::uint64_t fresh = reloaded.AddObject(eg::ObjectType::Cube).id;
+    Check(fresh != doomed, "a deleted object's id is never reused after reload");
+    Check(fresh > doomed, "the id counter continues past the deleted id");
+
+    // Older v10 documents without the counters fall back to max id + 1 and
+    // can reuse the deleted top id - a documented limitation.
+    const auto start = document.find(",\n  \"nextIds\"");
+    Check(start != std::string::npos, "the counter block can be located");
+    const auto end = document.find('}', start);
+    Check(end != std::string::npos, "the counter block ends");
+    document.erase(start, end - start + 1);
+    eg::Scene fallback;
+    Check(eg::DeserializeScene(document, fallback, &error),
+          "a v10 document without counters still loads: " + error);
+    const std::uint64_t fallbackId = fallback.AddObject(eg::ObjectType::Cube).id;
+    Check(fallbackId == doomed,
+          "without the stored counter the deleted id is reused (documented limitation)");
+}
+
 } // namespace
 
 int main()
@@ -1576,6 +1610,7 @@ int main()
     TestEventSheetInvariants();
     TestNumericPolicy();
     TestDistanceConditionWithInvalidConstant();
+    TestObjectIdsAreNotReused();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;

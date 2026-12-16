@@ -202,6 +202,25 @@ public:
     // differs from the revision it compiled at.
     std::uint64_t StructureRevision() const { return m_structureRevision; }
 
+    // Monotonic id counters. Saved with the document so ids are never
+    // reused after a deletion + reload (an old event would otherwise adopt
+    // a new object). Reserve* only ever moves a counter forward.
+    std::uint64_t NextObjectId() const { return m_nextId; }
+    std::uint64_t NextTemplateId() const { return m_nextTemplateId; }
+    std::uint64_t NextLightId() const { return m_nextLightId; }
+    void ReserveObjectIds(std::uint64_t nextId)
+    {
+        m_nextId = (std::max)(m_nextId, nextId);
+    }
+    void ReserveTemplateIds(std::uint64_t nextId)
+    {
+        m_nextTemplateId = (std::max)(m_nextTemplateId, nextId);
+    }
+    void ReserveLightIds(std::uint64_t nextId)
+    {
+        m_nextLightId = (std::max)(m_nextLightId, nextId);
+    }
+
 private:
     std::vector<SceneObject> m_objects;
     std::vector<ObjectTemplate> m_templates;

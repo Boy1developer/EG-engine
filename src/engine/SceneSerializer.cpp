@@ -1338,6 +1338,9 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
         stream.put('}');
     }
     stream << "\n  ]";
+    stream << ",\n  \"nextIds\": {\"object\": " << scene.NextObjectId()
+           << ", \"template\": " << scene.NextTemplateId()
+           << ", \"light\": " << scene.NextLightId() << "}";
     if (!scene.Events().events.empty()) {
         stream << ",\n  \"eventSheet\": ";
         if (!WriteEventSheet(stream, scene.Events(), error))
@@ -1487,6 +1490,23 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
                 return false;
         }
     }
+    std::uint64_t nextObjectId = 0;
+    std::uint64_t nextTemplateId = 0;
+    std::uint64_t nextLightId = 0;
+    if (*version >= 10.0) {
+        // Optional: documents written before the counters existed fall back
+        // to max(existing id) + 1, which can reuse a deleted top id.
+        if (const JsonValue* nextIdsValue = Find(*object, "nextIds")) {
+            const auto* nextIds = std::get_if<JsonValue::Object>(&nextIdsValue->value);
+            if (nextIds == nullptr ||
+                !ReadEventSheetId(*nextIds, "object", nextObjectId, false) ||
+                !ReadEventSheetId(*nextIds, "template", nextTemplateId, false) ||
+                !ReadEventSheetId(*nextIds, "light", nextLightId, false)) {
+                SetError(error, "Scene nextIds is invalid.");
+                return false;
+            }
+        }
+    }
     Scene validated;
     if (!validated.ReplaceObjects(loaded) || !validated.ReplaceTemplates(templates) ||
         !validated.ReplaceHemisphereLights(hemisphereLights)) {
@@ -1500,6 +1520,9 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
         return false;
     }
     scene.SetEventSheet(std::move(eventSheet));
+    scene.ReserveObjectIds(nextObjectId);
+    scene.ReserveTemplateIds(nextTemplateId);
+    scene.ReserveLightIds(nextLightId);
     if (error != nullptr) error->clear();
     return true;
 }
