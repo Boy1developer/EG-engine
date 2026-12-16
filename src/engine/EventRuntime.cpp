@@ -437,6 +437,17 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     const auto skip = [&](const EventLogKind kind) { ReportSkipped(actionIndex, action, kind); };
     const auto invalidate = [&]() { context.derived->Invalidate(action.object); };
 
+    const auto moveBy = [&](const float x, const float y, const float z) {
+        const Vec3& from = object.transform.position;
+        const Vec3 moved{from.x + x, from.y + y, from.z + z};
+        if (!FiniteVec3(moved)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        object.transform.position = moved;
+        invalidate();
+    };
+
     switch (action.opcode) {
     case ActionOp::ObjectNumber: {
         const float value = argument(0);
@@ -476,10 +487,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::UnsupportedWrite);
             return;
         }
-        object.transform.position.x += target.x - derived.center.x;
-        object.transform.position.y += target.y - derived.center.y;
-        object.transform.position.z += target.z - derived.center.z;
-        invalidate();
+        moveBy(target.x - derived.center.x, target.y - derived.center.y,
+               target.z - derived.center.z);
         break;
     }
     case ActionOp::SetSize: {
@@ -535,10 +544,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             otherBounds.center.y + direction.y * distance,
             otherBounds.center.z + direction.z * distance,
         };
-        object.transform.position.x += target.x - selfBounds.center.x;
-        object.transform.position.y += target.y - selfBounds.center.y;
-        object.transform.position.z += target.z - selfBounds.center.z;
-        invalidate();
+        moveBy(target.x - selfBounds.center.x, target.y - selfBounds.center.y,
+               target.z - selfBounds.center.z);
         break;
     }
     case ActionOp::PutAroundPosition: {
@@ -563,10 +570,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             base.y + direction.y * distance,
             base.z + direction.z * distance,
         };
-        object.transform.position.x += target.x - selfBounds.center.x;
-        object.transform.position.y += target.y - selfBounds.center.y;
-        object.transform.position.z += target.z - selfBounds.center.z;
-        invalidate();
+        moveBy(target.x - selfBounds.center.x, target.y - selfBounds.center.y,
+               target.z - selfBounds.center.z);
         break;
     }
     case ActionOp::SeparateObjects: {
@@ -606,13 +611,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             direction = selfBounds.center.y < otherBounds.center.y ? -1.0F : 1.0F;
         else
             direction = selfBounds.center.z < otherBounds.center.z ? -1.0F : 1.0F;
-        if (axis == 0)
-            object.transform.position.x += direction * penetration;
-        else if (axis == 1)
-            object.transform.position.y += direction * penetration;
-        else
-            object.transform.position.z += direction * penetration;
-        invalidate();
+        const float push = direction * penetration;
+        moveBy(axis == 0 ? push : 0.0F, axis == 1 ? push : 0.0F, axis == 2 ? push : 0.0F);
         break;
     }
     case ActionOp::MoveLocal: {
@@ -627,10 +627,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         if (action.localAxis == 1) axis = {0.0F, 1.0F, 0.0F};
         else if (action.localAxis == 2) axis = {0.0F, 0.0F, 1.0F};
         const Vec3 worldAxis = RotateVector(selfBounds.rotation, axis);
-        object.transform.position.x += worldAxis.x * distance;
-        object.transform.position.y += worldAxis.y * distance;
-        object.transform.position.z += worldAxis.z * distance;
-        invalidate();
+        moveBy(worldAxis.x * distance, worldAxis.y * distance, worldAxis.z * distance);
         break;
     }
     default: break;
