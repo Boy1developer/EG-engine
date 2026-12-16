@@ -575,6 +575,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         break;
     }
     case ActionOp::SeparateObjects: {
+        if (action.object == action.otherObject)
+            break;
         const SceneObject& other = context.scene->Objects()[action.otherObject];
         const DerivedObject& selfBounds = context.derived->Get(action.object, object,
                                                                context.bounds);

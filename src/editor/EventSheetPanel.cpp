@@ -93,6 +93,8 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
          action.kind == ActionKind::SeparateObjects) &&
         action.otherObjectId == 0)
         return "No other object is selected.";
+    if (action.kind == ActionKind::SeparateObjects && action.objectId == action.otherObjectId)
+        return "An object cannot be separated from itself.";
     for (const std::string& argument : action.args) {
         if (argument.empty())
             return "A value is empty.";
