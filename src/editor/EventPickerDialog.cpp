@@ -390,6 +390,26 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value)
         value = buffer;
         changed = true;
     }
+    // Refresh the suggestion list from the current text every frame the field
+    // is active (the callback only runs on input events, so a list could go
+    // stale or miss the moment the field is focused again).
+    if (inputActive) {
+        const std::size_t cursor = (std::min)(autoComplete.cursorPos, value.size());
+        autoComplete.cursorPos = cursor;
+        if (value == autoComplete.suppressedText) {
+            autoComplete.open = false;
+        } else {
+            autoComplete.prefixStart = cursor;
+            while (autoComplete.prefixStart > 0 &&
+                   IsWordChar(value[autoComplete.prefixStart - 1]))
+                --autoComplete.prefixStart;
+            autoComplete.suggestions = SuggestionsFor(value, cursor);
+            if (autoComplete.selected >=
+                static_cast<int>(autoComplete.suggestions.size()))
+                autoComplete.selected = 0;
+            autoComplete.open = !autoComplete.suggestions.empty();
+        }
+    }
     ImGui::SameLine();
     if (ImGui::Button("fx")) {
         const ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
