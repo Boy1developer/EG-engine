@@ -181,11 +181,14 @@ discards them.
   puts the edit scene back.
 - **Event Sheets** are per-scene visual logic: switch the center panel with
   the **Events** / **Scene** buttons on the Play row. Each event has
-  conditions (all must pass) and actions that run in order; the picker adds
-  keyboard conditions and object position/size conditions and actions, and
-  values are numbers or expressions (`TimeDelta`, `sin()`, object values,
-  ...). Sheets are saved inside the scene document, run in Play mode, and are
-  read-only while playing.
+  conditions (all must pass) and actions that run in order. Click a row to
+  edit it, use `+ Add condition` / `+ Add action` to add rows and
+  `+ Add event` for a new event; long rows wrap and the selected row is
+  outlined. The picker offers keyboard conditions, object position/size
+  conditions and actions, and every value is a number or an expression
+  (`TimeDelta`, `sin()`, object values such as `"Cube 1".width`, ...) with
+  live validation, autocomplete and the fx palette. Sheets are saved inside
+  the scene document, run in Play mode, and are read-only while playing.
 
 ---
 
@@ -318,7 +321,9 @@ $env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
 
 If the editor will not start, it shows which initialization step failed and
 writes a log to `%TEMP%\EGEngine-startup.log`. Attach that file if you
-[open an issue](https://github.com/Boy1developer/EG-engine/issues).
+[open an issue](https://github.com/Boy1developer/EG-engine/issues). The
+window title shows the build commit (for example `EG Engine [a2a0852]`), so
+you can tell exactly which artifact is running.
 
 ---
 
@@ -330,8 +335,11 @@ ctest --test-dir build -C Release --output-on-failure
 
 The smoke tests cover scene serialization (including light round trips),
 hierarchy, templates, undo/redo, camera input guards, image loading, and the
-light/shadow math. A second test binary guards renderer backend naming. CI
-runs both on every push to `main`.
+light/shadow math. A second test binary guards renderer backend naming. The
+event tests cover the event sheet data model, expressions, object metrics,
+input latching, the compiled runtime (including zero allocations per tick)
+and sheet history/dirty detection. CI runs all of them on every push to
+`main`, on Windows and Linux.
 
 <details>
 <summary><strong>Verifying visual or runtime fixes</strong></summary>
