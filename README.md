@@ -184,11 +184,16 @@ discards them.
   conditions (all must pass) and actions that run in order. Click a row to
   edit it, use `+ Add condition` / `+ Add action` to add rows and
   `+ Add event` for a new event; long rows wrap and the selected row is
-  outlined. The picker offers keyboard conditions, object position/size
-  conditions and actions, and every value is a number or an expression
-  (`TimeDelta`, `sin()`, object values such as `"Cube 1".width`, ...) with
-  live validation, autocomplete and the fx palette. Sheets are saved inside
-  the scene document, run in Play mode, and are read-only while playing.
+  outlined. The picker offers keyboard conditions, object position, size,
+  rotation and angle conditions (angle on an axis, facing another object,
+  angle between two rotations) and actions (set/rotate local or world/
+  match/look-at rotation, rotate toward an angle, put around, separate,
+  move), and every value is a number or an expression (`TimeDelta`,
+  `sin()`, `wrap180()`, `angleDiff()`, object values such as
+  `"Cube 1".width` or `"Cube 1".Yaw`, ...) with live validation,
+  autocomplete and the fx palette. Rotations are Euler degrees (X pitch,
+  Y yaw, Z roll), wrapped to [-180, 180). Sheets are saved inside the
+  scene document, run in Play mode, and are read-only while playing.
 
 ---
 
@@ -338,8 +343,10 @@ hierarchy, templates, undo/redo, camera input guards, image loading, and the
 light/shadow math. A second test binary guards renderer backend naming. The
 event tests cover the event sheet data model, expressions, object metrics,
 input latching, the compiled runtime (including zero allocations per tick)
-and sheet history/dirty detection. CI runs all of them on every push to
-`main`, on Windows and Linux.
+and sheet history/dirty detection. A separate angle test binary covers the
+shared rotation math (wrapping, Euler extraction, look-at, azimuth and
+elevation). CI runs all of them on every push to `main`, on Windows and
+Linux.
 
 <details>
 <summary><strong>Verifying visual or runtime fixes</strong></summary>
