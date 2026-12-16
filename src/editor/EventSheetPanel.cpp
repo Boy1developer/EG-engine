@@ -131,25 +131,53 @@ float EventSheetPanel::RowHeight() const
     return ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.y + 2.0F;
 }
 
-float EventSheetPanel::EventHeight(const Event& event, const float rowHeight) const
+namespace {
+
+// Number of wrapped lines ImGui will use for the text in the given width.
+int WrappedLines(const std::string& text, const float width)
 {
-    const std::size_t rows = (std::max)(event.conditions.size(), event.actions.size());
-    return kEventPadding + static_cast<float>(rows + 1) * rowHeight + 2.0F;
+    if (width <= 1.0F || text.empty())
+        return 1;
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str(), nullptr, false, width);
+    const float lineHeight = ImGui::GetTextLineHeight();
+    const int lines = lineHeight > 0.0F
+        ? static_cast<int>(std::round(size.y / lineHeight))
+        : 1;
+    return (std::max)(1, lines);
+}
+
+} // namespace
+
+float EventSheetPanel::EventHeight(const Event& event, const float rowHeight,
+                                   const float conditionWidth, const float actionWidth,
+                                   Scene& scene)
+{
+    const std::size_t rowCount = (std::max)(event.conditions.size(), event.actions.size());
+    int lines = 0;
+    for (std::size_t row = 0; row < rowCount; ++row) {
+        int conditionLines = 1;
+        int actionLines = 1;
+        if (row < event.conditions.size()) {
+            const Condition& condition = event.conditions[row];
+            conditionLines = WrappedLines(Row(scene, condition.id, condition).sentence,
+                                          conditionWidth);
+        }
+        if (row < event.actions.size()) {
+            const Action& action = event.actions[row];
+            actionLines =
+                WrappedLines(Row(scene, action.id, action).sentence, actionWidth);
+        }
+        lines += (std::max)(conditionLines, actionLines);
+    }
+    return kEventPadding + static_cast<float>(lines + 1) * rowHeight + 2.0F;
 }
 
 void EventSheetPanel::RebuildLayout(EventSheet& sheet, Scene& scene, const float usableWidth)
 {
-    const float rowHeight = RowHeight();
-    m_offsets.assign(sheet.events.size() + 1, 0.0F);
-    m_numbers.resize(sheet.events.size());
-    float total = 0.0F;
+    // Pass 1: build the cached sentences and find the widest text per column.
     float widestCondition = 0.0F;
     float widestAction = 0.0F;
-    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
-        Event& event = sheet.events[index];
-        m_offsets[index] = total;
-        m_numbers[index] = std::to_string(index + 1);
-        total += EventHeight(event, rowHeight) + 4.0F;
+    for (Event& event : sheet.events) {
         for (Condition& condition : event.conditions) {
             widestCondition = (std::max)(
                 widestCondition,
@@ -161,10 +189,9 @@ void EventSheetPanel::RebuildLayout(EventSheet& sheet, Scene& scene, const float
                 ImGui::CalcTextSize(Row(scene, action.id, action).sentence.c_str()).x);
         }
     }
-    m_offsets.back() = total;
     // Fit both columns to their widest text unless the user dragged the
     // splitter; a sheet that cannot fit either way is split toward its
-    // longer side and rows show the full sentence in a tooltip.
+    // longer side and rows wrap instead.
     if (!m_splitManual && usableWidth > 0.0F) {
         const float needed = widestCondition + widestAction + kColumnGap * 2.0F;
         if (needed <= usableWidth) {
@@ -174,6 +201,22 @@ void EventSheetPanel::RebuildLayout(EventSheet& sheet, Scene& scene, const float
             m_split = widestCondition >= widestAction ? 1.0F - kMinimumSplit : kMinimumSplit;
         }
     }
+
+    // Pass 2: heights, using the final column widths (wrapped rows grow).
+    const float rowHeight = RowHeight();
+    const float conditionWidth = usableWidth * m_split - kColumnGap;
+    const float actionWidth = usableWidth - conditionWidth - kColumnGap;
+    m_offsets.assign(sheet.events.size() + 1, 0.0F);
+    m_numbers.resize(sheet.events.size());
+    float total = 0.0F;
+    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        m_offsets[index] = total;
+        m_numbers[index] = std::to_string(index + 1);
+        total += EventHeight(sheet.events[index], rowHeight, conditionWidth, actionWidth,
+                             scene) +
+            4.0F;
+    }
+    m_offsets.back() = total;
 }
 
 void EventSheetPanel::RefreshSentences(Scene& scene)
@@ -278,6 +321,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     ImGui::BeginChild("##EventTable", ImVec2(0.0F, 0.0F));
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x - style.ScrollbarSize;
+    if (width != m_lastUsableWidth) {
+        m_lastUsableWidth = width;
+        m_layoutDirty = true; // wrapped row heights depend on the width
+    }
     if (m_layoutDirty) {
         RebuildLayout(sheet, scene, width - kNumberGutter);
         m_layoutDirty = false;
@@ -313,7 +360,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             break;
         Event& event = sheet.events[index];
         const float top = origin.y + m_offsets[index];
-        const float eventHeight = EventHeight(event, rowHeight);
         const bool selected = event.id == m_selectedEventId;
         const bool fired = context.firedEvents != nullptr &&
             std::find(context.firedEvents->begin(), context.firedEvents->end(), event.id) !=
@@ -323,6 +369,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         const float columnWidth = usable * m_split - kColumnGap;
         const float rightX = leftX + columnWidth + kColumnGap;
         const float rightWidth = usable - columnWidth - kColumnGap;
+        const float eventHeight =
+            EventHeight(event, rowHeight, columnWidth, rightWidth, scene);
 
         drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
                                 fired ? firedBackground
@@ -343,16 +391,28 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
 
         bool rowHovered = false;
+        float rowY = top + kEventPadding;
         for (std::size_t row = 0; row < rowCount; ++row) {
-            const float rowY = top + kEventPadding + static_cast<float>(row) * rowHeight;
+            const CachedRow* conditionRow = row < event.conditions.size()
+                ? &Row(scene, event.conditions[row].id, event.conditions[row])
+                : nullptr;
+            const CachedRow* actionRow = row < event.actions.size()
+                ? &Row(scene, event.actions[row].id, event.actions[row])
+                : nullptr;
+            const int conditionLines =
+                conditionRow != nullptr ? WrappedLines(conditionRow->sentence, columnWidth) : 1;
+            const int actionLines =
+                actionRow != nullptr ? WrappedLines(actionRow->sentence, rightWidth) : 1;
+            const float rowBlockHeight =
+                static_cast<float>((std::max)(conditionLines, actionLines)) * rowHeight;
             if (row < event.conditions.size()) {
                 Condition& condition = event.conditions[row];
-                const CachedRow& cached = Row(scene, condition.id, condition);
+                const CachedRow& cached = *conditionRow;
                 drawList->PushClipRect({leftX, rowY - 1.0F},
-                                       {leftX + columnWidth, rowY + rowHeight}, true);
-                drawList->AddText({leftX, rowY},
+                                       {leftX + columnWidth, rowY + rowBlockHeight}, true);
+                drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {leftX, rowY},
                                   event.enabled ? textColor : dimTextColor,
-                                  cached.sentence.c_str());
+                                  cached.sentence.c_str(), nullptr, columnWidth);
                 drawList->PopClipRect();
                 if (cached.Incomplete())
                     drawList->AddCircleFilled({leftX + columnWidth - 6.0F, rowY + 7.0F}, 3.5F,
@@ -363,14 +423,18 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 // event counts as empty space for the event context menu.
                 const float conditionWidth =
                     (std::min)(columnWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
-                ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowHeight));
+                ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowBlockHeight));
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
+                    m_selectedRowId = condition.id;
                     if (!context.readOnly)
                         m_picker.OpenForCondition(event.id, condition);
                 }
+                if (m_selectedRowId == condition.id)
+                    AddDashedRect(drawList, {leftX - 2.0F, rowY - 1.0F},
+                                  {leftX + columnWidth, rowY + rowBlockHeight}, accentColor);
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > conditionWidth)
@@ -395,12 +459,12 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             }
             if (row < event.actions.size()) {
                 Action& action = event.actions[row];
-                const CachedRow& cached = Row(scene, action.id, action);
+                const CachedRow& cached = *actionRow;
                 drawList->PushClipRect({rightX, rowY - 1.0F},
-                                       {rightX + rightWidth, rowY + rowHeight}, true);
-                drawList->AddText({rightX, rowY},
+                                       {rightX + rightWidth, rowY + rowBlockHeight}, true);
+                drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {rightX, rowY},
                                   event.enabled ? textColor : dimTextColor,
-                                  cached.sentence.c_str());
+                                  cached.sentence.c_str(), nullptr, rightWidth);
                 drawList->PopClipRect();
                 if (cached.Incomplete())
                     drawList->AddCircleFilled({rightX + rightWidth - 6.0F, rowY + 7.0F}, 3.5F,
@@ -409,14 +473,18 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 ImGui::SetCursorScreenPos({rightX, rowY});
                 const float actionWidth =
                     (std::min)(rightWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
-                ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowHeight));
+                ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowBlockHeight));
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
+                    m_selectedRowId = action.id;
                     if (!context.readOnly)
                         m_picker.OpenForAction(event.id, action);
                 }
+                if (m_selectedRowId == action.id)
+                    AddDashedRect(drawList, {rightX - 2.0F, rowY - 1.0F},
+                                  {rightX + rightWidth, rowY + rowBlockHeight}, accentColor);
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > actionWidth)
@@ -437,9 +505,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 }
                 ImGui::PopID();
             }
+            rowY += rowBlockHeight;
         }
 
-        const float addY = top + kEventPadding + static_cast<float>(rowCount) * rowHeight;
+        const float addY = rowY;
         drawList->AddText({leftX, addY}, accentColor, "+ Add condition");
         drawList->AddText({rightX, addY}, accentColor, "+ Add action");
         if (event.conditions.empty()) {
@@ -523,8 +592,11 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     ImGui::InvisibleButton("##columnSplit", ImVec2(4.0F, ImGui::GetWindowHeight()));
     if (ImGui::IsItemActive() && width > kNumberGutter) {
         m_splitManual = true;
+        const float previous = m_split;
         m_split = std::clamp(m_split + ImGui::GetIO().MouseDelta.x / (width - kNumberGutter),
                              kMinimumSplit, 1.0F - kMinimumSplit);
+        if (m_split != previous)
+            m_layoutDirty = true; // rows may wrap differently
     }
     if (ImGui::IsItemHovered() || ImGui::IsItemActive())
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);

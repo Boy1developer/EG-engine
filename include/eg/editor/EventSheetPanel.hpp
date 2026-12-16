@@ -70,7 +70,8 @@ private:
     };
 
     float RowHeight() const;
-    float EventHeight(const Event& event, float rowHeight) const;
+    float EventHeight(const Event& event, float rowHeight, float conditionWidth,
+                      float actionWidth, Scene& scene);
     void RebuildLayout(EventSheet& sheet, Scene& scene, float usableWidth);
     void RefreshSentences(Scene& scene);
     const CachedRow& Row(Scene& scene, std::uint64_t id, const Condition& condition);
@@ -79,8 +80,10 @@ private:
     void ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output);
 
     std::uint64_t m_selectedEventId = 0;
+    std::uint64_t m_selectedRowId = 0;
     float m_split = 0.5F;
     bool m_splitManual = false;
+    float m_lastUsableWidth = -1.0F;
     bool m_layoutDirty = true;
     std::vector<float> m_offsets; // one entry per event plus the total height
     std::vector<std::string> m_numbers; // precomputed gutter labels
