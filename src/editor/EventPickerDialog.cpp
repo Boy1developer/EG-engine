@@ -951,11 +951,20 @@ bool EventPickerDialog::DraftValid() const
         case ConditionKind::KeyReleased: return m_conditionDraft.key != KeyCode::None;
         case ConditionKind::ObjectNumber:
         case ConditionKind::ObjectDistance:
-            return m_conditionDraft.objectId != 0 && !m_conditionDraft.value.empty();
+            return m_conditionDraft.objectId != 0 && !m_conditionDraft.value.empty() &&
+                (m_conditionDraft.kind != ConditionKind::ObjectDistance ||
+                 m_conditionDraft.otherObjectId != 0);
         default: return false;
         }
     }
     if (m_actionDraft.objectId == 0)
+        return false;
+    if ((m_actionDraft.kind == ActionKind::PutAroundObject ||
+         m_actionDraft.kind == ActionKind::SeparateObjects) &&
+        m_actionDraft.otherObjectId == 0)
+        return false;
+    if (m_actionDraft.kind == ActionKind::SeparateObjects &&
+        m_actionDraft.otherObjectId == m_actionDraft.objectId)
         return false;
     return std::all_of(m_actionDraft.args.begin(), m_actionDraft.args.end(),
                        [](const std::string& argument) { return !argument.empty(); });

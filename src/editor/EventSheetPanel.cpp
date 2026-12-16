@@ -51,13 +51,17 @@ void AddDashedRect(ImDrawList* drawList, const ImVec2 minimum, const ImVec2 maxi
     segment({minimum.x, maximum.y}, {minimum.x, minimum.y});
 }
 
-bool Compiles(const std::string& text)
+bool Compiles(const std::string& text, const Scene& scene)
 {
     if (text.empty())
         return false;
     eg::CompiledExpression expression;
     eg::ExpressionError error;
-    return CompileExpression(text, {}, expression, &error);
+    if (!CompileExpression(text, {}, expression, &error))
+        return false;
+    return std::all_of(expression.code.begin(), expression.code.end(), [&scene](const ExprOp& op) {
+        return op.opcode != ExprOpCode::PushObject || scene.FindObject(op.object) != nullptr;
+    });
 }
 
 std::string ConditionIncompleteReason(const Condition& condition, const Scene& scene)
@@ -70,10 +74,12 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
         condition.kind == ConditionKind::ObjectDistance) {
         if (condition.objectId == 0)
             return "No object is selected.";
+        if (condition.kind == ConditionKind::ObjectDistance && condition.otherObjectId == 0)
+            return "No other object is selected.";
         if (condition.value.empty())
             return "The value to compare is empty.";
-        if (!Compiles(condition.value))
-            return "The value is not a valid expression.";
+        if (!Compiles(condition.value, scene))
+            return "The value is invalid or refers to a deleted object.";
         return {};
     }
     if (condition.kind != ConditionKind::AnyKeyPressed &&
@@ -98,8 +104,8 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
     for (const std::string& argument : action.args) {
         if (argument.empty())
             return "A value is empty.";
-        if (!Compiles(argument))
-            return "A value is not a valid expression.";
+        if (!Compiles(argument, scene))
+            return "A value is invalid or refers to a deleted object.";
     }
     return {};
 }
