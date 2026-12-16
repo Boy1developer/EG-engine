@@ -1,6 +1,7 @@
 #include <eg/engine/Expression.hpp>
 
 #include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <algorithm>
@@ -177,8 +178,8 @@ float ApplyFunction(const ExprFunction function, const float* args)
     case ExprFunction::Sin: return std::sin(args[0] * kDegreesToRadians);
     case ExprFunction::Cos: return std::cos(args[0] * kDegreesToRadians);
     case ExprFunction::Tan: return std::tan(args[0] * kDegreesToRadians);
-    case ExprFunction::Asin: return std::asin(std::clamp(args[0], -1.0F, 1.0F)) * kRadiansToDegrees;
-    case ExprFunction::Acos: return std::acos(std::clamp(args[0], -1.0F, 1.0F)) * kRadiansToDegrees;
+    case ExprFunction::Asin: return std::asin(SafeClamp(args[0], -1.0F, 1.0F)) * kRadiansToDegrees;
+    case ExprFunction::Acos: return std::acos(SafeClamp(args[0], -1.0F, 1.0F)) * kRadiansToDegrees;
     case ExprFunction::Atan: return std::atan(args[0]) * kRadiansToDegrees;
     case ExprFunction::Atan2: return std::atan2(args[0], args[1]) * kRadiansToDegrees;
     case ExprFunction::Floor: return std::floor(args[0]);
@@ -188,7 +189,7 @@ float ApplyFunction(const ExprFunction function, const float* args)
     case ExprFunction::Frac: return args[0] - std::trunc(args[0]);
     case ExprFunction::Min: return (std::min)(args[0], args[1]);
     case ExprFunction::Max: return (std::max)(args[0], args[1]);
-    case ExprFunction::Clamp: return std::clamp(args[0], args[1], args[2]);
+    case ExprFunction::Clamp: return SafeClamp(args[0], args[1], args[2]);
     case ExprFunction::Lerp: return args[0] + (args[1] - args[0]) * args[2];
     case ExprFunction::Mod: return std::fmod(args[0], args[1]);
     case ExprFunction::Deg: return args[0] * kRadiansToDegrees;
@@ -238,6 +239,8 @@ public:
             SetError("Expression is too deeply nested");
             return Fail(error);
         }
+        if (!m_error.empty())
+            return Fail(error);
         m_result.isConstant =
             m_result.code.size() == 1 && m_result.code[0].opcode == ExprOpCode::PushConstant;
         if (m_result.isConstant)
@@ -302,6 +305,11 @@ private:
             code.pop_back();
             const float left = code.back().constant;
             code.pop_back();
+            if ((opcode == ExprOpCode::Divide || opcode == ExprOpCode::Modulo) &&
+                std::abs(right) < 1.0e-12F) {
+                SetError("Division by zero");
+                return;
+            }
             ExprOp folded;
             folded.opcode = ExprOpCode::PushConstant;
             folded.constant = ApplyBinary(opcode, left, right);
@@ -332,6 +340,11 @@ private:
         bool allConstant = code.size() >= argumentCount;
         for (std::size_t index = 0; allConstant && index < argumentCount; ++index)
             allConstant = code[code.size() - 1 - index].opcode == ExprOpCode::PushConstant;
+        if (allConstant && function == ExprFunction::Mod &&
+            std::abs(code.back().constant) < 1.0e-12F) {
+            SetError("Division by zero");
+            return;
+        }
         if (allConstant) {
             float args[kMaxExpressionStackDepth]{};
             for (std::size_t index = 0; index < argumentCount; ++index) {
@@ -476,8 +489,12 @@ private:
         const std::string token(m_text.substr(start, m_position - start));
         char* end = nullptr;
         const float value = std::strtof(token.c_str(), &end);
-        if (end != token.c_str() + token.size() || !std::isfinite(value)) {
+        if (end != token.c_str() + token.size()) {
             SetError("Invalid number", start + 1);
+            return false;
+        }
+        if (!std::isfinite(value)) {
+            SetError("Number too large", start + 1);
             return false;
         }
         ExprOp op;
@@ -835,7 +852,14 @@ float EvaluateExpression(const ExprOp* const code, const std::size_t length,
         case ExprOpCode::Add: --depth; stack[depth - 1] += stack[depth]; break;
         case ExprOpCode::Subtract: --depth; stack[depth - 1] -= stack[depth]; break;
         case ExprOpCode::Multiply: --depth; stack[depth - 1] *= stack[depth]; break;
-        case ExprOpCode::Divide: --depth; stack[depth - 1] /= stack[depth]; break;
+        case ExprOpCode::Divide: {
+            --depth;
+            float quotient = 0.0F;
+            stack[depth - 1] = SafeDivide(stack[depth - 1], stack[depth], quotient)
+                ? quotient
+                : std::numeric_limits<float>::quiet_NaN();
+            break;
+        }
         case ExprOpCode::Modulo:
             --depth;
             stack[depth - 1] = std::fmod(stack[depth - 1], stack[depth]);
@@ -860,11 +884,11 @@ float EvaluateExpression(const ExprOp* const code, const std::size_t length,
             if (high < low)
                 std::swap(low, high);
             const float unit = RandomUnit(randomState);
-            const float value = op.opcode == ExprOpCode::RandomInt
-                ? low + std::floor(unit * (high - low + 1.0F))
-                : low + (high - low) * unit;
+            float value = low + (high - low) * unit;
+            if (op.opcode == ExprOpCode::RandomInt)
+                value = std::floor(low + unit * (high - low + 1.0F));
             --depth;
-            stack[depth - 1] = value;
+            stack[depth - 1] = SafeClamp(value, low, high);
             break;
         }
         default: break;

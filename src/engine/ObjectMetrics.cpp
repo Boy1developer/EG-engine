@@ -1,5 +1,7 @@
 #include <eg/engine/ObjectMetrics.hpp>
 
+#include <eg/engine/EventNumeric.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -19,9 +21,11 @@ float ApplyModify(const float current, const ModifyOp modify, const float value)
     case ModifyOp::Add: return current + value;
     case ModifyOp::Subtract: return current - value;
     case ModifyOp::Multiply: return current * value;
-    case ModifyOp::Divide:
-        return std::abs(value) <= 1.0e-12F ? std::numeric_limits<float>::quiet_NaN()
-                                           : current / value;
+    case ModifyOp::Divide: {
+        float result = 0.0F;
+        return SafeDivide(current, value, result) ? result
+                                                  : std::numeric_limits<float>::quiet_NaN();
+    }
     default: return current;
     }
 }
@@ -205,31 +209,30 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
     Transform& transform = object.transform;
     switch (property) {
     case ObjectProperty::PositionX:
-        transform.position.x = ApplyModify(transform.position.x, modify, value);
-        return std::isfinite(transform.position.x);
+        return CheckedWrite(transform.position.x,
+                            ApplyModify(transform.position.x, modify, value));
     case ObjectProperty::PositionY:
-        transform.position.y = ApplyModify(transform.position.y, modify, value);
-        return std::isfinite(transform.position.y);
+        return CheckedWrite(transform.position.y,
+                            ApplyModify(transform.position.y, modify, value));
     case ObjectProperty::PositionZ:
-        transform.position.z = ApplyModify(transform.position.z, modify, value);
-        return std::isfinite(transform.position.z);
+        return CheckedWrite(transform.position.z,
+                            ApplyModify(transform.position.z, modify, value));
     case ObjectProperty::Scale:
-        transform.scale = {
-            ApplyModify(transform.scale.x, modify, value),
-            ApplyModify(transform.scale.y, modify, value),
-            ApplyModify(transform.scale.z, modify, value),
-        };
-        return std::isfinite(transform.scale.x) && std::isfinite(transform.scale.y) &&
-            std::isfinite(transform.scale.z);
+        return CheckedWrite(transform.scale,
+                            Vec3{
+                                ApplyModify(transform.scale.x, modify, value),
+                                ApplyModify(transform.scale.y, modify, value),
+                                ApplyModify(transform.scale.z, modify, value),
+                            });
     case ObjectProperty::ScaleX:
-        transform.scale.x = ApplyModify(transform.scale.x, modify, value);
-        return std::isfinite(transform.scale.x);
+        return CheckedWrite(transform.scale.x,
+                            ApplyModify(transform.scale.x, modify, value));
     case ObjectProperty::ScaleY:
-        transform.scale.y = ApplyModify(transform.scale.y, modify, value);
-        return std::isfinite(transform.scale.y);
+        return CheckedWrite(transform.scale.y,
+                            ApplyModify(transform.scale.y, modify, value));
     case ObjectProperty::ScaleZ:
-        transform.scale.z = ApplyModify(transform.scale.z, modify, value);
-        return std::isfinite(transform.scale.z);
+        return CheckedWrite(transform.scale.z,
+                            ApplyModify(transform.scale.z, modify, value));
     case ObjectProperty::Width:
     case ObjectProperty::Height:
     case ObjectProperty::Depth: {
@@ -252,8 +255,7 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
         if (!std::isfinite(target))
             return false;
         const float sign = scale < 0.0F ? -1.0F : 1.0F;
-        scale = sign * target / extent;
-        return std::isfinite(scale);
+        return CheckedWrite(scale, sign * target / extent);
     }
     default: break;
     }
@@ -264,18 +266,18 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
     switch (property) {
     case ObjectProperty::CenterX: {
         const float target = ApplyModify(bounds.center.x, modify, value);
-        transform.position.x += target - bounds.center.x;
-        return std::isfinite(transform.position.x);
+        return CheckedWrite(transform.position.x,
+                            transform.position.x + (target - bounds.center.x));
     }
     case ObjectProperty::CenterY: {
         const float target = ApplyModify(bounds.center.y, modify, value);
-        transform.position.y += target - bounds.center.y;
-        return std::isfinite(transform.position.y);
+        return CheckedWrite(transform.position.y,
+                            transform.position.y + (target - bounds.center.y));
     }
     case ObjectProperty::CenterZ: {
         const float target = ApplyModify(bounds.center.z, modify, value);
-        transform.position.z += target - bounds.center.z;
-        return std::isfinite(transform.position.z);
+        return CheckedWrite(transform.position.z,
+                            transform.position.z + (target - bounds.center.z));
     }
     default:
         // Bounds positions are read-only: writing them has no direct

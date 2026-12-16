@@ -1,6 +1,7 @@
 #include <eg/engine/EventRuntime.hpp>
 
 #include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventNumeric.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -86,19 +87,7 @@ float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectPro
 
 bool CompareValues(const float left, const float right, const CompareOp op)
 {
-    switch (op) {
-    case CompareOp::Equal: {
-        const float largest = (std::max)(std::abs(left), std::abs(right));
-        const float scale = largest > 1.0F ? largest : 1.0F;
-        return std::abs(left - right) <= 1.0e-5F * scale;
-    }
-    case CompareOp::NotEqual: return !CompareValues(left, right, CompareOp::Equal);
-    case CompareOp::Less: return left < right;
-    case CompareOp::Greater: return left > right;
-    case CompareOp::LessEqual: return left <= right;
-    case CompareOp::GreaterEqual: return left >= right;
-    default: return false;
-    }
+    return Compare(left, op, right);
 }
 
 Vec3 DirectionFromAngles(const float azimuthDegrees, const float elevationDegrees)
@@ -391,20 +380,29 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
         const float squared = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
         if (condition.constantValue) {
             const float constant = condition.constant;
-            const bool nonNegative = constant >= 0.0F;
-            const float constantSquared = constant * constant;
-            switch (condition.compare) {
-            case CompareOp::Less: result = nonNegative && squared < constantSquared; break;
-            case CompareOp::Greater: result = !nonNegative || squared > constantSquared; break;
-            case CompareOp::LessEqual: result = nonNegative && squared <= constantSquared; break;
-            case CompareOp::GreaterEqual: result = !nonNegative || squared >= constantSquared; break;
-            case CompareOp::Equal:
-                result = CompareValues(std::sqrt(squared), constant, CompareOp::Equal);
-                break;
-            case CompareOp::NotEqual:
-                result = !CompareValues(std::sqrt(squared), constant, CompareOp::Equal);
-                break;
-            default: break;
+            if (!std::isfinite(constant)) {
+                // An invalid constant never satisfies a condition.
+                result = false;
+            } else if (constant < 0.0F) {
+                // Distance is never negative, so the answer is exact.
+                result = condition.compare == CompareOp::Greater ||
+                    condition.compare == CompareOp::GreaterEqual ||
+                    condition.compare == CompareOp::NotEqual;
+            } else {
+                const float constantSquared = constant * constant;
+                switch (condition.compare) {
+                case CompareOp::Less: result = squared < constantSquared; break;
+                case CompareOp::Greater: result = squared > constantSquared; break;
+                case CompareOp::LessEqual: result = squared <= constantSquared; break;
+                case CompareOp::GreaterEqual: result = squared >= constantSquared; break;
+                case CompareOp::Equal:
+                    result = Compare(std::sqrt(squared), CompareOp::Equal, constant);
+                    break;
+                case CompareOp::NotEqual:
+                    result = Compare(std::sqrt(squared), CompareOp::NotEqual, constant);
+                    break;
+                default: break;
+                }
             }
         } else {
             result = CompareValues(std::sqrt(squared), EvaluateValue(condition.value, context),
@@ -460,7 +458,10 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        object.transform.position = position;
+        if (!CheckedWrite(object.transform.position, position)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }
@@ -476,9 +477,15 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::UnsupportedWrite);
             return;
         }
-        object.transform.position.x += target.x - derived.center.x;
-        object.transform.position.y += target.y - derived.center.y;
-        object.transform.position.z += target.z - derived.center.z;
+        const Vec3 newPosition{
+            object.transform.position.x + (target.x - derived.center.x),
+            object.transform.position.y + (target.y - derived.center.y),
+            object.transform.position.z + (target.z - derived.center.z),
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }
@@ -508,7 +515,10 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        object.transform.scale = scale;
+        if (!CheckedWrite(object.transform.scale, scale)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }
@@ -535,9 +545,15 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             otherBounds.center.y + direction.y * distance,
             otherBounds.center.z + direction.z * distance,
         };
-        object.transform.position.x += target.x - selfBounds.center.x;
-        object.transform.position.y += target.y - selfBounds.center.y;
-        object.transform.position.z += target.z - selfBounds.center.z;
+        const Vec3 newPosition{
+            object.transform.position.x + (target.x - selfBounds.center.x),
+            object.transform.position.y + (target.y - selfBounds.center.y),
+            object.transform.position.z + (target.z - selfBounds.center.z),
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }
@@ -563,9 +579,15 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             base.y + direction.y * distance,
             base.z + direction.z * distance,
         };
-        object.transform.position.x += target.x - selfBounds.center.x;
-        object.transform.position.y += target.y - selfBounds.center.y;
-        object.transform.position.z += target.z - selfBounds.center.z;
+        const Vec3 newPosition{
+            object.transform.position.x + (target.x - selfBounds.center.x),
+            object.transform.position.y + (target.y - selfBounds.center.y),
+            object.transform.position.z + (target.z - selfBounds.center.z),
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }
@@ -606,12 +628,17 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             direction = selfBounds.center.y < otherBounds.center.y ? -1.0F : 1.0F;
         else
             direction = selfBounds.center.z < otherBounds.center.z ? -1.0F : 1.0F;
+        Vec3 newPosition = object.transform.position;
         if (axis == 0)
-            object.transform.position.x += direction * penetration;
+            newPosition.x += direction * penetration;
         else if (axis == 1)
-            object.transform.position.y += direction * penetration;
+            newPosition.y += direction * penetration;
         else
-            object.transform.position.z += direction * penetration;
+            newPosition.z += direction * penetration;
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }
@@ -627,9 +654,15 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         if (action.localAxis == 1) axis = {0.0F, 1.0F, 0.0F};
         else if (action.localAxis == 2) axis = {0.0F, 0.0F, 1.0F};
         const Vec3 worldAxis = RotateVector(selfBounds.rotation, axis);
-        object.transform.position.x += worldAxis.x * distance;
-        object.transform.position.y += worldAxis.y * distance;
-        object.transform.position.z += worldAxis.z * distance;
+        const Vec3 newPosition{
+            object.transform.position.x + worldAxis.x * distance,
+            object.transform.position.y + worldAxis.y * distance,
+            object.transform.position.z + worldAxis.z * distance,
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
         invalidate();
         break;
     }

@@ -1,6 +1,7 @@
 #include <eg/editor/EditorHistory.hpp>
 
 #include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Expression.hpp>
@@ -598,6 +599,16 @@ void TestExpressions()
           "an unknown property is reported by name");
     Check(errorOf("sin(1, 2)").find(")") != std::string::npos,
           "too many arguments are reported");
+    Check(errorOf("1/0").find("Division by zero") != std::string::npos,
+          "a constant division by zero is a parse error");
+    Check(errorOf("0/0").find("Division by zero") != std::string::npos,
+          "0/0 is a parse error");
+    Check(errorOf("5 % 0").find("Division by zero") != std::string::npos,
+          "a constant modulo by zero is a parse error");
+    Check(errorOf("mod(1, 0)").find("Division by zero") != std::string::npos,
+          "mod by a constant zero is a parse error");
+    Check(errorOf("1e999").find("too large") != std::string::npos,
+          "an overflowing literal is reported as too large");
     Check(errorOf("obj(1).depthrp").find("did you mean 'Depth'") != std::string::npos,
           "an unknown property suggests the closest one");
     Check(errorOf("timedelt").find("did you mean 'TimeDelta'") != std::string::npos,
@@ -628,8 +639,8 @@ void TestExpressions()
         Check(true, "garbage input returns without crashing");
     }
 
-    const float notANumber = EvaluateText("0 / 0");
-    Check(std::isnan(notANumber), "0/0 evaluates to NaN instead of crashing");
+    const float notANumber = EvaluateText("sqrt(-1)");
+    Check(std::isnan(notANumber), "an invalid function result is NaN instead of crashing");
 }
 
 void TestExpressionNames()
@@ -1351,6 +1362,153 @@ void TestEventSheetInvariants()
     }
 }
 
+void TestNumericPolicy()
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float infinity = std::numeric_limits<float>::infinity();
+
+    Check(NearlyEqual(eg::SafeClamp(5.0F, 10.0F, 0.0F), 5.0F),
+          "reversed clamp bounds are swapped");
+    Check(NearlyEqual(eg::SafeClamp(-5.0F, 10.0F, 0.0F), 0.0F),
+          "a value below the swapped range clamps to the minimum");
+    Check(NearlyEqual(eg::SafeClamp(15.0F, 10.0F, 0.0F), 10.0F),
+          "a value above the swapped range clamps to the maximum");
+    Check(std::isnan(eg::SafeClamp(nan, 0.0F, 1.0F)), "clamping NaN stays NaN");
+    Check(std::isnan(eg::SafeClamp(0.5F, nan, 1.0F)), "a NaN bound makes the result NaN");
+    Check(std::isnan(eg::SafeClamp(0.5F, 0.0F, infinity)),
+          "an infinite bound makes the result NaN");
+
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::CompareOp::Count); ++index) {
+        const auto op = static_cast<eg::CompareOp>(index);
+        Check(!eg::Compare(nan, op, 1.0F), "NaN never satisfies a comparison");
+        Check(!eg::Compare(1.0F, op, nan), "NaN on the right never satisfies a comparison");
+    }
+    Check(eg::Compare(1.0F, eg::CompareOp::Equal, 1.0F + 1.0e-6F),
+          "equality uses the relative tolerance");
+
+    float result = 0.0F;
+    Check(!eg::SafeDivide(1.0F, 0.0F, result), "dividing by zero is refused");
+    Check(!eg::SafeDivide(1.0F, -0.0F, result), "dividing by negative zero is refused");
+    Check(!eg::SafeDivide(1.0F, 1.0e-20F, result), "a near-zero divisor is refused");
+    Check(eg::SafeDivide(6.0F, 3.0F, result) && NearlyEqual(result, 2.0F),
+          "a valid division returns its result");
+
+    float target = 7.0F;
+    Check(!eg::CheckedWrite(target, nan) && target == 7.0F, "a NaN write is refused");
+    Check(!eg::CheckedWrite(target, infinity) && target == 7.0F,
+          "an infinite write is refused");
+    Check(!eg::CheckedWrite(target, 1.0e8F) && target == 7.0F,
+          "an oversized write is refused");
+    Check(eg::CheckedWrite(target, 5.0F) && target == 5.0F, "a valid write is applied");
+
+    Check(std::isnan(EvaluateText("sqrt(-1)")), "sqrt of a negative is NaN, not a crash");
+    Check(std::isinf(EvaluateText("ln(0)")), "ln(0) is infinite, not a crash");
+    Check(NearlyEqual(EvaluateText("asin(2)"), 90.0F), "asin clamps its argument");
+    Check(std::isinf(EvaluateText("pow(0, -1)")), "pow overflow is infinite, not a crash");
+    Check(NearlyEqual(EvaluateText("clamp(5, 10, 0)"), 5.0F),
+          "expression clamp swaps reversed bounds");
+    Check(std::isnan(EvaluateText("clamp(1, 0, sqrt(-1))")),
+          "expression clamp with a NaN bound stays NaN");
+    Check(std::isnan(EvaluateText("sqrt(-1) / 2")), "a NaN propagates through arithmetic");
+
+    // Every modification against hostile operands either writes a finite,
+    // bounded transform or leaves it bit-identical.
+    for (std::size_t opIndex = 0; opIndex < static_cast<std::size_t>(eg::ModifyOp::Count);
+         ++opIndex) {
+        const auto modify = static_cast<eg::ModifyOp>(opIndex);
+        for (const char* operand : {"0", "-0", "1e-20", "1", "sqrt(-1)", "1e30 * 1e30"}) {
+            const float value = EvaluateText(operand);
+            for (std::size_t propertyIndex = 0;
+                 propertyIndex < static_cast<std::size_t>(eg::ObjectProperty::Count);
+                 ++propertyIndex) {
+                const auto property = static_cast<eg::ObjectProperty>(propertyIndex);
+                eg::SceneObject object;
+                object.type = eg::ObjectType::Cube;
+                object.transform.position = {1.5F, -2.0F, 3.5F};
+                object.transform.scale = {2.0F, 3.0F, 4.0F};
+                const eg::Vec3 position = object.transform.position;
+                const eg::Vec3 scale = object.transform.scale;
+                const bool written = eg::WriteObjectProperty(object, property, modify, value, {});
+                if (!written) {
+                    Check(object.transform.position == position &&
+                              object.transform.scale == scale,
+                          "a rejected write leaves the transform untouched");
+                } else {
+                    const eg::Vec3& writtenPosition = object.transform.position;
+                    const eg::Vec3& writtenScale = object.transform.scale;
+                    Check(std::isfinite(writtenPosition.x) &&
+                              std::isfinite(writtenPosition.y) &&
+                              std::isfinite(writtenPosition.z) &&
+                              std::isfinite(writtenScale.x) && std::isfinite(writtenScale.y) &&
+                              std::isfinite(writtenScale.z) &&
+                              std::abs(writtenPosition.x) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenPosition.y) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenPosition.z) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenScale.x) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenScale.y) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenScale.z) <= eg::kMaximumTransformValue,
+                          "an accepted write stays finite and bounded");
+                }
+            }
+        }
+    }
+}
+
+void TestDistanceConditionWithInvalidConstant()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::CompareOp::Count); ++index) {
+        const auto op = static_cast<eg::CompareOp>(index);
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(second)->transform.position = {3.0F, 4.0F, 0.0F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectDistance;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        condition->compare = op;
+        condition->value = "sqrt(-1)"; // NaN constant
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = first;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 5; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(first)->transform.position.y, 0.0F),
+              "a NaN distance constant never satisfies any comparison");
+    }
+    {
+        // A finite negative constant is decided without the squared path.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(second)->transform.position = {3.0F, 4.0F, 0.0F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectDistance;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        condition->compare = eg::CompareOp::Greater;
+        condition->value = "-1";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = first;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(first)->transform.position.y, 1.0F),
+              "a distance greater than a negative constant is always true");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1371,6 +1529,8 @@ int main()
     TestEventRuntime();
     TestEventHistory();
     TestEventSheetInvariants();
+    TestNumericPolicy();
+    TestDistanceConditionWithInvalidConstant();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
