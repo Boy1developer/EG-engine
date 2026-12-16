@@ -132,6 +132,7 @@ void EventSheetPanel::Reset()
     m_nameSignature = 0;
     m_selectedEventId = 0;
     m_pending = PendingEdit{};
+    m_picker.Close();
 }
 
 float EventSheetPanel::RowHeight() const

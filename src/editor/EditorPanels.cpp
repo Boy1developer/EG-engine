@@ -1396,7 +1396,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     const float rightButtonsWidth = kAddLightWidth + kToggleWidth * 2.0F + toolbarSpacing * 2.0F;
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
-        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
+        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen &&
+        !m_eventSheetPanel.IsPickerOpen();
     // repeat=false: holding a shortcut key must not fire the action over
     // and over (each save rewrites the file and appends a console line).
     const bool saveShortcut =

@@ -37,6 +37,7 @@ public:
     // Drops layout/sentence caches after an external sheet change (undo,
     // scene switch, load).
     void Reset();
+    bool IsPickerOpen() const { return m_picker.IsOpen(); }
 
 private:
     struct CachedRow {
