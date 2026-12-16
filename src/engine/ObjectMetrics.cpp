@@ -198,9 +198,11 @@ bool ReadObjectProperty(const SceneObject& object, const ObjectProperty property
     }
 }
 
-bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
-                         const ModifyOp modify, const float value,
-                         const BoundsProvider& provider)
+namespace {
+
+bool ModifyProperty(SceneObject& object, const ObjectProperty property,
+                    const ModifyOp modify, const float value,
+                    const BoundsProvider& provider)
 {
     Transform& transform = object.transform;
     switch (property) {
@@ -282,6 +284,20 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
         // transform meaning, so the action is skipped.
         return false;
     }
+}
+
+} // namespace
+
+bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
+                         const ModifyOp modify, const float value,
+                         const BoundsProvider& provider)
+{
+    // Work on a copy of the transform so a rejected write changes nothing.
+    const Transform original = object.transform;
+    if (ModifyProperty(object, property, modify, value, provider))
+        return true;
+    object.transform = original;
+    return false;
 }
 
 bool DistanceSquaredBetween(const SceneObject& first, const SceneObject& second,
