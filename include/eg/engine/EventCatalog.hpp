@@ -33,6 +33,10 @@ std::optional<ConditionKind> ConditionKindFromString(std::string_view name);
 std::optional<ActionKind> ActionKindFromString(std::string_view name);
 std::optional<KeyCode> KeyCodeFromString(std::string_view name);
 
+// Number of expression arguments an action kind takes. Single source of
+// truth for the runtime compiler and the editor picker.
+std::size_t ActionArgumentCount(ActionKind kind);
+
 // Human-readable text for the sheet table and pickers.
 std::string_view ObjectPropertyLabel(ObjectProperty property);
 std::string_view CompareOpWords(CompareOp op);

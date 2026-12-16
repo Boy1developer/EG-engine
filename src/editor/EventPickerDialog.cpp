@@ -759,19 +759,7 @@ void EventPickerDialog::StartObjectItemAction(const ObjectProperty property,
     m_actionDraft.objectId = m_objectId;
     m_actionDraft.property = property;
     m_actionKind = kind;
-    std::size_t argumentCount = 1;
-    switch (kind) {
-    case ActionKind::SetPosition:
-    case ActionKind::SetCenterPosition:
-    case ActionKind::SetSize:
-    case ActionKind::SetScale:
-    case ActionKind::PutAroundObject:
-        argumentCount = 3;
-        break;
-    case ActionKind::PutAroundPosition: argumentCount = 6; break;
-    case ActionKind::SeparateObjects: argumentCount = 0; break;
-    default: argumentCount = 1; break;
-    }
+    const std::size_t argumentCount = ActionArgumentCount(kind);
     m_actionDraft.args.assign(argumentCount, std::string{});
     OpenParameters(Page::ObjectItems);
 }

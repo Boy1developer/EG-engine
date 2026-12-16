@@ -1588,6 +1588,28 @@ void TestObjectIdsAreNotReused()
           "without the stored counter the deleted id is reused (documented limitation)");
 }
 
+void TestActionArgumentCounts()
+{
+    using eg::ActionKind;
+    Check(eg::ActionArgumentCount(ActionKind::ObjectNumber) == 1, "object number takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::SetPosition) == 3, "set position takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::SetCenterPosition) == 3,
+          "set center takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::SetSize) == 3, "set size takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::SetScale) == 3, "set scale takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::PutAroundObject) == 3,
+          "put around object takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::PutAroundPosition) == 6,
+          "put around position takes six args");
+    Check(eg::ActionArgumentCount(ActionKind::SeparateObjects) == 0,
+          "separate objects takes no args");
+    Check(eg::ActionArgumentCount(ActionKind::MoveLocal) == 1, "move local takes one arg");
+    for (std::size_t index = 0; index < static_cast<std::size_t>(ActionKind::Count); ++index)
+        Check(eg::ActionArgumentCount(static_cast<ActionKind>(index)) <=
+                  eg::EventSheet::MaxArgsPerAction,
+              "every kind fits the argument limit");
+}
+
 } // namespace
 
 int main()
@@ -1608,6 +1630,7 @@ int main()
     TestEventRuntime();
     TestEventHistory();
     TestEventSheetInvariants();
+    TestActionArgumentCounts();
     TestNumericPolicy();
     TestDistanceConditionWithInvalidConstant();
     TestObjectIdsAreNotReused();

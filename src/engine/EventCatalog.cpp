@@ -108,6 +108,22 @@ std::optional<KeyCode> KeyCodeFromString(const std::string_view name)
     return EnumFromName<KeyCode>(name, kKeyCodeNames);
 }
 
+std::size_t ActionArgumentCount(const ActionKind kind)
+{
+    switch (kind) {
+    case ActionKind::ObjectNumber: return 1;
+    case ActionKind::SetPosition:
+    case ActionKind::SetCenterPosition:
+    case ActionKind::SetSize:
+    case ActionKind::SetScale:
+    case ActionKind::PutAroundObject: return 3;
+    case ActionKind::PutAroundPosition: return 6;
+    case ActionKind::SeparateObjects: return 0;
+    case ActionKind::MoveLocal: return 1;
+    default: return 0;
+    }
+}
+
 std::span<const EventCatalogItem> ObjectConditionItems() { return kNoItems; }
 std::span<const EventCatalogItem> ObjectActionItems() { return kNoItems; }
 std::span<const EventCatalogItem> GlobalConditionItems() { return kNoItems; }
