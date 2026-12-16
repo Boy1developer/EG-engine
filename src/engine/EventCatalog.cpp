@@ -1,5 +1,6 @@
 #include <eg/engine/EventCatalog.hpp>
 
+#include <eg/engine/Expression.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <array>
@@ -146,17 +147,17 @@ std::string ObjectName(const Scene& scene, const std::uint64_t id)
     return object == nullptr ? std::string("(missing object)") : "\"" + object->name + "\"";
 }
 
-std::string Argument(const Action& action, const std::size_t index)
+std::string Argument(const Scene& scene, const Action& action, const std::size_t index)
 {
     if (index >= action.args.size() || action.args[index].empty())
         return "?";
-    return action.args[index];
+    return ToDisplayForm(action.args[index], scene);
 }
 
-std::string VectorText(const Action& action, const std::size_t first)
+std::string VectorText(const Scene& scene, const Action& action, const std::size_t first)
 {
-    return "(" + Argument(action, first) + ", " + Argument(action, first + 1) + ", " +
-        Argument(action, first + 2) + ")";
+    return "(" + Argument(scene, action, first) + ", " + Argument(scene, action, first + 1) +
+        ", " + Argument(scene, action, first + 2) + ")";
 }
 
 } // namespace
@@ -180,13 +181,13 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
         sentence += std::string(ObjectPropertyLabel(condition.property)) + " of " +
             ObjectName(scene, condition.objectId) + " " +
             std::string(CompareOpWords(condition.compare)) + " " +
-            (condition.value.empty() ? "?" : condition.value);
+            (condition.value.empty() ? "?" : ToDisplayForm(condition.value, scene));
         break;
     case ConditionKind::ObjectDistance:
         sentence += "Distance between " + ObjectName(scene, condition.objectId) + " and " +
             ObjectName(scene, condition.otherObjectId) + " " +
             std::string(CompareOpWords(condition.compare)) + " " +
-            (condition.value.empty() ? "?" : condition.value);
+            (condition.value.empty() ? "?" : ToDisplayForm(condition.value, scene));
         break;
     default: sentence += "Unknown condition"; break;
     }
@@ -200,30 +201,30 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     case ActionKind::ObjectNumber: {
         const std::string property = std::string(ObjectPropertyLabel(action.property)) + " of " + name;
         switch (action.modify) {
-        case ModifyOp::Set: return "Set " + property + " to " + Argument(action, 0);
-        case ModifyOp::Add: return "Add " + Argument(action, 0) + " to " + property;
-        case ModifyOp::Subtract: return "Subtract " + Argument(action, 0) + " from " + property;
-        case ModifyOp::Multiply: return "Multiply " + property + " by " + Argument(action, 0);
-        case ModifyOp::Divide: return "Divide " + property + " by " + Argument(action, 0);
+        case ModifyOp::Set: return "Set " + property + " to " + Argument(scene, action, 0);
+        case ModifyOp::Add: return "Add " + Argument(scene, action, 0) + " to " + property;
+        case ModifyOp::Subtract: return "Subtract " + Argument(scene, action, 0) + " from " + property;
+        case ModifyOp::Multiply: return "Multiply " + property + " by " + Argument(scene, action, 0);
+        case ModifyOp::Divide: return "Divide " + property + " by " + Argument(scene, action, 0);
         default: return property;
         }
     }
     case ActionKind::SetPosition:
-        return "Set position of " + name + " to " + VectorText(action, 0);
+        return "Set position of " + name + " to " + VectorText(scene, action, 0);
     case ActionKind::SetCenterPosition:
-        return "Set center position of " + name + " to " + VectorText(action, 0);
+        return "Set center position of " + name + " to " + VectorText(scene, action, 0);
     case ActionKind::SetSize:
-        return "Set size of " + name + " to " + VectorText(action, 0);
+        return "Set size of " + name + " to " + VectorText(scene, action, 0);
     case ActionKind::SetScale:
-        return "Set scale of " + name + " to " + VectorText(action, 0);
+        return "Set scale of " + name + " to " + VectorText(scene, action, 0);
     case ActionKind::PutAroundObject:
         return "Put " + name + " around " + ObjectName(scene, action.otherObjectId) +
-            " (distance " + Argument(action, 0) + ", azimuth " + Argument(action, 1) +
-            ", elevation " + Argument(action, 2) + ")";
+            " (distance " + Argument(scene, action, 0) + ", azimuth " + Argument(scene, action, 1) +
+            ", elevation " + Argument(scene, action, 2) + ")";
     case ActionKind::PutAroundPosition:
-        return "Put " + name + " around position " + VectorText(action, 0) + " (distance " +
-            Argument(action, 3) + ", azimuth " + Argument(action, 4) + ", elevation " +
-            Argument(action, 5) + ")";
+        return "Put " + name + " around position " + VectorText(scene, action, 0) + " (distance " +
+            Argument(scene, action, 3) + ", azimuth " + Argument(scene, action, 4) + ", elevation " +
+            Argument(scene, action, 5) + ")";
     case ActionKind::SeparateObjects:
         return "Separate " + name + " from " + ObjectName(scene, action.otherObjectId);
     case ActionKind::MoveLocal: {
@@ -231,7 +232,7 @@ std::string DescribeAction(const Scene& scene, const Action& action)
             : action.localAxis == 2                         ? "Forward (+Z)"
                                                            : "Right (+X)";
         return "Move " + name + " along local " + std::string(axis) + " by " +
-            Argument(action, 0);
+            Argument(scene, action, 0);
     }
     default: return "Unknown action";
     }
