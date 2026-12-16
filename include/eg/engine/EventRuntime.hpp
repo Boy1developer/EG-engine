@@ -52,6 +52,13 @@ enum class ActionOp : std::uint8_t {
     PutAroundPosition,
     SeparateObjects,
     MoveLocal,
+    SetRotation,
+    RotateLocal,
+    RotateWorld,
+    MatchRotation,
+    LookAtObject,
+    LookAtPosition,
+    RotateTowardAngle,
     Count,
 };
 

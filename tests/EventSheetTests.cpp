@@ -1,5 +1,6 @@
 #include <eg/editor/EditorHistory.hpp>
 
+#include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/EventRuntime.hpp>
@@ -1196,6 +1197,11 @@ void TestEventRuntime()
         fixture.action->modify = eg::ModifyOp::Add;
         fixture.action->args = {"TimeDelta * 2"};
 
+        eg::Action* rotate = scene.Events().AddAction(fixture.event->id);
+        rotate->kind = eg::ActionKind::RotateLocal;
+        rotate->objectId = cubeId;
+        rotate->localAxis = 1;
+        rotate->args = {"TimeDelta * 45"};
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
@@ -1654,6 +1660,162 @@ void TestRotationProperties()
           "Roll is an expression alias for rotation Z");
 }
 
+void TestAngleActions()
+{
+    const auto forwardOf = [](const eg::SceneObject& object) {
+        return eg::RotateVector(eg::RotationMatrix(object.transform.rotation),
+                                {0.0F, 0.0F, 1.0F});
+    };
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetRotation;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"10", "190", "-30"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 rotation = scene.FindObject(cubeId)->transform.rotation;
+        Check(NearlyEqual(rotation.x, 10.0F) && NearlyEqual(rotation.y, -170.0F) &&
+                  NearlyEqual(rotation.z, -30.0F),
+              "set rotation stores wrapped Euler angles");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {20.0F, 30.0F, 10.0F};
+        const eg::Vec3 beforeUp = eg::RotateVector(
+            eg::RotationMatrix(scene.FindObject(cubeId)->transform.rotation),
+            {0.0F, 1.0F, 0.0F});
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::RotateLocal;
+        fixture.action->objectId = cubeId;
+        fixture.action->localAxis = 1;
+        fixture.action->args = {"45"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 afterUp = eg::RotateVector(
+            eg::RotationMatrix(scene.FindObject(cubeId)->transform.rotation),
+            {0.0F, 1.0F, 0.0F});
+        Check(NearlyEqual(beforeUp.x, afterUp.x) && NearlyEqual(beforeUp.y, afterUp.y) &&
+                  NearlyEqual(beforeUp.z, afterUp.z),
+              "a local rotation keeps the object's own axis fixed");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {20.0F, 30.0F, 10.0F};
+        const eg::Vec3 beforeForward = forwardOf(*scene.FindObject(cubeId));
+        const eg::Vec3 expected =
+            eg::RotateVector(eg::AxisRotation(1, 90.0F), beforeForward);
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::RotateWorld;
+        fixture.action->objectId = cubeId;
+        fixture.action->localAxis = 1;
+        fixture.action->args = {"90"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(eg::AngleBetweenDirections(expected, forwardOf(*scene.FindObject(cubeId))) <=
+                  0.01F,
+              "a world rotation applies after the object's rotation");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.rotation = {70.0F, -80.0F, 190.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::MatchRotation;
+        fixture.action->objectId = cubeId;
+        fixture.action->otherObjectId = sphereId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 rotation = scene.FindObject(cubeId)->transform.rotation;
+        Check(NearlyEqual(rotation.x, 70.0F) && NearlyEqual(rotation.y, -80.0F) &&
+                  NearlyEqual(rotation.z, -170.0F),
+              "match rotation copies the other object's wrapped rotation");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.position = {10.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::LookAtObject;
+        fixture.action->objectId = cubeId;
+        fixture.action->otherObjectId = sphereId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(eg::AngleBetweenDirections(forwardOf(*scene.FindObject(cubeId)),
+                                         {1.0F, 0.0F, 0.0F}) <= 0.1F,
+              "look at object points local forward at it");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::LookAtPosition;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"0", "5", "0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(eg::AngleBetweenDirections(forwardOf(*scene.FindObject(cubeId)),
+                                         {0.0F, 1.0F, 0.0F}) <= 0.1F,
+              "look at position points local forward at the target");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {0.0F, 170.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::RotateTowardAngle;
+        fixture.action->objectId = cubeId;
+        fixture.action->localAxis = 1;
+        fixture.action->args = {"-170", "15"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.rotation.y, -175.0F),
+              "rotate toward angle steps across the seam");
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.rotation.y, -170.0F),
+              "rotate toward angle never overshoots");
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.rotation.y, -170.0F),
+              "rotate toward angle stays at the target");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {5.0F, 6.0F, 7.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetRotation;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"sqrt(-1)", "0", "0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 rotation = scene.FindObject(cubeId)->transform.rotation;
+        Check(NearlyEqual(rotation.x, 5.0F) && NearlyEqual(rotation.y, 6.0F) &&
+                  NearlyEqual(rotation.z, 7.0F),
+              "a non-finite rotation result is skipped");
+    }
+}
+
 void TestActionArgumentCounts()
 {
     using eg::ActionKind;
@@ -1670,6 +1832,16 @@ void TestActionArgumentCounts()
     Check(eg::ActionArgumentCount(ActionKind::SeparateObjects) == 0,
           "separate objects takes no args");
     Check(eg::ActionArgumentCount(ActionKind::MoveLocal) == 1, "move local takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::SetRotation) == 3, "set rotation takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::RotateLocal) == 1, "rotate local takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::RotateWorld) == 1, "rotate world takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::MatchRotation) == 0,
+          "match rotation takes no args");
+    Check(eg::ActionArgumentCount(ActionKind::LookAtObject) == 0, "look at object takes no args");
+    Check(eg::ActionArgumentCount(ActionKind::LookAtPosition) == 3,
+          "look at position takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::RotateTowardAngle) == 2,
+          "rotate toward angle takes two args");
     for (std::size_t index = 0; index < static_cast<std::size_t>(ActionKind::Count); ++index)
         Check(eg::ActionArgumentCount(static_cast<ActionKind>(index)) <=
                   eg::EventSheet::MaxArgsPerAction,
@@ -1695,6 +1867,7 @@ int main()
     TestRotationProperties();
     TestInputLatch();
     TestEventRuntime();
+    TestAngleActions();
     TestEventHistory();
     TestEventSheetInvariants();
     TestActionArgumentCounts();

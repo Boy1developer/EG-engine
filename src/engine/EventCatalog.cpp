@@ -43,7 +43,9 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
-                     "separate_objects", "move_local"};
+                     "separate_objects", "move_local", "set_rotation", "rotate_local",
+                     "rotate_world", "match_rotation", "look_at_object", "look_at_position",
+                     "rotate_toward_angle"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -121,8 +123,21 @@ std::size_t ActionArgumentCount(const ActionKind kind)
     case ActionKind::PutAroundPosition: return 6;
     case ActionKind::SeparateObjects: return 0;
     case ActionKind::MoveLocal: return 1;
+    case ActionKind::SetRotation: return 3;
+    case ActionKind::RotateLocal:
+    case ActionKind::RotateWorld: return 1;
+    case ActionKind::MatchRotation:
+    case ActionKind::LookAtObject: return 0;
+    case ActionKind::LookAtPosition: return 3;
+    case ActionKind::RotateTowardAngle: return 2;
     default: return 0;
     }
+}
+
+bool ActionNeedsOtherObject(const ActionKind kind)
+{
+    return kind == ActionKind::PutAroundObject || kind == ActionKind::SeparateObjects ||
+        kind == ActionKind::MatchRotation || kind == ActionKind::LookAtObject;
 }
 
 std::span<const EventCatalogItem> ObjectConditionItems() { return kNoItems; }
@@ -176,6 +191,16 @@ std::string VectorText(const Action& action, const std::size_t first)
 {
     return "(" + Argument(action, first) + ", " + Argument(action, first + 1) + ", " +
         Argument(action, first + 2) + ")";
+}
+
+std::string_view LocalAxisName(const std::uint8_t axis)
+{
+    return axis == 1 ? "Up (+Y)" : axis == 2 ? "Forward (+Z)" : "Right (+X)";
+}
+
+std::string_view RotationAxisName(const std::uint8_t axis)
+{
+    return axis == 1 ? "Y (yaw)" : axis == 2 ? "Z (roll)" : "X (pitch)";
 }
 
 } // namespace
@@ -245,13 +270,27 @@ std::string DescribeAction(const Scene& scene, const Action& action)
             Argument(action, 5) + ")";
     case ActionKind::SeparateObjects:
         return "Separate " + name + " from " + ObjectName(scene, action.otherObjectId);
-    case ActionKind::MoveLocal: {
-        const std::string_view axis = action.localAxis == 1 ? "Up (+Y)"
-            : action.localAxis == 2                         ? "Forward (+Z)"
-                                                           : "Right (+X)";
-        return "Move " + name + " along local " + std::string(axis) + " by " +
-            Argument(action, 0);
-    }
+    case ActionKind::MoveLocal:
+        return "Move " + name + " along local " + std::string(LocalAxisName(action.localAxis)) +
+            " by " + Argument(action, 0);
+    case ActionKind::SetRotation:
+        return "Set rotation of " + name + " to " + VectorText(action, 0) +
+            " (pitch, yaw, roll)";
+    case ActionKind::RotateLocal:
+        return "Rotate " + name + " around its local " +
+            std::string(LocalAxisName(action.localAxis)) + " by " + Argument(action, 0);
+    case ActionKind::RotateWorld:
+        return "Rotate " + name + " around world " +
+            std::string(LocalAxisName(action.localAxis)) + " by " + Argument(action, 0);
+    case ActionKind::MatchRotation:
+        return "Match rotation of " + name + " to " + ObjectName(scene, action.otherObjectId);
+    case ActionKind::LookAtObject:
+        return "Make " + name + " look at " + ObjectName(scene, action.otherObjectId);
+    case ActionKind::LookAtPosition:
+        return "Make " + name + " look at position " + VectorText(action, 0);
+    case ActionKind::RotateTowardAngle:
+        return "Rotate " + name + " on " + std::string(RotationAxisName(action.localAxis)) +
+            " toward " + Argument(action, 0) + " by at most " + Argument(action, 1);
     default: return "Unknown action";
     }
 }

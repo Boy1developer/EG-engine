@@ -89,9 +89,7 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
         return "The object no longer exists.";
     if (action.otherObjectId != 0 && scene.FindObject(action.otherObjectId) == nullptr)
         return "The other object no longer exists.";
-    if ((action.kind == ActionKind::PutAroundObject ||
-         action.kind == ActionKind::SeparateObjects) &&
-        action.otherObjectId == 0)
+    if (ActionNeedsOtherObject(action.kind) && action.otherObjectId == 0)
         return "No other object is selected.";
     for (const std::string& argument : action.args) {
         if (argument.empty())

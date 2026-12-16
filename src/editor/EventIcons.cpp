@@ -132,6 +132,14 @@ void DrawScale(const Painter& painter)
     painter.ArrowHead(3.0F, 13.0F, -1.0F, 1.0F);
 }
 
+void DrawRotation(const Painter& painter)
+{
+    // Open circular arrow: most of a circle plus a tangent arrowhead.
+    painter.drawList->PathArcTo(painter.At(8.0F, 8.0F), painter.Length(5.5F), 0.6F, 5.3F, 24);
+    painter.drawList->PathStroke(painter.color, 0, painter.Thickness());
+    painter.ArrowHead(11.05F, 3.42F, 0.832F, 0.554F);
+}
+
 void DrawDistance(const Painter& painter)
 {
     painter.Rect(1.5F, 6.0F, 5.5F, 10.0F, 1.0F);
@@ -185,6 +193,7 @@ void DrawEventIcon(ImDrawList* drawList, const EventIcon icon, const ImVec2 topL
     case EventIcon::Width: DrawWidth(painter); break;
     case EventIcon::Height: DrawHeight(painter); break;
     case EventIcon::Scale: DrawScale(painter); break;
+    case EventIcon::Rotation: DrawRotation(painter); break;
     case EventIcon::Distance: DrawDistance(painter); break;
     case EventIcon::Object: DrawObject(painter); break;
     case EventIcon::Function: DrawFunction(painter); break;

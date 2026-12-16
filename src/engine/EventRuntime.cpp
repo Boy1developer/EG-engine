@@ -1,5 +1,6 @@
 #include <eg/engine/EventRuntime.hpp>
 
+#include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
 
@@ -18,9 +19,6 @@ struct TickContext {
 };
 
 namespace {
-
-constexpr float kPi = 3.14159265358979323846F;
-constexpr float kDegreesToRadians = kPi / 180.0F;
 
 std::size_t KeyIndex(const KeyCode key)
 {
@@ -88,17 +86,6 @@ float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectPro
 bool CompareValues(const float left, const float right, const CompareOp op)
 {
     return Compare(left, op, right);
-}
-
-Vec3 DirectionFromAngles(const float azimuthDegrees, const float elevationDegrees)
-{
-    const float azimuth = azimuthDegrees * kDegreesToRadians;
-    const float elevation = elevationDegrees * kDegreesToRadians;
-    return {
-        std::cos(elevation) * std::cos(azimuth),
-        std::sin(elevation),
-        std::cos(elevation) * std::sin(azimuth),
-    };
 }
 
 bool FiniteVec3(const Vec3& value)
@@ -283,6 +270,40 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
     case ActionKind::MoveLocal:
         compiled.opcode = ActionOp::MoveLocal;
         argumentCount = 1;
+        break;
+    case ActionKind::SetRotation:
+        compiled.opcode = ActionOp::SetRotation;
+        argumentCount = 3;
+        break;
+    case ActionKind::RotateLocal:
+        compiled.opcode = ActionOp::RotateLocal;
+        argumentCount = 1;
+        break;
+    case ActionKind::RotateWorld:
+        compiled.opcode = ActionOp::RotateWorld;
+        argumentCount = 1;
+        break;
+    case ActionKind::MatchRotation:
+        compiled.opcode = ActionOp::MatchRotation;
+        compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
+        if (compiled.otherObject == kNoObjectIndex)
+            return true;
+        argumentCount = 0;
+        break;
+    case ActionKind::LookAtObject:
+        compiled.opcode = ActionOp::LookAtObject;
+        compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
+        if (compiled.otherObject == kNoObjectIndex)
+            return true;
+        argumentCount = 0;
+        break;
+    case ActionKind::LookAtPosition:
+        compiled.opcode = ActionOp::LookAtPosition;
+        argumentCount = 3;
+        break;
+    case ActionKind::RotateTowardAngle:
+        compiled.opcode = ActionOp::RotateTowardAngle;
+        argumentCount = 2;
         break;
     default: return false;
     }
@@ -539,7 +560,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::UnsupportedWrite);
             return;
         }
-        const Vec3 direction = DirectionFromAngles(azimuth, elevation);
+        const Vec3 direction = DirectionFromAzimuthElevation(azimuth, elevation);
         const Vec3 target{
             otherBounds.center.x + direction.x * distance,
             otherBounds.center.y + direction.y * distance,
@@ -573,7 +594,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::UnsupportedWrite);
             return;
         }
-        const Vec3 direction = DirectionFromAngles(azimuth, elevation);
+        const Vec3 direction = DirectionFromAzimuthElevation(azimuth, elevation);
         const Vec3 target{
             base.x + direction.x * distance,
             base.y + direction.y * distance,
@@ -660,6 +681,119 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             object.transform.position.z + worldAxis.z * distance,
         };
         if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SetRotation: {
+        const Vec3 rotation{WrapDegrees180(argument(0)), WrapDegrees180(argument(1)),
+                            WrapDegrees180(argument(2))};
+        if (!FiniteVec3(rotation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (!CheckedWrite(object.transform.rotation, rotation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::RotateLocal:
+    case ActionOp::RotateWorld: {
+        const float degrees = argument(0);
+        if (!std::isfinite(degrees)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const Mat3 current = RotationMatrix(object.transform.rotation);
+        const Mat3 delta = AxisRotation(action.localAxis, degrees);
+        const Mat3 combined = action.opcode == ActionOp::RotateLocal
+            ? Multiply(delta, current)
+            : Multiply(current, delta);
+        if (!CheckedWrite(object.transform.rotation, EulerFromMatrix(combined))) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::MatchRotation: {
+        const SceneObject& other = context.scene->Objects()[action.otherObject];
+        const Vec3 rotation{WrapDegrees180(other.transform.rotation.x),
+                            WrapDegrees180(other.transform.rotation.y),
+                            WrapDegrees180(other.transform.rotation.z)};
+        if (!CheckedWrite(object.transform.rotation, rotation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::LookAtObject: {
+        const SceneObject& other = context.scene->Objects()[action.otherObject];
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
+                                                                context.bounds);
+        if (!selfBounds.valid || !otherBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 direction{otherBounds.center.x - selfBounds.center.x,
+                             otherBounds.center.y - selfBounds.center.y,
+                             otherBounds.center.z - selfBounds.center.z};
+        Vec3 euler{};
+        if (!LookAtEuler(direction, object.transform.rotation.y, euler)) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!CheckedWrite(object.transform.rotation, euler)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::LookAtPosition: {
+        const Vec3 target{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(target)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        if (!selfBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 direction{target.x - selfBounds.center.x, target.y - selfBounds.center.y,
+                             target.z - selfBounds.center.z};
+        Vec3 euler{};
+        if (!LookAtEuler(direction, object.transform.rotation.y, euler)) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!CheckedWrite(object.transform.rotation, euler)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::RotateTowardAngle: {
+        const float target = argument(0);
+        const float step = argument(1);
+        if (!std::isfinite(target) || !std::isfinite(step)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        float& angle = action.localAxis == 1 ? object.transform.rotation.y
+            : action.localAxis == 2         ? object.transform.rotation.z
+                                            : object.transform.rotation.x;
+        if (!CheckedWrite(angle, MoveTowardAngle(angle, target, step))) {
             skip(EventLogKind::NonFiniteResult);
             return;
         }

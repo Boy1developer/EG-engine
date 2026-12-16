@@ -534,6 +534,25 @@ void AxisCombo(std::uint8_t& axis)
     }
 }
 
+void RotationAxisCombo(std::uint8_t& axis)
+{
+    const char* names[] = {"X (pitch)", "Y (yaw)", "Z (roll)"};
+    const std::uint8_t safe = axis < 3 ? axis : 0;
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##rotationAxis", names[safe])) {
+        for (std::uint8_t index = 0; index < 3; ++index) {
+            if (ImGui::Selectable(names[index], axis == index))
+                axis = index;
+        }
+        ImGui::EndCombo();
+    }
+}
+
+bool NeedsOtherObject(const ActionKind kind)
+{
+    return ActionNeedsOtherObject(kind);
+}
+
 struct ArgumentLabelSet {
     const char* const* labels = nullptr;
     std::size_t count = 0;
@@ -548,6 +567,9 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     static constexpr const char* aroundObject[] = {"Distance", "Azimuth angle", "Elevation angle"};
     static constexpr const char* aroundPosition[] = {"X", "Y", "Z", "Distance", "Azimuth angle",
                                                      "Elevation angle"};
+    static constexpr const char* rotation[] = {"Pitch (X)", "Yaw (Y)", "Roll (Z)"};
+    static constexpr const char* degrees[] = {"Degrees"};
+    static constexpr const char* towardAngle[] = {"Target angle", "Max degrees per tick"};
     switch (kind) {
     case ActionKind::ObjectNumber: return {value, 1};
     case ActionKind::SetPosition:
@@ -557,6 +579,11 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     case ActionKind::PutAroundObject: return {aroundObject, 3};
     case ActionKind::PutAroundPosition: return {aroundPosition, 6};
     case ActionKind::MoveLocal: return {value, 1};
+    case ActionKind::SetRotation: return {rotation, 3};
+    case ActionKind::RotateLocal:
+    case ActionKind::RotateWorld: return {degrees, 1};
+    case ActionKind::LookAtPosition: return {position, 3};
+    case ActionKind::RotateTowardAngle: return {towardAngle, 2};
     default: return {};
     }
 }
@@ -828,6 +855,14 @@ void EventPickerDialog::DrawObjectItems(Scene&)
             conditionItem("Scale on X axis", EventIcon::Scale, ObjectProperty::ScaleX);
             conditionItem("Scale on Y axis", EventIcon::Scale, ObjectProperty::ScaleY);
         }
+        if (ImGui::CollapsingHeader("ROTATION", ImGuiTreeNodeFlags_DefaultOpen)) {
+            conditionItem("Rotation on X axis (pitch)", EventIcon::Rotation,
+                          ObjectProperty::RotationX);
+            conditionItem("Rotation on Y axis (yaw)", EventIcon::Rotation,
+                          ObjectProperty::RotationY);
+            conditionItem("Rotation on Z axis (roll)", EventIcon::Rotation,
+                          ObjectProperty::RotationZ);
+        }
         return;
     }
 
@@ -878,6 +913,28 @@ void EventPickerDialog::DrawObjectItems(Scene&)
                    ActionKind::ObjectNumber);
         actionItem("Scale (X, Y, Z)", EventIcon::Scale, ObjectProperty::Scale,
                    ActionKind::SetScale);
+    }
+    if (ImGui::CollapsingHeader("ROTATION", ImGuiTreeNodeFlags_DefaultOpen)) {
+        actionItem("Rotation on X axis (pitch)", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::ObjectNumber);
+        actionItem("Rotation on Y axis (yaw)", EventIcon::Rotation,
+                   ObjectProperty::RotationY, ActionKind::ObjectNumber);
+        actionItem("Rotation on Z axis (roll)", EventIcon::Rotation,
+                   ObjectProperty::RotationZ, ActionKind::ObjectNumber);
+        actionItem("Set rotation", EventIcon::Rotation, ObjectProperty::RotationX,
+                   ActionKind::SetRotation);
+        actionItem("Rotate around local axis", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::RotateLocal);
+        actionItem("Rotate around world axis", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::RotateWorld);
+        actionItem("Match rotation of another object", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::MatchRotation);
+        actionItem("Look at another object", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::LookAtObject);
+        actionItem("Look at a position", EventIcon::Rotation, ObjectProperty::RotationX,
+                   ActionKind::LookAtPosition);
+        actionItem("Rotate toward an angle", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::RotateTowardAngle);
     }
 }
 
@@ -980,6 +1037,8 @@ bool EventPickerDialog::DraftValid() const
     }
     if (m_actionDraft.objectId == 0)
         return false;
+    if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
+        return false;
     return std::all_of(m_actionDraft.args.begin(), m_actionDraft.args.end(),
                        [](const std::string& argument) { return !argument.empty(); });
 }
@@ -1070,14 +1129,18 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 ImGui::EndCombo();
             }
         }
-        if (draft.kind == ActionKind::PutAroundObject ||
-            draft.kind == ActionKind::SeparateObjects) {
+        if (NeedsOtherObject(draft.kind)) {
             ImGui::TextUnformatted("Other object");
             ObjectCombo("##otherObject", scene, draft.otherObjectId);
         }
-        if (draft.kind == ActionKind::MoveLocal) {
-            ImGui::TextUnformatted("Local axis");
+        if (draft.kind == ActionKind::MoveLocal || draft.kind == ActionKind::RotateLocal ||
+            draft.kind == ActionKind::RotateWorld) {
+            ImGui::TextUnformatted("Axis");
             AxisCombo(draft.localAxis);
+        }
+        if (draft.kind == ActionKind::RotateTowardAngle) {
+            ImGui::TextUnformatted("Rotation axis");
+            RotationAxisCombo(draft.localAxis);
         }
         const ArgumentLabelSet labels = LabelsFor(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {

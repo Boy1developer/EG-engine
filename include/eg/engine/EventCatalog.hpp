@@ -37,6 +37,9 @@ std::optional<KeyCode> KeyCodeFromString(std::string_view name);
 // truth for the runtime compiler and the editor picker.
 std::size_t ActionArgumentCount(ActionKind kind);
 
+// True when the action refers to a second object (the "other" picker).
+bool ActionNeedsOtherObject(ActionKind kind);
+
 // Human-readable text for the sheet table and pickers.
 std::string_view ObjectPropertyLabel(ObjectProperty property);
 std::string_view CompareOpWords(CompareOp op);
