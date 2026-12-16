@@ -535,7 +535,7 @@ private:
         const std::size_t start = m_position;
         while (m_position < m_text.size() && IsIdentifierChar(m_text[m_position]))
             ++m_position;
-            const std::string_view propertyName = m_text.substr(start, m_position - start);
+        const std::string_view propertyName = m_text.substr(start, m_position - start);
         const auto property = PropertyFromName(propertyName);
         if (!property) {
             std::string suggestion;

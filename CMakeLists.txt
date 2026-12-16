@@ -113,6 +113,14 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_event_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_event_tests)
     add_test(NAME eg_engine_event_tests COMMAND eg_engine_event_tests)
+
+    add_executable(eg_engine_angle_tests
+        tests/AngleMathTests.cpp
+    )
+    target_link_libraries(eg_engine_angle_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_angle_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_angle_tests)
+    add_test(NAME eg_engine_angle_tests COMMAND eg_engine_angle_tests)
 endif()
 
 include(FetchContent)
