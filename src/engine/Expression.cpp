@@ -188,7 +188,9 @@ float ApplyFunction(const ExprFunction function, const float* args)
     case ExprFunction::Frac: return args[0] - std::trunc(args[0]);
     case ExprFunction::Min: return (std::min)(args[0], args[1]);
     case ExprFunction::Max: return (std::max)(args[0], args[1]);
-    case ExprFunction::Clamp: return std::clamp(args[0], args[1], args[2]);
+    case ExprFunction::Clamp:
+        return (std::min)((std::max)(args[0], (std::min)(args[1], args[2])),
+                          (std::max)(args[1], args[2]));
     case ExprFunction::Lerp: return args[0] + (args[1] - args[0]) * args[2];
     case ExprFunction::Mod: return std::fmod(args[0], args[1]);
     case ExprFunction::Deg: return args[0] * kRadiansToDegrees;
