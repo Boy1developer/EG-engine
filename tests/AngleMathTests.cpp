@@ -1,5 +1,6 @@
 #include <eg/engine/AngleMath.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -150,6 +151,25 @@ int main()
           "perpendicular directions are 90 degrees apart");
     Check(std::isnan(eg::AngleBetweenDirections({0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F})),
           "a zero direction gives a NaN angle");
+
+    // Micro benchmark: the hot path of a rotation action (compose a delta,
+    // extract Euler). Printed for comparison between runs, never asserted.
+    {
+        constexpr int kIterations = 200000;
+        const eg::Mat3 base = eg::RotationMatrix({20.0F, 30.0F, 40.0F});
+        float sink = 0.0F;
+        const auto start = std::chrono::steady_clock::now();
+        for (int iteration = 0; iteration < kIterations; ++iteration) {
+            const eg::Mat3 combined = eg::Multiply(eg::AxisRotation(1, 45.0F), base);
+            sink += eg::EulerFromMatrix(combined).y;
+        }
+        const auto end = std::chrono::steady_clock::now();
+        const double milliseconds =
+            std::chrono::duration<double, std::milli>(end - start).count();
+        std::cout << "Benchmark: rotation compose + extract x" << kIterations << " in "
+                  << milliseconds << " ms\n";
+        Check(std::isfinite(sink), "the rotation benchmark produces finite values");
+    }
 
     std::cout << "All angle math checks passed\n";
     return EXIT_SUCCESS;

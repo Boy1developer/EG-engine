@@ -12,6 +12,7 @@
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -1951,6 +1952,39 @@ void TestActionArgumentCounts()
               "every kind fits the argument limit");
 }
 
+void BenchmarkAngleEvents()
+{
+    eg::Scene scene;
+    for (int index = 0; index < 100; ++index)
+        scene.AddObject(eg::ObjectType::Cube);
+    for (int index = 0; index < 100; ++index) {
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t objectId = scene.Objects()[static_cast<std::size_t>(index)].id;
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectAngle;
+        condition->objectId = objectId;
+        condition->axis = 1;
+        condition->compare = eg::CompareOp::GreaterEqual;
+        condition->value = "-180";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::RotateLocal;
+        action->objectId = objectId;
+        action->localAxis = 1;
+        action->args = {"0.5"};
+    }
+    eg::EventRuntime runtime;
+    runtime.Start(scene, {});
+    constexpr int kTicks = 500;
+    const auto start = std::chrono::steady_clock::now();
+    for (int tick = 0; tick < kTicks; ++tick)
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    const auto end = std::chrono::steady_clock::now();
+    const double milliseconds = std::chrono::duration<double, std::milli>(end - start).count();
+    const double runs = static_cast<double>(scene.Events().events.size()) * kTicks;
+    std::cout << "Benchmark: 100 angle events x " << kTicks << " ticks in " << milliseconds
+              << " ms (" << milliseconds * 1000.0 / runs << " us per event tick)\n";
+}
+
 } // namespace
 
 int main()
@@ -1978,6 +2012,7 @@ int main()
     TestNumericPolicy();
     TestDistanceConditionWithInvalidConstant();
     TestObjectIdsAreNotReused();
+    BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;
