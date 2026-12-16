@@ -809,6 +809,18 @@ void EventPickerDialog::DrawObjectItems(Scene&)
         if (clicked)
             StartObjectItemAction(property, kind);
     };
+    const auto angleConditionItem = [this](const char* label, const ConditionKind kind) {
+        ImGui::PushID(2000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(EventIcon::Rotation, label);
+        ImGui::PopID();
+        if (!clicked)
+            return;
+        m_conditionDraft = Condition{};
+        m_conditionDraft.kind = kind;
+        m_conditionDraft.objectId = m_objectId;
+        m_conditionDraft.axis = kind == ConditionKind::ObjectFacingObject ? 2 : 0;
+        OpenParameters(Page::ObjectItems);
+    };
 
     if (m_condition) {
         if (ImGui::CollapsingHeader("POSITION", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -862,6 +874,11 @@ void EventPickerDialog::DrawObjectItems(Scene&)
                           ObjectProperty::RotationY);
             conditionItem("Rotation on Z axis (roll)", EventIcon::Rotation,
                           ObjectProperty::RotationZ);
+        }
+        if (ImGui::CollapsingHeader("ANGLE", ImGuiTreeNodeFlags_DefaultOpen)) {
+            angleConditionItem("Angle on an axis", ConditionKind::ObjectAngle);
+            angleConditionItem("Facing another object", ConditionKind::ObjectFacingObject);
+            angleConditionItem("Angle between two rotations", ConditionKind::ObjectAngleBetween);
         }
         return;
     }
@@ -1030,8 +1047,13 @@ bool EventPickerDialog::DraftValid() const
         case ConditionKind::KeyPressed:
         case ConditionKind::KeyReleased: return m_conditionDraft.key != KeyCode::None;
         case ConditionKind::ObjectNumber:
-        case ConditionKind::ObjectDistance:
+        case ConditionKind::ObjectAngle:
             return m_conditionDraft.objectId != 0 && !m_conditionDraft.value.empty();
+        case ConditionKind::ObjectDistance:
+        case ConditionKind::ObjectFacingObject:
+        case ConditionKind::ObjectAngleBetween:
+            return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
+                !m_conditionDraft.value.empty();
         default: return false;
         }
     }
@@ -1090,17 +1112,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
     AutoCompleteContext* overlay = nullptr;
     if (m_condition) {
         Condition& draft = m_conditionDraft;
-        if (draft.kind == ConditionKind::KeyJustPressed ||
-            draft.kind == ConditionKind::KeyPressed ||
-            draft.kind == ConditionKind::KeyReleased) {
-            ImGui::TextUnformatted("Key");
-            DrawKeyPicker();
-        } else if (draft.kind == ConditionKind::ObjectNumber ||
-                   draft.kind == ConditionKind::ObjectDistance) {
-            if (draft.kind == ConditionKind::ObjectDistance) {
-                ImGui::TextUnformatted("Other object");
-                ObjectCombo("##otherObject", scene, draft.otherObjectId);
-            }
+        const auto compareAndValue = [&]() {
             ImGui::TextUnformatted("Sign of the test");
             ImGui::SetNextItemWidth(220.0F);
             if (ImGui::BeginCombo("##compare", CompareLabel(draft.compare).c_str())) {
@@ -1113,6 +1125,31 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 ImGui::EndCombo();
             }
             ExpressionField(scene, "Value to compare", draft.value, overlay);
+        };
+        if (draft.kind == ConditionKind::KeyJustPressed ||
+            draft.kind == ConditionKind::KeyPressed ||
+            draft.kind == ConditionKind::KeyReleased) {
+            ImGui::TextUnformatted("Key");
+            DrawKeyPicker();
+        } else if (draft.kind == ConditionKind::ObjectNumber ||
+                   draft.kind == ConditionKind::ObjectDistance ||
+                   draft.kind == ConditionKind::ObjectAngle ||
+                   draft.kind == ConditionKind::ObjectFacingObject ||
+                   draft.kind == ConditionKind::ObjectAngleBetween) {
+            if (draft.kind == ConditionKind::ObjectDistance ||
+                draft.kind == ConditionKind::ObjectFacingObject ||
+                draft.kind == ConditionKind::ObjectAngleBetween) {
+                ImGui::TextUnformatted("Other object");
+                ObjectCombo("##otherObject", scene, draft.otherObjectId);
+            }
+            if (draft.kind == ConditionKind::ObjectAngle) {
+                ImGui::TextUnformatted("Rotation axis");
+                RotationAxisCombo(draft.axis);
+            } else if (draft.kind == ConditionKind::ObjectFacingObject) {
+                ImGui::TextUnformatted("Facing axis");
+                AxisCombo(draft.axis);
+            }
+            compareAndValue();
         }
     } else {
         Action& draft = m_actionDraft;

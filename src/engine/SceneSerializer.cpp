@@ -779,6 +779,12 @@ bool ReadCondition(const JsonValue& value, Condition& result, std::string* error
         !ReadEventSheetEnum(*object, "op", result.compare, CompareOpFromString,
                             "compare operator", false, error))
         return false;
+    int axis = result.axis;
+    if (!ReadOptionalInt(*object, "axis", axis, 0, 2)) {
+        SetError(error, "Event sheet condition has an invalid axis.");
+        return false;
+    }
+    result.axis = static_cast<std::uint8_t>(axis);
     if (Find(*object, "value") != nullptr && !ReadString(*object, "value", result.value)) {
         SetError(error, "Event sheet condition value must be a string.");
         return false;
@@ -1177,6 +1183,8 @@ void WriteCondition(std::ostringstream& stream, const Condition& condition)
     stream << ", \"property\": \"" << ToString(condition.property) << '"';
     if (condition.key != KeyCode::None)
         stream << ", \"key\": \"" << ToString(condition.key) << '"';
+    if (condition.axis != 0)
+        stream << ", \"axis\": " << static_cast<unsigned>(condition.axis);
     stream << ", \"op\": \"" << ToString(condition.compare) << '"';
     if (!condition.value.empty()) {
         stream << ", \"value\": ";

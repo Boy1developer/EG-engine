@@ -39,7 +39,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ObjectProperty::
         "rotation_x", "rotation_y", "rotation_z"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::Count)>
     kConditionKindNames{"any_key_pressed", "any_key_released", "key_just_pressed",
-                        "key_pressed", "key_released", "object_number", "object_distance"};
+                        "key_pressed", "key_released", "object_number", "object_distance",
+                        "object_angle", "object_facing_object", "object_angle_between"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -229,6 +230,25 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
     case ConditionKind::ObjectDistance:
         sentence += "Distance between " + ObjectName(scene, condition.objectId) + " and " +
             ObjectName(scene, condition.otherObjectId) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::ObjectAngle:
+        sentence += "Rotation of " + ObjectName(scene, condition.objectId) + " on " +
+            std::string(RotationAxisName(condition.axis)) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::ObjectFacingObject:
+        sentence += "Angle between " + ObjectName(scene, condition.objectId) + " facing " +
+            std::string(LocalAxisName(condition.axis)) + " and " +
+            ObjectName(scene, condition.otherObjectId) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::ObjectAngleBetween:
+        sentence += "Angle between the rotations of " + ObjectName(scene, condition.objectId) +
+            " and " + ObjectName(scene, condition.otherObjectId) + " " +
             std::string(CompareOpWords(condition.compare)) + " " +
             (condition.value.empty() ? "?" : condition.value);
         break;

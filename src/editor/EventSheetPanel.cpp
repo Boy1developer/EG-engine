@@ -67,9 +67,17 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
     if (condition.otherObjectId != 0 && scene.FindObject(condition.otherObjectId) == nullptr)
         return "The other object no longer exists.";
     if (condition.kind == ConditionKind::ObjectNumber ||
-        condition.kind == ConditionKind::ObjectDistance) {
+        condition.kind == ConditionKind::ObjectDistance ||
+        condition.kind == ConditionKind::ObjectAngle ||
+        condition.kind == ConditionKind::ObjectFacingObject ||
+        condition.kind == ConditionKind::ObjectAngleBetween) {
         if (condition.objectId == 0)
             return "No object is selected.";
+        if ((condition.kind == ConditionKind::ObjectDistance ||
+             condition.kind == ConditionKind::ObjectFacingObject ||
+             condition.kind == ConditionKind::ObjectAngleBetween) &&
+            condition.otherObjectId == 0)
+            return "No other object is selected.";
         if (condition.value.empty())
             return "The value to compare is empty.";
         if (!Compiles(condition.value))

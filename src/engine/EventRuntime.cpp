@@ -177,6 +177,7 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     compiled.property = condition.property;
     compiled.compare = condition.compare;
     compiled.key = condition.key;
+    compiled.axis = condition.axis;
     switch (condition.kind) {
     case ConditionKind::AnyKeyPressed: compiled.opcode = ConditionOp::AnyKeyPressed; break;
     case ConditionKind::AnyKeyReleased: compiled.opcode = ConditionOp::AnyKeyReleased; break;
@@ -198,6 +199,39 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     }
     case ConditionKind::ObjectDistance: {
         compiled.opcode = ConditionOp::ObjectDistance;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.otherObject = FindObjectIndex(scene, condition.otherObjectId);
+        if (compiled.object == kNoObjectIndex || compiled.otherObject == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        break;
+    }
+    case ConditionKind::ObjectAngle: {
+        compiled.opcode = ConditionOp::ObjectAngle;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        compiled.property = condition.axis == 1 ? ObjectProperty::RotationY
+            : condition.axis == 2                ? ObjectProperty::RotationZ
+                                                : ObjectProperty::RotationX;
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        break;
+    }
+    case ConditionKind::ObjectFacingObject:
+    case ConditionKind::ObjectAngleBetween: {
+        const bool facing = condition.kind == ConditionKind::ObjectFacingObject;
+        compiled.opcode =
+            facing ? ConditionOp::ObjectFacingObject : ConditionOp::ObjectAngleBetween;
         compiled.object = FindObjectIndex(scene, condition.objectId);
         compiled.otherObject = FindObjectIndex(scene, condition.otherObjectId);
         if (compiled.object == kNoObjectIndex || compiled.otherObject == kNoObjectIndex) {
@@ -429,6 +463,48 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
             result = CompareValues(std::sqrt(squared), EvaluateValue(condition.value, context),
                                    condition.compare);
         }
+        break;
+    }
+    case ConditionOp::ObjectAngle: {
+        float objectValue = 0.0F;
+        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
+            return false;
+        result = CompareValues(objectValue, EvaluateValue(condition.value, context),
+                               condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectFacingObject: {
+        const SceneObject& first = context.scene->Objects()[condition.object];
+        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+                                                                context.bounds);
+        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+                                                                 context.bounds);
+        if (!firstBounds.valid || !secondBounds.valid)
+            return false;
+        const Vec3 direction{secondBounds.center.x - firstBounds.center.x,
+                             secondBounds.center.y - firstBounds.center.y,
+                             secondBounds.center.z - firstBounds.center.z};
+        Vec3 localAxis{1.0F, 0.0F, 0.0F};
+        if (condition.axis == 1)
+            localAxis = {0.0F, 1.0F, 0.0F};
+        else if (condition.axis == 2)
+            localAxis = {0.0F, 0.0F, 1.0F};
+        const Vec3 facing = RotateVector(RotationMatrix(first.transform.rotation), localAxis);
+        const float angle = AngleBetweenDirections(facing, direction);
+        if (!std::isfinite(angle))
+            return false;
+        result = CompareValues(angle, EvaluateValue(condition.value, context),
+                               condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectAngleBetween: {
+        const SceneObject& first = context.scene->Objects()[condition.object];
+        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const float angle = OrientationAngle(RotationMatrix(first.transform.rotation),
+                                             RotationMatrix(second.transform.rotation));
+        result = CompareValues(angle, EvaluateValue(condition.value, context),
+                               condition.compare);
         break;
     }
     default: return false;

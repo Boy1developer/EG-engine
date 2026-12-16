@@ -239,6 +239,8 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 !validEnum(condition.compare, CompareOp::Count) ||
                 !validEnum(condition.key, KeyCode::Count))
                 return fail("Event sheet condition has an invalid type or value.");
+            if (condition.axis > 2)
+                return fail("Event sheet condition has an invalid axis.");
             if (condition.value.size() > EventSheet::MaxExpressionLength)
                 return fail("Event sheet expression exceeds the length limit.");
         }
@@ -250,6 +252,8 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 !validEnum(action.property, ObjectProperty::Count) ||
                 !validEnum(action.modify, ModifyOp::Count))
                 return fail("Event sheet action has an invalid type or value.");
+            if (action.localAxis > 2)
+                return fail("Event sheet action has an invalid axis.");
             if (action.args.size() > EventSheet::MaxArgsPerAction)
                 return fail("Event sheet action has too many arguments.");
             for (const std::string& argument : action.args) {

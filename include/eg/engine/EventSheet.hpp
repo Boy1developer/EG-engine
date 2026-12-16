@@ -71,6 +71,9 @@ enum class ConditionKind : std::uint8_t {
     KeyReleased,
     ObjectNumber,
     ObjectDistance,
+    ObjectAngle,
+    ObjectFacingObject,
+    ObjectAngleBetween,
     Count,
 };
 
@@ -103,6 +106,7 @@ struct Condition {
     ObjectProperty property = ObjectProperty::PositionX;
     KeyCode key = KeyCode::None;
     CompareOp compare = CompareOp::Equal;
+    std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z for the angle conditions
     std::string value; // expression source
     bool operator==(const Condition&) const = default;
 };

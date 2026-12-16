@@ -1816,6 +1816,109 @@ void TestAngleActions()
     }
 }
 
+void TestAngleConditions()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {0.0F, 190.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectAngle;
+        fixture.condition->objectId = cubeId;
+        fixture.condition->axis = 1;
+        fixture.condition->compare = eg::CompareOp::Greater;
+        fixture.condition->value = "45";
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Set;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "an angle condition reads the wrapped rotation (190 reads as -170)");
+        scene.FindObject(cubeId)->transform.rotation.y = 90.0F;
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "the angle condition passes when the angle matches");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.position = {0.0F, 0.0F, 10.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectFacingObject;
+        fixture.condition->objectId = cubeId;
+        fixture.condition->otherObjectId = sphereId;
+        fixture.condition->axis = 2;
+        fixture.condition->compare = eg::CompareOp::Less;
+        fixture.condition->value = "5";
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Set;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "facing another object passes when it is in front");
+        scene.FindObject(sphereId)->transform.position = {0.0F, 0.0F, -10.0F};
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "facing another object fails when it is behind");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.rotation = {0.0F, 30.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectAngleBetween;
+        fixture.condition->objectId = cubeId;
+        fixture.condition->otherObjectId = sphereId;
+        fixture.condition->compare = eg::CompareOp::Less;
+        fixture.condition->value = "45";
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionZ;
+        fixture.action->modify = eg::ModifyOp::Set;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "the angle between two rotations is measured");
+        scene.FindObject(sphereId)->transform.rotation.y = 60.0F;
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "the angle-between condition stops matching a larger angle");
+    }
+    {
+        eg::Scene scene;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectFacingObject;
+        condition->objectId = 1;
+        condition->otherObjectId = 2;
+        condition->axis = 2;
+        condition->compare = eg::CompareOp::Less;
+        condition->value = "30";
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error),
+              "a scene with an axis condition serializes: " + error);
+        Check(document.find("\"axis\": 2") != std::string::npos,
+              "the condition axis is written");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error),
+              "the document loads back: " + error);
+        Check(loaded.Events() == scene.Events(), "the condition axis round trips");
+    }
+}
+
 void TestActionArgumentCounts()
 {
     using eg::ActionKind;
@@ -1868,6 +1971,7 @@ int main()
     TestInputLatch();
     TestEventRuntime();
     TestAngleActions();
+    TestAngleConditions();
     TestEventHistory();
     TestEventSheetInvariants();
     TestActionArgumentCounts();

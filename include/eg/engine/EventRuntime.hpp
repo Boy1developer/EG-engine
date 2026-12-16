@@ -38,6 +38,9 @@ enum class ConditionOp : std::uint8_t {
     KeyReleased,
     ObjectNumber,
     ObjectDistance,
+    ObjectAngle,
+    ObjectFacingObject,
+    ObjectAngleBetween,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -82,6 +85,7 @@ struct CompiledCondition {
     ObjectProperty property = ObjectProperty::PositionX;
     CompareOp compare = CompareOp::Equal;
     KeyCode key = KeyCode::None;
+    std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z
 };
 
 struct CompiledAction {
