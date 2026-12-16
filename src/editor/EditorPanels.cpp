@@ -59,6 +59,11 @@ bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum,
 void RuntimeLogSink(void* context, const EventLogEntry& entry)
 {
     auto& messages = *static_cast<std::deque<std::string>*>(context);
+    if (entry.kind == EventLogKind::InvalidExpression) {
+        messages.push_back("Event " + std::to_string(entry.rowId) +
+                           " disabled: invalid expression or deleted object");
+        return;
+    }
     const char* reason = entry.kind == EventLogKind::DivideByZero
         ? "divide by zero"
         : entry.kind == EventLogKind::NonFiniteResult ? "non-finite result" : "unsupported write";

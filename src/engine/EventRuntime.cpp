@@ -177,6 +177,9 @@ void EventRuntime::Compile(const Scene& scene)
             // Incomplete events are dropped entirely (invalid expression).
             m_sheet.conditions.resize(conditionBegin);
             m_sheet.actions.resize(actionBegin);
+            if (m_settings.logSink != nullptr)
+                m_settings.logSink(m_settings.logContext,
+                                   EventLogEntry{EventLogKind::InvalidExpression, event.id});
             continue;
         }
         CompiledEvent compiled;

@@ -19,6 +19,7 @@ enum class EventLogKind : std::uint8_t {
     DivideByZero,
     NonFiniteResult,
     UnsupportedWrite,
+    InvalidExpression, // the whole event was dropped; rowId is the event id
 };
 
 struct EventLogEntry {
