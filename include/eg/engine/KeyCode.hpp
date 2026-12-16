@@ -135,15 +135,20 @@ public:
     // sampled.pressedEdge/releasedEdge carry edges observed during the frame
     // (for example from the windowing library). Edges are derived from the
     // previous frame's down state as well and ORed into the pending sets.
+    //
+    // Keys released by ReleaseAll stay ignored while the backend still
+    // reports them held: after focus returns a physically held key does not
+    // produce a fabricated press edge, it must be released and pressed again.
     void BeginFrame(const InputSnapshot& sampled);
     InputSnapshot ConsumeForTick();
-    // Drops held keys (focus loss, Stop) and reports their release edges so
-    // nothing stays stuck.
+    // Drops held keys (focus loss, Stop, modal dialogs, text input) and
+    // reports their release edges so nothing stays stuck.
     void ReleaseAll();
 
 private:
     InputSnapshot m_sampled;
     InputSnapshot m_pending;
+    InputSnapshot::KeyStates m_suppressed;
 };
 
 } // namespace eg

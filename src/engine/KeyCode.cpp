@@ -4,11 +4,24 @@ namespace eg {
 
 void InputLatch::BeginFrame(const InputSnapshot& sampled)
 {
-    const auto& current = sampled.down;
+    // A key released by ReleaseAll is ignored until the backend reports it
+    // up, so regaining focus with the key still held cannot fabricate a
+    // press edge.
+    InputSnapshot current = sampled;
+    for (std::size_t index = 0; index < kKeyCodeCount; ++index) {
+        if (!m_suppressed.test(index))
+            continue;
+        if (current.down.test(index)) {
+            current.down.reset(index);
+            current.pressedEdge.reset(index);
+        } else {
+            m_suppressed.reset(index);
+        }
+    }
     const auto& previous = m_sampled.down;
-    m_pending.pressedEdge |= (current & ~previous) | sampled.pressedEdge;
-    m_pending.releasedEdge |= (~current & previous) | sampled.releasedEdge;
-    m_sampled = sampled;
+    m_pending.pressedEdge |= (current.down & ~previous) | current.pressedEdge;
+    m_pending.releasedEdge |= (~current.down & previous) | current.releasedEdge;
+    m_sampled = current;
 }
 
 InputSnapshot InputLatch::ConsumeForTick()
@@ -29,6 +42,7 @@ void InputLatch::ReleaseAll()
 {
     m_pending.releasedEdge |= m_sampled.down;
     m_pending.pressedEdge.reset();
+    m_suppressed |= m_sampled.down;
     m_sampled = InputSnapshot{};
 }
 

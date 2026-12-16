@@ -1294,10 +1294,16 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene);
     DrawUnsavedChangesPrompt();
-    if (m_runtimeSession.IsPlaying() && !m_runtimeSession.IsPaused() &&
-        !ImGui::GetIO().WantTextInput && !ImGui::GetIO().AppFocusLost) {
+    const ImGuiIO& inputIo = ImGui::GetIO();
+    const bool anyPopupOpen = ImGui::IsPopupOpen(
+        nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool samplingInput = m_runtimeSession.IsPlaying() &&
+        !m_runtimeSession.IsPaused() && !inputIo.WantTextInput && !inputIo.AppFocusLost &&
+        !anyPopupOpen;
+    if (samplingInput)
         m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
-    }
+    else if (m_runtimeSession.IsPlaying())
+        m_inputLatch.ReleaseAll(); // no stuck keys while unfocused, typing or in a dialog
     m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
                                  m_centerView == CenterView::Events);
     m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
@@ -2407,10 +2413,12 @@ void EditorPanels::SwitchCenterView(const CenterView view)
         return;
     m_centerView = view;
     if (view == CenterView::Events) {
-        // Drop viewport drag state; camera, selection and gizmo mode stay.
+        // Drop viewport drag state and any latched keys; camera, selection
+        // and gizmo mode stay.
         m_boxSelecting = false;
         m_boxSelectionAdditive = false;
         m_gizmoWasUsing = false;
+        m_inputLatch.ReleaseAll();
     }
 }
 

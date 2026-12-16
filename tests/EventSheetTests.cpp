@@ -905,6 +905,23 @@ void TestInputLatch()
     Check(!cleared.down.test(keyIndex) && cleared.releasedEdge.test(keyIndex) &&
               !cleared.pressedEdge.test(keyIndex),
           "release-all drops held keys and reports their release");
+    // The physical key is still held after focus returns: no press edge.
+    many.BeginFrame(held);
+    const eg::InputSnapshot stillHeld = many.ConsumeForTick();
+    Check(!stillHeld.down.test(keyIndex) && !stillHeld.pressedEdge.test(keyIndex),
+          "a held key after release-all does not fabricate a press edge");
+    many.BeginFrame(eg::InputSnapshot{});
+    many.ConsumeForTick();
+    many.BeginFrame(held);
+    const eg::InputSnapshot pressedAgain = many.ConsumeForTick();
+    Check(pressedAgain.down.test(keyIndex) && pressedAgain.pressedEdge.test(keyIndex),
+          "a real press works again after the key was released");
+    // Releasing while no tick runs still delivers the edge on the next one.
+    many.ReleaseAll();
+    many.BeginFrame(eg::InputSnapshot{});
+    const eg::InputSnapshot lateRelease = many.ConsumeForTick();
+    Check(lateRelease.releasedEdge.test(keyIndex),
+          "a release survives a frame with no ticks");
 }
 
 struct EventFixture {
@@ -1230,6 +1247,34 @@ void TestEventRuntime()
               "event tracing records the source event id");
         runtime.SetDebugTrace(false);
         Check(runtime.FiredEvents().empty(), "turning tracing off clears the record");
+    }
+    {
+        // Release-all stops a held key from driving an event.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputLatch latch;
+        eg::InputSnapshot held;
+        held.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        latch.BeginFrame(held);
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "a held key runs the event");
+        latch.ReleaseAll();
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        latch.BeginFrame(held);
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "the event stops after release-all even while the key is held");
     }
 }
 
