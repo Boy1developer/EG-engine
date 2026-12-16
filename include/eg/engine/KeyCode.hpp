@@ -140,6 +140,8 @@ public:
     // Drops held keys (focus loss, Stop) and reports their release edges so
     // nothing stays stuck.
     void ReleaseAll();
+    // Forgets everything, including pending edges (start of a new Play run).
+    void Reset() { *this = InputLatch{}; }
 
 private:
     InputSnapshot m_sampled;

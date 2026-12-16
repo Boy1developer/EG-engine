@@ -1302,6 +1302,8 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     if (m_runtimeSession.IsPlaying() && !m_runtimeSession.IsPaused() &&
         !ImGui::GetIO().WantTextInput && !ImGui::GetIO().AppFocusLost) {
         m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
+    } else if (m_runtimeSession.IsPlaying() && !m_runtimeSession.IsPaused()) {
+        m_inputLatch.ReleaseAll(); // focus lost or typing: no key stays held
     }
     m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
                                  m_centerView == CenterView::Events);
@@ -1552,7 +1554,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
-            m_inputLatch.ReleaseAll();
+            m_inputLatch.Reset();
             EventRuntimeSettings runtimeSettings;
             runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
             runtimeSettings.logSink = RuntimeLogSink;
