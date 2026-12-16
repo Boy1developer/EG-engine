@@ -16,6 +16,9 @@ enum class EventIcon {
     Scale,
     Distance,
     Object,
+    Function,
+    Constant,
+    Clock,
     Count,
 };
 

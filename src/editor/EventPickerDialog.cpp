@@ -128,11 +128,18 @@ std::uint64_t ResolveSceneObjectName(void* context, const std::string_view name)
     return matches == 1 ? foundId : 0;
 }
 
+struct AutoCompleteSuggestion {
+    std::string text;
+    EventIcon icon = EventIcon::Function;
+};
+
 // Suggestions for the word before the cursor: object properties after a dot,
-// otherwise functions, constants and context values.
-std::vector<std::string> SuggestionsFor(const std::string& text, const std::size_t cursor)
+// otherwise object names, functions, constants and context values.
+std::vector<AutoCompleteSuggestion> SuggestionsFor(const Scene& scene,
+                                                   const std::string& text,
+                                                   const std::size_t cursor)
 {
-    std::vector<std::string> suggestions;
+    std::vector<AutoCompleteSuggestion> suggestions;
     const std::size_t position = (std::min)(cursor, text.size());
     std::size_t start = position;
     while (start > 0 && IsWordChar(text[start - 1]))
@@ -145,20 +152,24 @@ std::vector<std::string> SuggestionsFor(const std::string& text, const std::size
             const auto property = static_cast<ObjectProperty>(index);
             const std::string_view name = ToString(property);
             if (StartsWithIgnoreCase(name, prefix))
-                suggestions.emplace_back(name);
+                suggestions.push_back({std::string(name), EventIcon::Cube3D});
         }
     } else if (!prefix.empty()) {
+        for (const SceneObject& object : scene.Objects()) {
+            if (StartsWithIgnoreCase(object.name, prefix))
+                suggestions.push_back({DisplayReference(object.name), EventIcon::Object});
+        }
         for (const ExpressionFunctionInfo& function : ExpressionFunctions()) {
             if (StartsWithIgnoreCase(function.name, prefix))
-                suggestions.push_back(std::string(function.name) + "(");
+                suggestions.push_back({std::string(function.name) + "(", EventIcon::Function});
         }
         for (const char* constant : {"pi", "tau", "e"}) {
             if (StartsWithIgnoreCase(constant, prefix))
-                suggestions.emplace_back(constant);
+                suggestions.push_back({constant, EventIcon::Constant});
         }
         for (const char* value : {"TimeDelta", "TimeElapsed", "TickCount"}) {
             if (StartsWithIgnoreCase(value, prefix))
-                suggestions.emplace_back(value);
+                suggestions.push_back({value, EventIcon::Clock});
         }
     }
     if (suggestions.size() > 8)
@@ -167,10 +178,11 @@ std::vector<std::string> SuggestionsFor(const std::string& text, const std::size
 }
 
 struct AutoCompleteContext {
-    std::vector<std::string> suggestions;
+    std::vector<AutoCompleteSuggestion> suggestions;
     std::string suppressedText; // text right after an accepted suggestion
     std::string prefix;
     std::string* target = nullptr; // the field being edited this frame
+    const Scene* scene = nullptr;
     ImVec2 anchorMin{};
     ImVec2 anchorMax{};
     std::size_t prefixStart = 0;
@@ -211,7 +223,9 @@ int AutoCompleteCallback(ImGuiInputTextCallbackData* data)
             context->prefix = prefix;
             context->selected = 0;
         }
-        context->suggestions = SuggestionsFor(text, cursor);
+        context->suggestions = context->scene != nullptr
+            ? SuggestionsFor(*context->scene, text, cursor)
+            : std::vector<AutoCompleteSuggestion>{};
         if (context->selected >= static_cast<int>(context->suggestions.size()))
             context->selected = 0;
         context->open = !context->suggestions.empty();
@@ -231,7 +245,7 @@ int AutoCompleteCallback(ImGuiInputTextCallbackData* data)
         if (context->suggestions.empty())
             break;
         const std::string& suggestion =
-            context->suggestions[static_cast<std::size_t>(context->selected)];
+            context->suggestions[static_cast<std::size_t>(context->selected)].text;
         std::string updated = text;
         updated.replace(context->prefixStart,
                         static_cast<std::size_t>(data->CursorPos) - context->prefixStart,
@@ -379,6 +393,7 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value,
     const bool valid = hint.empty();
     AutoCompleteContext& autoComplete = AutoCompleteStateFor(ImGui::GetID("##text"));
     autoComplete.target = &value;
+    autoComplete.scene = &scene;
     if (!valid)
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
@@ -409,7 +424,7 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value,
             while (autoComplete.prefixStart > 0 &&
                    IsWordChar(value[autoComplete.prefixStart - 1]))
                 --autoComplete.prefixStart;
-            autoComplete.suggestions = SuggestionsFor(value, cursor);
+            autoComplete.suggestions = SuggestionsFor(scene, value, cursor);
             if (autoComplete.selected >=
                 static_cast<int>(autoComplete.suggestions.size()))
                 autoComplete.selected = 0;
@@ -469,12 +484,15 @@ void DrawAutoCompleteOverlay(AutoCompleteContext* context)
             context->selected = static_cast<int>(index);
         if (static_cast<int>(index) == context->selected)
             drawList->AddRectFilled(rowMinimum, rowMaximum, selectedColor, 3.0F);
-        drawList->AddText({rowMinimum.x + 4.0F, rowMinimum.y}, textColor,
-                          context->suggestions[index].c_str());
+        const float iconSize = ImGui::GetTextLineHeight();
+        DrawEventIcon(drawList, context->suggestions[index].icon,
+                      {rowMinimum.x + 4.0F, rowMinimum.y + 1.0F}, iconSize, textColor);
+        drawList->AddText({rowMinimum.x + iconSize + 10.0F, rowMinimum.y}, textColor,
+                          context->suggestions[index].text.c_str());
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             std::string updated = *context->target;
             updated.replace(context->prefixStart, context->cursorPos - context->prefixStart,
-                            context->suggestions[index]);
+                            context->suggestions[index].text);
             context->suppressedText = updated;
             *context->target = std::move(updated);
             context->open = false;

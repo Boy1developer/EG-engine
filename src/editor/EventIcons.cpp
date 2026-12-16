@@ -145,6 +145,30 @@ void DrawObject(const Painter& painter)
     painter.RectFilled(3.0F, 3.0F, 13.0F, 13.0F, 2.0F);
 }
 
+void DrawFunction(const Painter& painter)
+{
+    // Stylized f(x): a hooked stem and a crossbar.
+    painter.Line(10.5F, 2.5F, 9.5F, 2.5F);
+    painter.Line(9.5F, 2.5F, 7.0F, 13.5F);
+    painter.Line(5.0F, 6.5F, 11.5F, 6.5F);
+    painter.Line(4.0F, 10.5F, 9.0F, 10.5F);
+}
+
+void DrawConstant(const Painter& painter)
+{
+    painter.drawList->AddCircle(painter.At(8.0F, 8.0F), painter.Length(5.5F), painter.color,
+                               painter.Thickness());
+    painter.Dot(8.0F, 8.0F, 1.6F);
+}
+
+void DrawClock(const Painter& painter)
+{
+    painter.drawList->AddCircle(painter.At(8.0F, 8.0F), painter.Length(5.5F), painter.color,
+                               painter.Thickness());
+    painter.Line(8.0F, 8.0F, 8.0F, 4.5F);
+    painter.Line(8.0F, 8.0F, 10.5F, 9.5F);
+}
+
 } // namespace
 
 void DrawEventIcon(ImDrawList* drawList, const EventIcon icon, const ImVec2 topLeft,
@@ -163,6 +187,9 @@ void DrawEventIcon(ImDrawList* drawList, const EventIcon icon, const ImVec2 topL
     case EventIcon::Scale: DrawScale(painter); break;
     case EventIcon::Distance: DrawDistance(painter); break;
     case EventIcon::Object: DrawObject(painter); break;
+    case EventIcon::Function: DrawFunction(painter); break;
+    case EventIcon::Constant: DrawConstant(painter); break;
+    case EventIcon::Clock: DrawClock(painter); break;
     default: break;
     }
 }
