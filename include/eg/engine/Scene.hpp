@@ -200,6 +200,12 @@ public:
     // Bumped whenever the object list changes shape or order. The event
     // runtime compiles against object indices and recompiles when this
     // differs from the revision it compiled at.
+    // Makes sure new objects get ids above this one.
+    void ReserveObjectIds(std::uint64_t largestUsedId)
+    {
+        if (largestUsedId >= m_nextId)
+            m_nextId = largestUsedId + 1;
+    }
     std::uint64_t StructureRevision() const { return m_structureRevision; }
 
 private:

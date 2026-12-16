@@ -892,6 +892,43 @@ bool ReadEvent(const JsonValue& value, Event& result, std::string* error)
     return true;
 }
 
+// Largest object id the sheet mentions, including deleted objects.
+std::uint64_t LargestReferencedObjectId(const EventSheet& sheet)
+{
+    constexpr auto limit = static_cast<std::uint64_t>(kMaximumExactJsonInteger);
+    std::uint64_t largest = 0;
+    const auto consider = [&largest](const std::uint64_t id) {
+        if (id <= limit && id > largest)
+            largest = id;
+    };
+    const auto scan = [&consider](const std::string& text) {
+        for (std::size_t at = text.find("obj("); at != std::string::npos;
+             at = text.find("obj(", at + 4)) {
+            std::uint64_t id = 0;
+            for (std::size_t cursor = at + 4;
+                 cursor < text.size() && text[cursor] >= '0' && text[cursor] <= '9' &&
+                 id <= limit;
+                 ++cursor)
+                id = id * 10 + static_cast<std::uint64_t>(text[cursor] - '0');
+            consider(id);
+        }
+    };
+    for (const Event& event : sheet.events) {
+        for (const Condition& condition : event.conditions) {
+            consider(condition.objectId);
+            consider(condition.otherObjectId);
+            scan(condition.value);
+        }
+        for (const Action& action : event.actions) {
+            consider(action.objectId);
+            consider(action.otherObjectId);
+            for (const std::string& argument : action.args)
+                scan(argument);
+        }
+    }
+    return largest;
+}
+
 bool ReadEventSheet(const JsonValue& value, EventSheet& result, std::string* error)
 {
     const auto* object = std::get_if<JsonValue::Object>(&value.value);
@@ -1499,6 +1536,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
         SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }
+    scene.ReserveObjectIds(LargestReferencedObjectId(eventSheet));
     scene.SetEventSheet(std::move(eventSheet));
     if (error != nullptr) error->clear();
     return true;
