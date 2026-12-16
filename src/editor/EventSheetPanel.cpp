@@ -174,35 +174,8 @@ float EventSheetPanel::EventHeight(const Event& event, const float rowHeight,
 
 void EventSheetPanel::RebuildLayout(EventSheet& sheet, Scene& scene, const float usableWidth)
 {
-    // Pass 1: build the cached sentences and find the widest text per column.
-    float widestCondition = 0.0F;
-    float widestAction = 0.0F;
-    for (Event& event : sheet.events) {
-        for (Condition& condition : event.conditions) {
-            widestCondition = (std::max)(
-                widestCondition,
-                ImGui::CalcTextSize(Row(scene, condition.id, condition).sentence.c_str()).x);
-        }
-        for (Action& action : event.actions) {
-            widestAction = (std::max)(
-                widestAction,
-                ImGui::CalcTextSize(Row(scene, action.id, action).sentence.c_str()).x);
-        }
-    }
-    // Fit both columns to their widest text unless the user dragged the
-    // splitter; a sheet that cannot fit either way is split toward its
-    // longer side and rows wrap instead.
-    if (!m_splitManual && usableWidth > 0.0F) {
-        const float needed = widestCondition + widestAction + kColumnGap * 2.0F;
-        if (needed <= usableWidth) {
-            m_split = std::clamp((widestCondition + kColumnGap) / usableWidth,
-                                 kMinimumSplit, 1.0F - kMinimumSplit);
-        } else {
-            m_split = widestCondition >= widestAction ? 1.0F - kMinimumSplit : kMinimumSplit;
-        }
-    }
-
-    // Pass 2: heights, using the final column widths (wrapped rows grow).
+    // The columns are split exactly in the middle (the splitter can still be
+    // dragged); rows wrap instead of being clipped.
     const float rowHeight = RowHeight();
     const float conditionWidth = usableWidth * m_split - kColumnGap;
     const float actionWidth = usableWidth - conditionWidth - kColumnGap;
