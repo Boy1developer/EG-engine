@@ -317,6 +317,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         const std::string& number = m_numbers[index];
         drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
 
+        bool rowHovered = false;
         for (std::size_t row = 0; row < rowCount; ++row) {
             const float rowY = top + kEventPadding + static_cast<float>(row) * rowHeight;
             if (row < event.conditions.size()) {
@@ -339,6 +340,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     (std::min)(columnWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
                 ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
+                rowHovered = rowHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
                     if (!context.readOnly)
@@ -382,6 +384,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     (std::min)(rightWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
                 ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowHeight));
                 const bool hovered = ImGui::IsItemHovered();
+                rowHovered = rowHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                     m_selectedEventId = event.id;
                     if (!context.readOnly)
@@ -443,10 +446,16 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ImGui::InvisibleButton("##event", ImVec2(width, eventHeight));
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
             m_selectedEventId = event.id;
-        if (!context.readOnly && ImGui::IsItemHovered() &&
+        if (!context.readOnly && !rowHovered && ImGui::IsItemHovered() &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             RequestEdit(EditKind::DuplicateEvent, event.id);
-        if (!context.readOnly && ImGui::BeginPopupContextItem("##eventMenu")) {
+        // A right click over a row belongs to that row. Overlapping items all
+        // report themselves as hovered, so the event menu is gated explicitly
+        // instead of relying on hover priority.
+        if (!context.readOnly && !rowHovered && ImGui::IsItemHovered() &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+            ImGui::OpenPopup("##eventMenu");
+        if (!context.readOnly && ImGui::BeginPopup("##eventMenu")) {
             if (ImGui::MenuItem("Add event below"))
                 RequestEdit(EditKind::InsertEventAfter, event.id);
             if (ImGui::MenuItem("Duplicate event"))
