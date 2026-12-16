@@ -969,10 +969,17 @@ std::optional<EventPickerResult> EventPickerDialog::Confirm()
     result.eventId = m_eventId;
     result.condition = m_condition;
     result.rowId = m_editingRowId;
-    if (m_condition)
+    if (m_condition) {
         result.conditionValue = m_conditionDraft;
-    else
+        // Navigating to another item rebuilds the draft; an edited row keeps
+        // its original id so the sheet row is updated, never orphaned.
+        if (m_editingRowId != 0)
+            result.conditionValue.id = m_editingRowId;
+    } else {
         result.actionValue = m_actionDraft;
+        if (m_editingRowId != 0)
+            result.actionValue.id = m_editingRowId;
+    }
     return result;
 }
 

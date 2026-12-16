@@ -1270,6 +1270,87 @@ void TestEventHistory()
     Check(resaved == edited, "saving clears the dirty state");
 }
 
+void TestEventSheetInvariants()
+{
+    // Random edit sequences through the helper API must never break the
+    // validated invariants (unique ids, limits, id counter, round trip).
+    std::uint32_t seed = 0x12345678U;
+    const auto next = [&seed]() {
+        seed ^= seed << 13U;
+        seed ^= seed >> 17U;
+        seed ^= seed << 5U;
+        return seed;
+    };
+    eg::EventSheet sheet;
+    for (int operation = 0; operation < 4000; ++operation) {
+        const std::uint32_t choice = next() % 13U;
+        eg::Event* event =
+            sheet.events.empty() ? nullptr : &sheet.events[next() % sheet.events.size()];
+        switch (choice) {
+        case 0: sheet.AddEvent(); break;
+        case 1: if (event) sheet.DuplicateEvent(event->id); break;
+        case 2: if (event) sheet.RemoveEvent(event->id); break;
+        case 3: if (event) sheet.MoveEvent(event->id, (next() & 1U) != 0 ? 1 : -1); break;
+        case 4: if (event) sheet.AddCondition(event->id); break;
+        case 5:
+            if (event && !event->conditions.empty())
+                sheet.DuplicateCondition(
+                    event->id, event->conditions[next() % event->conditions.size()].id);
+            break;
+        case 6:
+            if (event && !event->conditions.empty())
+                sheet.RemoveCondition(
+                    event->id, event->conditions[next() % event->conditions.size()].id);
+            break;
+        case 7:
+            if (event && !event->conditions.empty())
+                sheet.MoveCondition(
+                    event->id, event->conditions[next() % event->conditions.size()].id,
+                    (next() & 1U) != 0 ? 1 : -1);
+            break;
+        case 8: if (event) sheet.AddAction(event->id); break;
+        case 9:
+            if (event && !event->actions.empty())
+                sheet.DuplicateAction(event->id,
+                                      event->actions[next() % event->actions.size()].id);
+            break;
+        case 10:
+            if (event && !event->actions.empty())
+                sheet.RemoveAction(event->id,
+                                   event->actions[next() % event->actions.size()].id);
+            break;
+        case 11:
+            if (event && !event->actions.empty())
+                sheet.MoveAction(event->id, event->actions[next() % event->actions.size()].id,
+                                 (next() & 1U) != 0 ? 1 : -1);
+            break;
+        case 12: {
+            if (sheet.events.empty())
+                break;
+            eg::Scene scene;
+            scene.SetEventSheet(sheet);
+            std::string document;
+            std::string error;
+            Check(eg::SerializeScene(scene, document, &error),
+                  "a fuzzed sheet serializes: " + error);
+            eg::Scene reloaded;
+            Check(eg::DeserializeScene(document, reloaded, &error),
+                  "a fuzzed sheet loads back: " + error);
+            Check(reloaded.Events() == sheet, "the fuzzed sheet round trips exactly");
+            sheet = reloaded.Events();
+            break;
+        }
+        default: break;
+        }
+        std::string error;
+        if (!eg::ValidateEventSheet(sheet, &error)) {
+            std::cerr << "fuzz failure at operation " << operation << " (choice "
+                      << choice << "): " << error << '\n';
+            Check(false, "event sheet invariants hold after every operation");
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -1289,6 +1370,7 @@ int main()
     TestInputLatch();
     TestEventRuntime();
     TestEventHistory();
+    TestEventSheetInvariants();
 
     std::cout << "All event sheet checks passed\n";
     return EXIT_SUCCESS;

@@ -541,15 +541,20 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 action->id = id;
             }
         } else if (Event* event = sheet.FindEvent(picked->eventId)) {
+            const std::uint64_t rowId = picked->rowId;
             if (picked->condition) {
                 for (Condition& condition : event->conditions) {
-                    if (condition.id == picked->rowId)
+                    if (condition.id == rowId) {
                         condition = picked->conditionValue;
+                        condition.id = rowId;
+                    }
                 }
             } else {
                 for (Action& action : event->actions) {
-                    if (action.id == picked->rowId)
+                    if (action.id == rowId) {
                         action = picked->actionValue;
+                        action.id = rowId;
+                    }
                 }
             }
         }

@@ -201,9 +201,17 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
 
     std::unordered_set<std::uint64_t> ids;
     std::uint64_t largestId = 0;
-    const auto acceptId = [&ids, &largestId](const std::uint64_t id) {
-        if (id == 0 || !ids.insert(id).second)
+    std::string idError;
+    const auto acceptId = [&ids, &largestId, &idError](const std::uint64_t id,
+                                                       const std::string& location) {
+        if (id == 0) {
+            idError = location + " has a missing row id (0).";
             return false;
+        }
+        if (!ids.insert(id).second) {
+            idError = location + " reuses row id " + std::to_string(id) + ".";
+            return false;
+        }
         largestId = (std::max)(largestId, id);
         return true;
     };
@@ -211,16 +219,21 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
         return static_cast<std::size_t>(value) < static_cast<std::size_t>(count);
     };
 
-    for (const Event& event : sheet.events) {
-        if (!acceptId(event.id))
-            return fail("Event sheet has a missing or duplicate row id.");
+    for (std::size_t eventIndex = 0; eventIndex < sheet.events.size(); ++eventIndex) {
+        const Event& event = sheet.events[eventIndex];
+        const std::string eventName = "Event " + std::to_string(eventIndex + 1) +
+            " (id " + std::to_string(event.id) + ")";
+        if (!acceptId(event.id, eventName))
+            return fail(idError);
         if (event.conditions.size() > EventSheet::MaxConditionsPerEvent)
             return fail("Event has too many conditions.");
         if (event.actions.size() > EventSheet::MaxActionsPerEvent)
             return fail("Event has too many actions.");
-        for (const Condition& condition : event.conditions) {
-            if (!acceptId(condition.id))
-                return fail("Event sheet has a missing or duplicate row id.");
+        for (std::size_t row = 0; row < event.conditions.size(); ++row) {
+            const Condition& condition = event.conditions[row];
+            if (!acceptId(condition.id,
+                          eventName + " condition " + std::to_string(row + 1)))
+                return fail(idError);
             if (!validEnum(condition.kind, ConditionKind::Count) ||
                 !validEnum(condition.property, ObjectProperty::Count) ||
                 !validEnum(condition.compare, CompareOp::Count) ||
@@ -229,9 +242,10 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             if (condition.value.size() > EventSheet::MaxExpressionLength)
                 return fail("Event sheet expression exceeds the length limit.");
         }
-        for (const Action& action : event.actions) {
-            if (!acceptId(action.id))
-                return fail("Event sheet has a missing or duplicate row id.");
+        for (std::size_t row = 0; row < event.actions.size(); ++row) {
+            const Action& action = event.actions[row];
+            if (!acceptId(action.id, eventName + " action " + std::to_string(row + 1)))
+                return fail(idError);
             if (!validEnum(action.kind, ActionKind::Count) ||
                 !validEnum(action.property, ObjectProperty::Count) ||
                 !validEnum(action.modify, ModifyOp::Count))
@@ -245,8 +259,11 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
         }
     }
 
-    if (sheet.nextId == 0 || sheet.nextId <= largestId)
-        return fail("Event sheet id counter is not ahead of every row id.");
+    if (sheet.nextId == 0 || sheet.nextId <= largestId) {
+        return fail("Event sheet id counter (" + std::to_string(sheet.nextId) +
+                    ") is not ahead of the largest row id (" + std::to_string(largestId) +
+                    ").");
+    }
     if (error != nullptr)
         error->clear();
     return true;
