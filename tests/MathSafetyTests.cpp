@@ -446,6 +446,309 @@ void TestAnalysisSoundness()
     Check(checked > 20, "the soundness test checked a meaningful number of expressions");
 }
 
+void AddFiringAction(eg::Scene& scene, eg::Event* event, const std::uint64_t objectId)
+{
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::ObjectNumber;
+    action->objectId = objectId;
+    action->property = eg::ObjectProperty::PositionX;
+    action->modify = eg::ModifyOp::Set;
+    action->args = {"1"};
+}
+
+struct EventFixture {
+    eg::Event* event = nullptr;
+    eg::Condition* condition = nullptr;
+    eg::Action* action = nullptr;
+};
+
+EventFixture AddEventFixture(eg::Scene& scene)
+{
+    EventFixture fixture;
+    fixture.event = scene.Events().AddEvent();
+    fixture.condition = scene.Events().AddCondition(fixture.event->id);
+    fixture.action = scene.Events().AddAction(fixture.event->id);
+    return fixture;
+}
+
+void TestInvalidConditionsNeverFire()
+{
+    const auto nanValueFor = [](const std::uint64_t objectId) {
+        return "sqrt(obj(" + std::to_string(objectId) + ").X - 100)";
+    };
+    for (const bool negate : {false, true}) {
+        {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = eg::ConditionKind::ObjectNumber;
+            condition->objectId = cubeId;
+            condition->property = eg::ObjectProperty::PositionX;
+            condition->compare = eg::CompareOp::Less;
+            condition->value = nanValueFor(cubeId);
+            condition->negate = negate;
+            AddFiringAction(scene, event, cubeId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+                  "an invalid object value never fires, even under NOT");
+        }
+        {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = eg::ConditionKind::ObjectDistance;
+            condition->objectId = cubeId;
+            condition->otherObjectId = sphereId;
+            condition->compare = eg::CompareOp::Greater;
+            condition->value = nanValueFor(cubeId);
+            condition->negate = negate;
+            AddFiringAction(scene, event, cubeId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+                  "an invalid distance never fires, even under NOT");
+        }
+        {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = eg::ConditionKind::ObjectAngle;
+            condition->objectId = cubeId;
+            condition->axis = 1;
+            condition->compare = eg::CompareOp::Greater;
+            condition->value = nanValueFor(cubeId);
+            condition->negate = negate;
+            AddFiringAction(scene, event, cubeId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+                  "an invalid angle value never fires, even under NOT");
+        }
+        {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = eg::ConditionKind::ObjectFacingObject;
+            condition->objectId = cubeId;
+            condition->otherObjectId = sphereId;
+            condition->axis = 2;
+            condition->compare = eg::CompareOp::Less;
+            condition->value = "10";
+            condition->negate = negate;
+            AddFiringAction(scene, event, cubeId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+                  "a zero-length facing direction never fires, even under NOT");
+        }
+        {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = eg::ConditionKind::ObjectAngleBetween;
+            condition->objectId = cubeId;
+            condition->otherObjectId = sphereId;
+            condition->compare = eg::CompareOp::Less;
+            condition->value = nanValueFor(cubeId);
+            condition->negate = negate;
+            AddFiringAction(scene, event, cubeId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+                  "an invalid rotation difference never fires, even under NOT");
+        }
+        {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = eg::ConditionKind::ObjectNumber;
+            condition->objectId = 999; // missing object -> AlwaysFalse
+            condition->value = "0";
+            condition->negate = negate;
+            AddFiringAction(scene, event, cubeId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+                  "a missing object never fires, even under NOT");
+        }
+    }
+    {
+        // A real condition under NOT still works.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectNumber;
+        condition->objectId = cubeId;
+        condition->property = eg::ObjectProperty::PositionX;
+        condition->compare = eg::CompareOp::Greater;
+        condition->value = "5";
+        condition->negate = true;
+        AddFiringAction(scene, event, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->transform.position.x == 1.0F,
+              "a valid condition under NOT still fires");
+    }
+}
+
+void TestInvalidConditionLogsOnce()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    const EventFixture fixture = AddEventFixture(scene);
+    fixture.condition->kind = eg::ConditionKind::ObjectNumber;
+    fixture.condition->objectId = cubeId;
+    fixture.condition->property = eg::ObjectProperty::PositionX;
+    fixture.condition->compare = eg::CompareOp::Less;
+    fixture.condition->value = "sqrt(obj(" + std::to_string(cubeId) + ").X - 100)";
+    fixture.action->kind = eg::ActionKind::ObjectNumber;
+    fixture.action->objectId = cubeId;
+    fixture.action->args = {"1"};
+    std::size_t invalidLogged = 0;
+    eg::EventRuntimeSettings settings;
+    settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+        if (entry.kind == eg::EventLogKind::InvalidCondition)
+            ++*static_cast<std::size_t*>(context);
+    };
+    settings.logContext = &invalidLogged;
+    eg::EventRuntime runtime;
+    runtime.Start(scene, settings);
+    for (int tick = 0; tick < 100; ++tick)
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    Check(invalidLogged == 1, "an invalid condition is logged once per row, not per tick");
+}
+
+void TestDroppedRowIsReported()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::ObjectNumber;
+    action->objectId = cubeId;
+    action->args = {"1 +"}; // invalid expression, bypassing the UI
+    const std::uint64_t actionId = action->id;
+    std::uint64_t droppedId = 0;
+    std::size_t dropped = 0;
+    eg::EventRuntimeSettings settings;
+    settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+        if (entry.kind != eg::EventLogKind::DroppedRow)
+            return;
+        auto& target = *static_cast<std::pair<std::uint64_t*, std::size_t*>*>(context);
+        *target.first = entry.rowId;
+        ++*target.second;
+    };
+    std::pair<std::uint64_t*, std::size_t*> context{&droppedId, &dropped};
+    settings.logContext = &context;
+    eg::EventRuntime runtime;
+    runtime.Start(scene, settings);
+    Check(dropped == 1 && droppedId == actionId,
+          "a row that fails to compile is reported at Start");
+}
+
+void TestObjectWriteDomains()
+{
+    eg::SceneObject object;
+    object.type = eg::ObjectType::Cube;
+    object.transform.scale = {1.0F, 1.0F, 1.0F};
+    const eg::Vec3 original = object.transform.scale;
+    Check(!eg::WriteObjectProperty(object, eg::ObjectProperty::Width, eg::ModifyOp::Set, -5.0F,
+                                   {}),
+          "a negative width is refused");
+    Check(object.transform.scale == original, "the refused write leaves the scale untouched");
+    Check(!eg::WriteObjectProperty(object, eg::ObjectProperty::Width, eg::ModifyOp::Set, 0.0F,
+                                   {}),
+          "a zero width is refused");
+    Check(!eg::WriteObjectProperty(object, eg::ObjectProperty::Width, eg::ModifyOp::Multiply,
+                                   -1.0F, {}),
+          "multiplying a width by -1 is refused");
+    Check(!eg::WriteObjectProperty(object, eg::ObjectProperty::ScaleX, eg::ModifyOp::Set, 0.0F,
+                                   {}),
+          "a zero scale is refused");
+    Check(!eg::WriteObjectProperty(object, eg::ObjectProperty::ScaleX, eg::ModifyOp::Set,
+                                   1.0e-9F, {}),
+          "a degenerate scale is refused");
+    Check(object.transform.scale == original, "every refused write left the scale untouched");
+    Check(eg::WriteObjectProperty(object, eg::ObjectProperty::ScaleX, eg::ModifyOp::Set, -2.0F,
+                                  {}) &&
+              object.transform.scale.x == -2.0F,
+          "a negative scale is accepted (it mirrors)");
+}
+
+void TestRuntimeWriteDomains()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetSize;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"1", "-1", "1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->transform.scale == eg::Vec3{1.0F, 1.0F, 1.0F},
+              "a set size with a negative axis is refused as a whole");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetScale;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"1", "0", "1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->transform.scale == eg::Vec3{1.0F, 1.0F, 1.0F},
+              "a zero scale is refused");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1e8"};
+        std::size_t outOfRange = 0;
+        eg::EventRuntimeSettings settings;
+        settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+            if (entry.kind == eg::EventLogKind::OutOfRange)
+                ++*static_cast<std::size_t*>(context);
+        };
+        settings.logContext = &outOfRange;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->transform.position.x == 0.0F,
+              "an out-of-range write is refused");
+        Check(outOfRange == 1, "an out-of-range write is logged as such");
+    }
+}
+
 } // namespace
 
 int main()
@@ -459,6 +762,11 @@ int main()
     TestAnalysisSoundness();
     TestUndefinedReadSkipsTheAction();
     TestRuntimeModuloEpsilon();
+    TestInvalidConditionsNeverFire();
+    TestInvalidConditionLogsOnce();
+    TestDroppedRowIsReported();
+    TestObjectWriteDomains();
+    TestRuntimeWriteDomains();
     BenchmarkExpressions();
     std::cout << "All math safety checks passed\n";
     return EXIT_SUCCESS;

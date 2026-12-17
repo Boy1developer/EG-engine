@@ -219,22 +219,35 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
     case ObjectProperty::PositionZ:
         return CheckedWrite(transform.position.z,
                             ApplyModify(transform.position.z, modify, value));
-    case ObjectProperty::Scale:
-        return CheckedWrite(transform.scale,
-                            Vec3{
-                                ApplyModify(transform.scale.x, modify, value),
-                                ApplyModify(transform.scale.y, modify, value),
-                                ApplyModify(transform.scale.z, modify, value),
-                            });
-    case ObjectProperty::ScaleX:
-        return CheckedWrite(transform.scale.x,
-                            ApplyModify(transform.scale.x, modify, value));
-    case ObjectProperty::ScaleY:
-        return CheckedWrite(transform.scale.y,
-                            ApplyModify(transform.scale.y, modify, value));
-    case ObjectProperty::ScaleZ:
-        return CheckedWrite(transform.scale.z,
-                            ApplyModify(transform.scale.z, modify, value));
+    case ObjectProperty::Scale: {
+        const Vec3 target{
+            ApplyModify(transform.scale.x, modify, value),
+            ApplyModify(transform.scale.y, modify, value),
+            ApplyModify(transform.scale.z, modify, value),
+        };
+        if (std::abs(target.x) < kMinimumScale || std::abs(target.y) < kMinimumScale ||
+            std::abs(target.z) < kMinimumScale)
+            return false;
+        return CheckedWrite(transform.scale, target);
+    }
+    case ObjectProperty::ScaleX: {
+        const float target = ApplyModify(transform.scale.x, modify, value);
+        if (std::abs(target) < kMinimumScale)
+            return false;
+        return CheckedWrite(transform.scale.x, target);
+    }
+    case ObjectProperty::ScaleY: {
+        const float target = ApplyModify(transform.scale.y, modify, value);
+        if (std::abs(target) < kMinimumScale)
+            return false;
+        return CheckedWrite(transform.scale.y, target);
+    }
+    case ObjectProperty::ScaleZ: {
+        const float target = ApplyModify(transform.scale.z, modify, value);
+        if (std::abs(target) < kMinimumScale)
+            return false;
+        return CheckedWrite(transform.scale.z, target);
+    }
     case ObjectProperty::RotationX:
         return CheckedWrite(
             transform.rotation.x,
@@ -268,6 +281,8 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
         const float target = ApplyModify(current, modify, value);
         if (!std::isfinite(target))
             return false;
+        if (target < kMinimumExtent)
+            return false; // a size must stay positive
         const float sign = scale < 0.0F ? -1.0F : 1.0F;
         return CheckedWrite(scale, sign * target / extent);
     }

@@ -19,6 +19,10 @@ enum class EventLogKind : std::uint8_t {
     DivideByZero,
     NonFiniteResult,
     UnsupportedWrite,
+    InvalidCondition,
+    InvalidWrite,
+    OutOfRange,
+    DroppedRow,
 };
 
 struct EventLogEntry {
@@ -78,6 +82,7 @@ struct CompiledCondition {
     std::uint32_t object = kNoObjectIndex;
     std::uint32_t otherObject = kNoObjectIndex;
     std::uint32_t value = 0; // index into CompiledSheet::values
+    std::uint64_t rowId = 0;
     float constant = 0.0F;
     ConditionOp opcode = ConditionOp::AnyKeyPressed;
     bool negate = false;
@@ -150,16 +155,19 @@ private:
     bool CompileAction(const Action& action, const Scene& scene);
     bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
-    bool EvaluateCondition(const CompiledCondition& condition, TickContext& context);
+    bool EvaluateCondition(std::size_t conditionIndex, const CompiledCondition& condition,
+                           TickContext& context);
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
                    TickContext& context);
     void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,
                        EventLogKind kind);
+    void ReportInvalidCondition(std::size_t conditionIndex, const CompiledCondition& condition);
 
     CompiledSheet m_sheet;
     EventRuntimeSettings m_settings;
     DerivedCache m_derived;
     std::vector<bool> m_logged;
+    std::vector<bool> m_conditionLogged;
     std::vector<std::uint64_t> m_firedEvents;
     bool m_debugTrace = false;
     double m_elapsed = 0.0;

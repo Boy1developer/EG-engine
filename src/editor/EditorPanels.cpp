@@ -59,11 +59,23 @@ bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum,
 void RuntimeLogSink(void* context, const EventLogEntry& entry)
 {
     auto& messages = *static_cast<std::deque<std::string>*>(context);
-    const char* reason = entry.kind == EventLogKind::DivideByZero
-        ? "divide by zero"
-        : entry.kind == EventLogKind::NonFiniteResult ? "non-finite result" : "unsupported write";
-    messages.push_back("Event action " + std::to_string(entry.rowId) + " skipped (" + reason +
-                       ")");
+    if (entry.kind == EventLogKind::DroppedRow) {
+        messages.push_back("Event row " + std::to_string(entry.rowId) +
+                           " not run (invalid expression)");
+        return;
+    }
+    const char* reason = "unsupported write";
+    switch (entry.kind) {
+    case EventLogKind::DivideByZero: reason = "divide by zero"; break;
+    case EventLogKind::NonFiniteResult: reason = "invalid math result"; break;
+    case EventLogKind::UnsupportedWrite: reason = "unsupported write"; break;
+    case EventLogKind::InvalidCondition: reason = "invalid condition value"; break;
+    case EventLogKind::InvalidWrite: reason = "invalid size or scale"; break;
+    case EventLogKind::OutOfRange: reason = "value out of range"; break;
+    case EventLogKind::DroppedRow: break; // handled above
+    default: break;
+    }
+    messages.push_back("Event row " + std::to_string(entry.rowId) + " skipped (" + reason + ")");
 }
 
 // Whether directional light objects appear in the Objects list. Flip to

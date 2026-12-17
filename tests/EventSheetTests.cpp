@@ -1207,6 +1207,21 @@ void TestEventRuntime()
         rotate->objectId = cubeId;
         rotate->localAxis = 1;
         rotate->args = {"TimeDelta * 45"};
+        // Invalid condition and invalid write paths must not allocate either.
+        const std::uint64_t secondId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* invalidEvent = scene.Events().AddEvent();
+        eg::Condition* invalidCondition = scene.Events().AddCondition(invalidEvent->id);
+        invalidCondition->kind = eg::ConditionKind::ObjectNumber;
+        invalidCondition->objectId = secondId;
+        invalidCondition->property = eg::ObjectProperty::PositionX;
+        invalidCondition->compare = eg::CompareOp::Less;
+        invalidCondition->value = "sqrt(obj(" + std::to_string(secondId) + ").X - 100)";
+        eg::Action* invalidWrite = scene.Events().AddAction(invalidEvent->id);
+        invalidWrite->kind = eg::ActionKind::ObjectNumber;
+        invalidWrite->objectId = secondId;
+        invalidWrite->property = eg::ObjectProperty::Width;
+        invalidWrite->modify = eg::ModifyOp::Set;
+        invalidWrite->args = {"-5"};
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         const eg::InputSnapshot input = Pressed(eg::KeyCode::W);

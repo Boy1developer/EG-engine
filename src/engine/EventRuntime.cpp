@@ -114,6 +114,7 @@ void EventRuntime::Stop()
     m_sheet = CompiledSheet{};
     m_derived.Reset(0);
     m_logged.clear();
+    m_conditionLogged.clear();
     m_firedEvents.clear();
     m_elapsed = 0.0;
     m_tickCount = 0;
@@ -138,7 +139,9 @@ void EventRuntime::Compile(const Scene& scene)
         const auto conditionBegin = static_cast<std::uint32_t>(m_sheet.conditions.size());
         const auto actionBegin = static_cast<std::uint32_t>(m_sheet.actions.size());
         bool valid = true;
+        std::uint64_t droppedRowId = 0;
         for (const Condition& condition : event.conditions) {
+            droppedRowId = condition.id;
             if (!CompileCondition(condition, scene)) {
                 valid = false;
                 break;
@@ -146,6 +149,7 @@ void EventRuntime::Compile(const Scene& scene)
         }
         if (valid) {
             for (const Action& action : event.actions) {
+                droppedRowId = action.id;
                 if (!CompileAction(action, scene)) {
                     valid = false;
                     break;
@@ -153,9 +157,13 @@ void EventRuntime::Compile(const Scene& scene)
             }
         }
         if (!valid) {
-            // Incomplete events are dropped entirely (invalid expression).
+            // Incomplete events are dropped entirely (invalid expression),
+            // and the row is reported so it never disappears silently.
             m_sheet.conditions.resize(conditionBegin);
             m_sheet.actions.resize(actionBegin);
+            if (m_settings.logSink != nullptr)
+                m_settings.logSink(m_settings.logContext,
+                                   EventLogEntry{EventLogKind::DroppedRow, droppedRowId});
             continue;
         }
         CompiledEvent compiled;
@@ -169,6 +177,7 @@ void EventRuntime::Compile(const Scene& scene)
         m_sheet.events.push_back(compiled);
     }
     m_logged.assign(m_sheet.actions.size(), false);
+    m_conditionLogged.assign(m_sheet.conditions.size(), false);
     m_firedEvents.clear();
     m_firedEvents.reserve(m_sheet.events.size());
 }
@@ -181,6 +190,7 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     compiled.compare = condition.compare;
     compiled.key = condition.key;
     compiled.axis = condition.axis;
+    compiled.rowId = condition.id;
     switch (condition.kind) {
     case ConditionKind::AnyKeyPressed: compiled.opcode = ConditionOp::AnyKeyPressed; break;
     case ConditionKind::AnyKeyReleased: compiled.opcode = ConditionOp::AnyKeyReleased; break;
@@ -400,7 +410,8 @@ float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& c
                               value.bytecodeLength, context.environment);
 }
 
-bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickContext& context)
+bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
+                                     const CompiledCondition& condition, TickContext& context)
 {
     if (condition.opcode == ConditionOp::AlwaysFalse)
         return false; // missing object reference: false even when negated
@@ -419,8 +430,12 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
             return false;
-        result = CompareValues(objectValue, EvaluateValue(condition.value, context),
-                               condition.compare);
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(objectValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(objectValue, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectDistance: {
@@ -440,7 +455,8 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
             const float constant = condition.constant;
             if (!std::isfinite(constant)) {
                 // An invalid constant never satisfies a condition.
-                result = false;
+                ReportInvalidCondition(conditionIndex, condition);
+                return false;
             } else if (constant < 0.0F) {
                 // Distance is never negative, so the answer is exact.
                 result = condition.compare == CompareOp::Greater ||
@@ -463,8 +479,12 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
                 }
             }
         } else {
-            result = CompareValues(std::sqrt(squared), EvaluateValue(condition.value, context),
-                                   condition.compare);
+            const float value = EvaluateValue(condition.value, context);
+            if (!std::isfinite(value)) {
+                ReportInvalidCondition(conditionIndex, condition);
+                return false;
+            }
+            result = CompareValues(std::sqrt(squared), value, condition.compare);
         }
         break;
     }
@@ -472,8 +492,12 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
             return false;
-        result = CompareValues(objectValue, EvaluateValue(condition.value, context),
-                               condition.compare);
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(objectValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(objectValue, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectFacingObject: {
@@ -495,10 +519,12 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
             localAxis = {0.0F, 0.0F, 1.0F};
         const Vec3 facing = RotateVector(RotationMatrix(first.transform.rotation), localAxis);
         const float angle = AngleBetweenDirections(facing, direction);
-        if (!std::isfinite(angle))
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(angle) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
             return false;
-        result = CompareValues(angle, EvaluateValue(condition.value, context),
-                               condition.compare);
+        }
+        result = CompareValues(angle, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectAngleBetween: {
@@ -506,8 +532,12 @@ bool EventRuntime::EvaluateCondition(const CompiledCondition& condition, TickCon
         const SceneObject& second = context.scene->Objects()[condition.otherObject];
         const float angle = OrientationAngle(RotationMatrix(first.transform.rotation),
                                              RotationMatrix(second.transform.rotation));
-        result = CompareValues(angle, EvaluateValue(condition.value, context),
-                               condition.compare);
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(angle) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(angle, value, condition.compare);
         break;
     }
     default: return false;
@@ -523,6 +553,17 @@ void EventRuntime::ReportSkipped(const std::size_t actionIndex, const CompiledAc
     m_logged[actionIndex] = true;
     if (m_settings.logSink != nullptr)
         m_settings.logSink(m_settings.logContext, EventLogEntry{kind, action.rowId});
+}
+
+void EventRuntime::ReportInvalidCondition(const std::size_t conditionIndex,
+                                          const CompiledCondition& condition)
+{
+    if (conditionIndex >= m_conditionLogged.size() || m_conditionLogged[conditionIndex])
+        return;
+    m_conditionLogged[conditionIndex] = true;
+    if (m_settings.logSink != nullptr)
+        m_settings.logSink(m_settings.logContext,
+                           EventLogEntry{EventLogKind::InvalidCondition, condition.rowId});
 }
 
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
@@ -544,9 +585,22 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         }
         if (!WriteObjectProperty(object, action.property, action.modify, value,
                                  context.bounds)) {
-            skip(action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon)
-                     ? EventLogKind::DivideByZero
-                     : EventLogKind::UnsupportedWrite);
+            if (action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon))
+                skip(EventLogKind::DivideByZero);
+            else if (!std::isfinite(value))
+                skip(EventLogKind::NonFiniteResult);
+            else if (std::abs(value) > kMaximumTransformValue)
+                skip(EventLogKind::OutOfRange);
+            else if (action.property == ObjectProperty::Width ||
+                     action.property == ObjectProperty::Height ||
+                     action.property == ObjectProperty::Depth ||
+                     action.property == ObjectProperty::Scale ||
+                     action.property == ObjectProperty::ScaleX ||
+                     action.property == ObjectProperty::ScaleY ||
+                     action.property == ObjectProperty::ScaleZ)
+                skip(EventLogKind::InvalidWrite);
+            else
+                skip(EventLogKind::UnsupportedWrite);
             return;
         }
         invalidate();
@@ -595,17 +649,19 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        SceneObject candidate = object;
-        if (!WriteObjectProperty(candidate, ObjectProperty::Width, ModifyOp::Set, size.x,
+        // Size writes only touch the scale, so a failed multi-axis write is
+        // undone by restoring it - no SceneObject copy (that allocates).
+        const Vec3 savedScale = object.transform.scale;
+        if (!WriteObjectProperty(object, ObjectProperty::Width, ModifyOp::Set, size.x,
                                  context.bounds) ||
-            !WriteObjectProperty(candidate, ObjectProperty::Height, ModifyOp::Set, size.y,
+            !WriteObjectProperty(object, ObjectProperty::Height, ModifyOp::Set, size.y,
                                  context.bounds) ||
-            !WriteObjectProperty(candidate, ObjectProperty::Depth, ModifyOp::Set, size.z,
+            !WriteObjectProperty(object, ObjectProperty::Depth, ModifyOp::Set, size.z,
                                  context.bounds)) {
-            skip(EventLogKind::UnsupportedWrite);
+            object.transform.scale = savedScale;
+            skip(EventLogKind::InvalidWrite);
             return;
         }
-        object.transform.scale = candidate.transform.scale;
         invalidate();
         break;
     }
@@ -613,6 +669,11 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const Vec3 scale{argument(0), argument(1), argument(2)};
         if (!FiniteVec3(scale)) {
             skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (std::abs(scale.x) < kMinimumScale || std::abs(scale.y) < kMinimumScale ||
+            std::abs(scale.z) < kMinimumScale) {
+            skip(EventLogKind::InvalidWrite);
             return;
         }
         if (!CheckedWrite(object.transform.scale, scale)) {
@@ -909,7 +970,9 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     for (const CompiledEvent& event : m_sheet.events) {
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
-            if (!EvaluateCondition(m_sheet.conditions[event.conditionBegin + index], context)) {
+            const std::size_t conditionIndex = event.conditionBegin + index;
+            if (!EvaluateCondition(conditionIndex, m_sheet.conditions[conditionIndex],
+                                   context)) {
                 passed = false;
                 break;
             }
