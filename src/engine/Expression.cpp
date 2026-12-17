@@ -256,6 +256,118 @@ const char* ConstantErrorMessage(const ExprFunction function)
     }
 }
 
+enum class DomainStatus : std::uint8_t { Valid, Warning, Error };
+
+DomainStatus ClassifyDomain(const ValueRange& range, const float minimum, const float maximum)
+{
+    if (range.hi < minimum || range.lo > maximum)
+        return DomainStatus::Error;
+    if (range.lo < minimum || range.hi > maximum)
+        return DomainStatus::Warning;
+    return DomainStatus::Valid;
+}
+
+bool RangeTouchesTanPole(const ValueRange& range)
+{
+    if (range.hi - range.lo >= 180.0F)
+        return true;
+    const float first = 90.0F + 180.0F * std::ceil((range.lo - 90.0F) / 180.0F);
+    return first <= range.hi;
+}
+
+namespace analysis_text {
+
+constexpr std::string_view kDivisionByZero = "Division by zero.";
+constexpr std::string_view kDivisorCanBeZero =
+    "The divisor can be zero; the action is skipped on those ticks.";
+constexpr std::string_view kSqrtNegative = "Square root of a negative number.";
+constexpr std::string_view kSqrtCanBeNegative = "The value can be negative.";
+constexpr std::string_view kLogNonPositive = "Logarithm of zero or a negative number.";
+constexpr std::string_view kLogCanBeNonPositive = "The value can be zero or negative.";
+constexpr std::string_view kAsinDomain = "asin/acos needs a value between -1 and 1.";
+constexpr std::string_view kTanUndefined = "tan is undefined at 90 degrees.";
+constexpr std::string_view kTanMayBeUndefined = "tan can be undefined at 90 + 180k degrees.";
+constexpr std::string_view kPowerInvalid =
+    "Invalid power (negative base with a fractional exponent, or zero to a negative power).";
+constexpr std::string_view kPowerMayBeInvalid = "The power can be invalid for some values.";
+constexpr std::string_view kExpTooLarge = "The result is too large.";
+constexpr std::string_view kExpMayBeTooLarge = "The result can be too large.";
+constexpr std::string_view kAtan2Undefined = "atan2(0, 0) is undefined.";
+constexpr std::string_view kAtan2MayBeUndefined =
+    "atan2 can be undefined when both values are zero.";
+constexpr std::string_view kAzimuthUndefined =
+    "The azimuth is undefined for a straight up or down direction.";
+constexpr std::string_view kAzimuthMayBeUndefined =
+    "The azimuth can be undefined when the horizontal direction is zero.";
+constexpr std::string_view kElevationUndefined = "The direction has no length.";
+constexpr std::string_view kElevationMayBeUndefined = "The direction can have no length.";
+
+} // namespace analysis_text
+
+// Range of a function result: always a superset of the real values.
+ValueRange FunctionRange(const ExprFunction function, const ValueRange* args)
+{
+    constexpr float kMax = std::numeric_limits<float>::max();
+    const float tiny = std::numeric_limits<float>::denorm_min();
+    switch (function) {
+    case ExprFunction::Abs: return AbsRange(args[0]);
+    case ExprFunction::Sign: return {-1.0F, 1.0F};
+    case ExprFunction::Sqrt:
+        return args[0].hi < 0.0F
+            ? ValueRange::Unbounded()
+            : ValueRange{0.0F, std::sqrt((std::max)(args[0].hi, 0.0F))};
+    case ExprFunction::Pow:
+        return args[0].lo >= 0.0F && args[1].lo >= 0.0F ? ValueRange{0.0F, kMax}
+                                                        : ValueRange::Unbounded();
+    case ExprFunction::Exp:
+        return {SaturateRangeValue(std::exp(args[0].lo)),
+                SaturateRangeValue(std::exp(args[0].hi))};
+    case ExprFunction::Ln:
+        return args[0].hi <= 0.0F
+            ? ValueRange::Unbounded()
+            : ValueRange{std::log((std::max)(args[0].lo, tiny)), std::log(args[0].hi)};
+    case ExprFunction::Log10:
+        return args[0].hi <= 0.0F
+            ? ValueRange::Unbounded()
+            : ValueRange{std::log10((std::max)(args[0].lo, tiny)), std::log10(args[0].hi)};
+    case ExprFunction::Sin:
+    case ExprFunction::Cos: return {-1.0F, 1.0F};
+    case ExprFunction::Tan: return ValueRange::Unbounded();
+    case ExprFunction::Asin: return {-90.0F, 90.0F};
+    case ExprFunction::Acos: return {0.0F, 180.0F};
+    case ExprFunction::Atan: return {-90.0F, 90.0F};
+    case ExprFunction::Atan2: return {-180.0F, 180.0F};
+    case ExprFunction::Floor: return {std::floor(args[0].lo), std::floor(args[0].hi)};
+    case ExprFunction::Ceil: return {std::ceil(args[0].lo), std::ceil(args[0].hi)};
+    case ExprFunction::Round: return {std::round(args[0].lo), std::round(args[0].hi)};
+    case ExprFunction::Trunc: return {std::trunc(args[0].lo), std::trunc(args[0].hi)};
+    case ExprFunction::Frac: return {-1.0F, 1.0F};
+    case ExprFunction::Min: return MinRange(args[0], args[1]);
+    case ExprFunction::Max: return MaxRange(args[0], args[1]);
+    case ExprFunction::Clamp:
+        // clamp(x, a, b) always lands between the two bounds (swapped if
+        // reversed), whatever x is.
+        return {(std::min)(args[1].lo, args[2].lo), (std::max)(args[1].hi, args[2].hi)};
+    case ExprFunction::Lerp:
+        return AddRange(args[0], MulRange(SubRange(args[1], args[0]), args[2]));
+    case ExprFunction::Mod: {
+        if (args[1].ContainsNearZero(kDivisionEpsilon))
+            return ValueRange::Unbounded();
+        const float magnitude = (std::max)(std::abs(args[1].lo), std::abs(args[1].hi));
+        return {-magnitude, magnitude};
+    }
+    case ExprFunction::Deg: return MulRange(args[0], ValueRange::Point(detail::kRadiansToDegrees));
+    case ExprFunction::Rad: return MulRange(args[0], ValueRange::Point(detail::kDegreesToRadians));
+    case ExprFunction::Wrap180: return {-180.0F, 180.0F};
+    case ExprFunction::Wrap360: return {0.0F, 360.0F};
+    case ExprFunction::AngleDiff: return {-180.0F, 180.0F};
+    case ExprFunction::AngleLerp: return {-180.0F, 180.0F};
+    case ExprFunction::Azimuth: return {-180.0F, 180.0F};
+    case ExprFunction::Elevation: return {-90.0F, 90.0F};
+    default: return ValueRange::Unbounded();
+    }
+}
+
 std::uint64_t NextRandom(std::uint64_t& state)
 {
     if (state == 0)
@@ -274,8 +386,8 @@ float RandomUnit(std::uint64_t& state)
 class Parser {
 public:
     Parser(const std::string_view text, const ExpressionContext& context,
-           CompiledExpression& result)
-        : m_text(text), m_context(context), m_result(result)
+           CompiledExpression& result, ExpressionAnalysis* analysis)
+        : m_text(text), m_context(context), m_result(result), m_analysis(analysis)
     {
     }
 
@@ -303,6 +415,8 @@ public:
             m_result.code.size() == 1 && m_result.code[0].opcode == ExprOpCode::PushConstant;
         if (m_result.isConstant)
             m_result.constantValue = m_result.code[0].constant;
+        if (m_analysis != nullptr)
+            m_analysis->range = m_ranges.empty() ? ValueRange::Unbounded() : m_ranges.back();
         return true;
     }
 
@@ -347,15 +461,171 @@ private:
         return true;
     }
 
-    void Push(const ExprOp& op)
+    void Push(const ExprOp& op, const ValueRange& range)
     {
         m_result.code.push_back(op);
         ++m_depth;
         m_maxDepth = (std::max)(m_maxDepth, m_depth);
+        m_ranges.push_back(range);
+    }
+
+    ValueRange PopRange()
+    {
+        // A fold error stops pushing ranges while the parse continues; an
+        // empty stack must never be indexed. The compile already failed.
+        if (m_ranges.empty())
+            return ValueRange::Unbounded();
+        const ValueRange range = m_ranges.back();
+        m_ranges.pop_back();
+        return range;
+    }
+
+    void Report(const DiagnosticSeverity severity, const std::string_view message)
+    {
+        if (m_analysis == nullptr || m_analysis->diagnostics.size() >= 16)
+            return;
+        m_analysis->diagnostics.push_back({severity, std::string(message), m_position + 1});
+        if (severity == DiagnosticSeverity::Error && m_error.empty())
+            SetError(std::string(message));
+    }
+
+    static ValueRange BinaryRange(const ExprOpCode opcode, const ValueRange& left,
+                                  const ValueRange& right)
+    {
+        switch (opcode) {
+        case ExprOpCode::Add: return AddRange(left, right);
+        case ExprOpCode::Subtract: return SubRange(left, right);
+        case ExprOpCode::Multiply: return MulRange(left, right);
+        case ExprOpCode::Divide: return DivRange(left, right);
+        case ExprOpCode::Modulo: {
+            if (right.ContainsNearZero(kDivisionEpsilon))
+                return ValueRange::Unbounded();
+            const float magnitude = (std::max)(std::abs(right.lo), std::abs(right.hi));
+            return {-magnitude, magnitude};
+        }
+        case ExprOpCode::Power:
+            return left.lo >= 0.0F && right.lo >= 0.0F
+                ? ValueRange{0.0F, std::numeric_limits<float>::max()}
+                : ValueRange::Unbounded();
+        default: return ValueRange::Unbounded();
+        }
+    }
+
+    void AnalyzeBinary(const ExprOpCode opcode, const ValueRange& left,
+                       const ValueRange& right)
+    {
+        switch (opcode) {
+        case ExprOpCode::Divide:
+        case ExprOpCode::Modulo:
+            if (right.hi <= kDivisionEpsilon && right.lo >= -kDivisionEpsilon)
+                Report(DiagnosticSeverity::Error, analysis_text::kDivisionByZero);
+            else if (right.ContainsNearZero(kDivisionEpsilon))
+                Report(DiagnosticSeverity::Warning, analysis_text::kDivisorCanBeZero);
+            break;
+        case ExprOpCode::Power:
+            if ((left.hi < 0.0F && right.IsPoint() && right.lo != std::floor(right.lo)) ||
+                (left.IsPoint() && left.lo == 0.0F && right.hi < 0.0F))
+                Report(DiagnosticSeverity::Error, analysis_text::kPowerInvalid);
+            else if ((left.lo < 0.0F && !right.IsPoint()) ||
+                     (left.lo < 0.0F && right.lo != std::floor(right.lo)) ||
+                     (left.ContainsZero() && right.lo < 0.0F))
+                Report(DiagnosticSeverity::Warning, analysis_text::kPowerMayBeInvalid);
+            else if (left.hi > 1.0F && right.hi > 88.7F)
+                Report(DiagnosticSeverity::Warning, analysis_text::kExpMayBeTooLarge);
+            break;
+        default: break;
+        }
+    }
+
+    void AnalyzeFunction(const ExprFunction function, const ValueRange* args)
+    {
+        switch (function) {
+        case ExprFunction::Sqrt: {
+            const DomainStatus status =
+                ClassifyDomain(args[0], 0.0F, std::numeric_limits<float>::max());
+            if (status == DomainStatus::Error)
+                Report(DiagnosticSeverity::Error, analysis_text::kSqrtNegative);
+            else if (status == DomainStatus::Warning)
+                Report(DiagnosticSeverity::Warning, analysis_text::kSqrtCanBeNegative);
+            break;
+        }
+        case ExprFunction::Ln:
+        case ExprFunction::Log10:
+            if (args[0].hi <= 0.0F)
+                Report(DiagnosticSeverity::Error, analysis_text::kLogNonPositive);
+            else if (args[0].lo <= 0.0F)
+                Report(DiagnosticSeverity::Warning, analysis_text::kLogCanBeNonPositive);
+            break;
+        case ExprFunction::Asin:
+        case ExprFunction::Acos: {
+            const float tolerance = 1.0F + kDomainTolerance;
+            if (args[0].hi < -tolerance || args[0].lo > tolerance)
+                Report(DiagnosticSeverity::Error, analysis_text::kAsinDomain);
+            else if (args[0].lo < -1.0F || args[0].hi > 1.0F)
+                Report(DiagnosticSeverity::Warning, analysis_text::kAsinDomain);
+            break;
+        }
+        case ExprFunction::Tan:
+            if (args[0].IsPoint() && std::isnan(TanDeg(args[0].lo)))
+                Report(DiagnosticSeverity::Error, analysis_text::kTanUndefined);
+            else if (RangeTouchesTanPole(args[0]))
+                Report(DiagnosticSeverity::Warning, analysis_text::kTanMayBeUndefined);
+            break;
+        case ExprFunction::Pow:
+            if ((args[0].hi < 0.0F && args[1].IsPoint() &&
+                 args[1].lo != std::floor(args[1].lo)) ||
+                (args[0].IsPoint() && args[0].lo == 0.0F && args[1].hi < 0.0F))
+                Report(DiagnosticSeverity::Error, analysis_text::kPowerInvalid);
+            else if ((args[0].lo < 0.0F && !args[1].IsPoint()) ||
+                     (args[0].lo < 0.0F && args[1].lo != std::floor(args[1].lo)) ||
+                     (args[0].ContainsZero() && args[1].lo < 0.0F))
+                Report(DiagnosticSeverity::Warning, analysis_text::kPowerMayBeInvalid);
+            else if (args[0].hi > 1.0F && args[1].hi > 88.7F)
+                Report(DiagnosticSeverity::Warning, analysis_text::kExpMayBeTooLarge);
+            break;
+        case ExprFunction::Mod:
+            if (args[1].hi <= kDivisionEpsilon && args[1].lo >= -kDivisionEpsilon)
+                Report(DiagnosticSeverity::Error, analysis_text::kDivisionByZero);
+            else if (args[1].ContainsNearZero(kDivisionEpsilon))
+                Report(DiagnosticSeverity::Warning, analysis_text::kDivisorCanBeZero);
+            break;
+        case ExprFunction::Exp:
+            if (args[0].lo > 88.7F)
+                Report(DiagnosticSeverity::Error, analysis_text::kExpTooLarge);
+            else if (args[0].hi > 88.7F)
+                Report(DiagnosticSeverity::Warning, analysis_text::kExpMayBeTooLarge);
+            break;
+        case ExprFunction::Atan2:
+            if (args[0].IsPoint() && args[0].lo == 0.0F && args[1].IsPoint() &&
+                args[1].lo == 0.0F)
+                Report(DiagnosticSeverity::Error, analysis_text::kAtan2Undefined);
+            else if (args[0].ContainsZero() && args[1].ContainsZero())
+                Report(DiagnosticSeverity::Warning, analysis_text::kAtan2MayBeUndefined);
+            break;
+        case ExprFunction::Azimuth:
+            if (args[0].IsPoint() && args[0].lo == 0.0F && args[1].IsPoint() &&
+                args[1].lo == 0.0F)
+                Report(DiagnosticSeverity::Error, analysis_text::kAzimuthUndefined);
+            else if (args[0].ContainsZero() && args[1].ContainsZero())
+                Report(DiagnosticSeverity::Warning, analysis_text::kAzimuthMayBeUndefined);
+            break;
+        case ExprFunction::Elevation:
+            if (args[0].IsPoint() && args[0].lo == 0.0F && args[1].IsPoint() &&
+                args[1].lo == 0.0F && args[2].IsPoint() && args[2].lo == 0.0F)
+                Report(DiagnosticSeverity::Error, analysis_text::kElevationUndefined);
+            else if (args[0].ContainsZero() && args[1].ContainsZero() &&
+                     args[2].ContainsZero())
+                Report(DiagnosticSeverity::Warning, analysis_text::kElevationMayBeUndefined);
+            break;
+        default: break;
+        }
     }
 
     void EmitBinary(const ExprOpCode opcode)
     {
+        const ValueRange rightRange = PopRange();
+        const ValueRange leftRange = PopRange();
+        AnalyzeBinary(opcode, leftRange, rightRange);
         std::vector<ExprOp>& code = m_result.code;
         if (m_context.foldConstants && code.size() >= 2 &&
             code[code.size() - 1].opcode == ExprOpCode::PushConstant &&
@@ -383,10 +653,12 @@ private:
             code.push_back(op);
         }
         --m_depth;
+        m_ranges.push_back(BinaryRange(opcode, leftRange, rightRange));
     }
 
     void EmitNegate()
     {
+        const ValueRange range = PopRange();
         std::vector<ExprOp>& code = m_result.code;
         if (m_context.foldConstants && !code.empty() &&
             code.back().opcode == ExprOpCode::PushConstant) {
@@ -396,15 +668,19 @@ private:
                 return;
             }
             code.back().constant = negated;
-            return;
+        } else {
+            ExprOp op;
+            op.opcode = ExprOpCode::Negate;
+            code.push_back(op);
         }
-        ExprOp op;
-        op.opcode = ExprOpCode::Negate;
-        code.push_back(op);
+        m_ranges.push_back(NegateRange(range));
     }
 
     void EmitCall(const ExprFunction function, const std::size_t argumentCount)
     {
+        ValueRange argumentRanges[kMaxExpressionStackDepth]{};
+        for (std::size_t index = 0; index < argumentCount; ++index)
+            argumentRanges[argumentCount - 1 - index] = PopRange();
         std::vector<ExprOp>& code = m_result.code;
         bool allConstant = code.size() >= argumentCount;
         for (std::size_t index = 0; allConstant && index < argumentCount; ++index)
@@ -436,15 +712,20 @@ private:
             code.push_back(op);
         }
         m_depth -= static_cast<int>(argumentCount) - 1;
+        AnalyzeFunction(function, argumentRanges);
+        m_ranges.push_back(FunctionRange(function, argumentRanges));
     }
 
     void EmitRandom(const bool integer)
     {
+        const ValueRange high = PopRange();
+        const ValueRange low = PopRange();
         ExprOp op;
         op.opcode = integer ? ExprOpCode::RandomInt : ExprOpCode::Random;
         op.operandCount = 2;
         m_result.code.push_back(op);
         --m_depth;
+        m_ranges.push_back(UnionRange(low, high));
     }
 
     bool ParseSum()
@@ -573,7 +854,7 @@ private:
         ExprOp op;
         op.opcode = ExprOpCode::PushConstant;
         op.constant = value;
-        Push(op);
+        Push(op, ValueRange::Point(value));
         return true;
     }
 
@@ -640,7 +921,7 @@ private:
         op.opcode = ExprOpCode::PushObject;
         op.object = objectId;
         op.property = *property;
-        Push(op);
+        Push(op, PropertyRange(*property));
         return true;
     }
 
@@ -733,7 +1014,7 @@ private:
             ExprOp op;
             op.opcode = ExprOpCode::PushConstant;
             op.constant = lowered == "pi" ? kAnglePi : lowered == "tau" ? 2.0F * kAnglePi : 2.718281828F;
-            Push(op);
+            Push(op, ValueRange::Point(op.constant));
             return true;
         }
         if (lowered == "timedelta" || lowered == "timeelapsed" || lowered == "tickcount") {
@@ -741,7 +1022,9 @@ private:
             op.opcode = lowered == "timedelta" ? ExprOpCode::PushTimeDelta
                 : lowered == "timeelapsed"       ? ExprOpCode::PushTimeElapsed
                                                 : ExprOpCode::PushTickCount;
-            Push(op);
+            Push(op, lowered == "timedelta"
+                    ? ValueRange{1.0e-6F, 1.0F}
+                    : ValueRange{0.0F, std::numeric_limits<float>::max()});
             return true;
         }
         std::string suggestion;
@@ -818,6 +1101,8 @@ private:
     std::string_view m_text;
     const ExpressionContext& m_context;
     CompiledExpression& m_result;
+    ExpressionAnalysis* m_analysis = nullptr;
+    std::vector<ValueRange> m_ranges;
     std::size_t m_position = 0;
     std::size_t m_nodeCount = 0;
     int m_depth = 0;
@@ -876,11 +1161,32 @@ std::optional<std::uint64_t> ResolveObjectName(const Scene& scene, const std::st
 
 } // namespace
 
+bool ExpressionAnalysis::HasError() const
+{
+    for (const ExpressionDiagnostic& diagnostic : diagnostics) {
+        if (diagnostic.severity == DiagnosticSeverity::Error)
+            return true;
+    }
+    return false;
+}
+
+bool ExpressionAnalysis::HasWarning() const
+{
+    for (const ExpressionDiagnostic& diagnostic : diagnostics) {
+        if (diagnostic.severity == DiagnosticSeverity::Warning)
+            return true;
+    }
+    return false;
+}
+
 bool CompileExpression(const std::string_view text, const ExpressionContext& context,
-                       CompiledExpression& result, ExpressionError* error)
+                       CompiledExpression& result, ExpressionError* error,
+                       ExpressionAnalysis* analysis)
 {
     result = CompiledExpression{};
-    Parser parser(text, context, result);
+    if (analysis != nullptr)
+        *analysis = ExpressionAnalysis{};
+    Parser parser(text, context, result, analysis);
     ExpressionError parseError;
     if (!parser.Parse(parseError)) {
         if (error != nullptr)

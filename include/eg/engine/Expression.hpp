@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/EventSheet.hpp>
+#include <eg/engine/ValueRange.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -98,6 +99,23 @@ struct ExpressionError {
     std::size_t column = 0; // 1-based position in the source text
 };
 
+enum class DiagnosticSeverity : std::uint8_t { Warning, Error };
+
+// A non-blocking (warning) or blocking (error) finding from the range
+// analysis. Plain English, one sentence.
+struct ExpressionDiagnostic {
+    DiagnosticSeverity severity = DiagnosticSeverity::Warning;
+    std::string message;
+    std::size_t column = 0;
+};
+
+struct ExpressionAnalysis {
+    std::vector<ExpressionDiagnostic> diagnostics;
+    ValueRange range{};
+    bool HasError() const;
+    bool HasWarning() const;
+};
+
 // Resolves an object name while parsing ("Cube 1".X or Cube1.X). Optional:
 // when null, named object references are rejected; obj(<id>).X always works.
 struct ExpressionContext {
@@ -123,7 +141,8 @@ inline constexpr std::size_t kMaxExpressionNodes = 512;
 inline constexpr std::size_t kMaxExpressionStackDepth = 64;
 
 bool CompileExpression(std::string_view text, const ExpressionContext& context,
-                       CompiledExpression& result, ExpressionError* error = nullptr);
+                       CompiledExpression& result, ExpressionError* error = nullptr,
+                       ExpressionAnalysis* analysis = nullptr);
 float EvaluateExpression(const CompiledExpression& expression,
                          const ExpressionEnvironment& environment);
 // Evaluates a slice of already-compiled bytecode (the runtime shares one

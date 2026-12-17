@@ -5,10 +5,12 @@
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -278,6 +280,172 @@ void TestConstantFoldingMatchesEvaluation()
     }
 }
 
+void TestAnalysis()
+{
+    const auto compileWith = [](const std::string_view text, eg::ExpressionAnalysis& analysis) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        return eg::CompileExpression(text, {}, expression, &error, &analysis);
+    };
+
+    for (const char* text : {"1/(0*obj(1).X)", "sqrt(-1-abs(obj(1).X))",
+                             "ln(-abs(obj(1).X))", "ln(0*obj(1).X)", "asin(2+abs(obj(1).X))",
+                             "exp(100+abs(obj(1).X))"}) {
+        eg::ExpressionAnalysis analysis;
+        Check(!compileWith(text, analysis), std::string("analysis rejects: ") + text);
+        Check(analysis.HasError(), std::string("the rejection is an error: ") + text);
+    }
+    {
+        // Without the analysis the same expression still compiles: the
+        // run-time path does not pay for ranges.
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        Check(eg::CompileExpression("1/(0*obj(1).X)", {}, expression, &error),
+              "without analysis the expression compiles");
+    }
+
+    const char* warnings[] = {
+        "1/(obj(1).X - 5)", "1/obj(1).Width", "10 % obj(1).Width", "sqrt(obj(1).X)",
+        "ln(obj(1).Y)", "log10(obj(1).Z)", "asin(obj(1).X)", "acos(obj(1).X/2)",
+        "tan(obj(1).Yaw)", "pow(obj(1).X, 0.5)", "pow(0, obj(1).X)", "exp(obj(1).X)",
+        "atan2(obj(1).X, obj(1).Y)",
+    };
+    for (const char* text : warnings) {
+        eg::ExpressionAnalysis analysis;
+        Check(compileWith(text, analysis), std::string("warning expression compiles: ") + text);
+        Check(analysis.HasWarning() && !analysis.HasError(),
+              std::string("expected only a warning: ") + text);
+    }
+
+    const char* quiet[] = {
+        "1/(1+obj(1).Width)", "1/TimeDelta", "sqrt(abs(obj(1).X))", "sqrt(obj(1).Width)",
+        "ln(1+abs(obj(1).X))", "asin(sin(obj(1).X))", "acos(cos(obj(1).X))", "tan(45)",
+        "pow(abs(obj(1).X), 0.5)", "pow(2, clamp(obj(1).X, 0, 10))",
+        "1/max(obj(1).Width, 0.001)", "1/clamp(obj(1).X, 0.1, 5)",
+        "sin(obj(1).X)*cos(obj(1).Y)",
+    };
+    for (const char* text : quiet) {
+        eg::ExpressionAnalysis analysis;
+        Check(compileWith(text, analysis), std::string("quiet expression compiles: ") + text);
+        Check(!analysis.HasWarning() && !analysis.HasError(),
+              std::string("expected no diagnostics: ") + text);
+    }
+
+    {
+        eg::ExpressionAnalysis analysis;
+        Check(compileWith("obj(1).Yaw", analysis), "a rotation range compiles");
+        Check(analysis.range.lo == -180.0F && analysis.range.hi == 180.0F,
+              "a rotation reads in [-180, 180]");
+    }
+}
+
+struct ExpressionGenerator {
+    std::uint64_t state = 0x2545f4914f6cdd1dULL;
+
+    std::uint32_t Next()
+    {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        return static_cast<std::uint32_t>((state * 2685821657736338717ULL) >> 32);
+    }
+    int Pick(const int count) { return static_cast<int>(Next() % static_cast<std::uint32_t>(count)); }
+};
+
+std::string GenerateExpression(ExpressionGenerator& generator, const int depth)
+{
+    if (depth <= 0 || generator.Pick(3) == 0) {
+        switch (generator.Pick(10)) {
+        case 0: return "0";
+        case 1: return "1";
+        case 2: return "-1";
+        case 3: return "0.5";
+        case 4: return "45";
+        case 5: return "90";
+        case 6: return "obj(1).X";
+        case 7: return "obj(1).Width";
+        case 8: return "obj(1).Yaw";
+        default: return "TimeDelta";
+        }
+    }
+    if (generator.Pick(2) == 0) {
+        static const char* binary[] = {"+", "-", "*", "/", "%", "^"};
+        const std::string left = GenerateExpression(generator, depth - 1);
+        const std::string right = GenerateExpression(generator, depth - 1);
+        return "(" + left + " " + binary[generator.Pick(6)] + " " + right + ")";
+    }
+    struct Function {
+        const char* name;
+        int arity;
+    };
+    static const Function functions[] = {
+        {"abs", 1},     {"sign", 1},  {"sqrt", 1},  {"sin", 1},   {"cos", 1},
+        {"tan", 1},     {"asin", 1},  {"acos", 1},  {"atan", 1},  {"ln", 1},
+        {"log10", 1},   {"exp", 1},   {"floor", 1}, {"frac", 1},  {"pow", 2},
+        {"atan2", 2},   {"mod", 2},   {"min", 2},   {"max", 2},   {"clamp", 3},
+        {"lerp", 3},    {"wrap180", 1}, {"angleDiff", 2}, {"azimuth", 2}, {"elevation", 3},
+    };
+    const Function& function =
+        functions[generator.Pick(static_cast<int>(std::size(functions)))];
+    std::string text = std::string(function.name) + "(";
+    for (int index = 0; index < function.arity; ++index) {
+        if (index != 0)
+            text += ", ";
+        text += GenerateExpression(generator, depth - 1);
+    }
+    return text + ")";
+}
+
+// Environment values stay inside the declared property ranges (no NaN, no
+// overflow-sized magnitudes), so any NaN result is a domain violation the
+// analysis should have flagged.
+float RangeReader(void* context, std::uint64_t, eg::ObjectProperty property)
+{
+    auto& generator = *static_cast<ExpressionGenerator*>(context);
+    const eg::ValueRange range = eg::PropertyRange(property);
+    float value = 0.5F;
+    switch (generator.Pick(8)) {
+    case 0: value = 0.0F; break;
+    case 1: value = 1.0F; break;
+    case 2: value = -1.0F; break;
+    case 3: value = 1.0e-13F; break;
+    case 4: value = -1.0e-13F; break;
+    case 5: value = 1.0e6F; break;
+    case 6: value = -1.0e6F; break;
+    default: value = 0.5F; break;
+    }
+    return (std::max)(range.lo, (std::min)(range.hi, value));
+}
+
+void TestAnalysisSoundness()
+{
+    ExpressionGenerator generator;
+    int checked = 0;
+    for (int sample = 0; sample < 300; ++sample) {
+        const std::string text = GenerateExpression(generator, 4);
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        eg::ExpressionAnalysis analysis;
+        if (!eg::CompileExpression(text, {}, expression, &error, &analysis))
+            continue; // Errors are stricter than soundness requires.
+        if (analysis.HasWarning())
+            continue;
+        ++checked;
+        for (int environmentIndex = 0; environmentIndex < 200; ++environmentIndex) {
+            eg::ExpressionEnvironment environment;
+            environment.timeDelta = 1.0F / 60.0F; // inside the declared (0, 1] range
+            environment.readObject = RangeReader;
+            environment.objectContext = &generator;
+            const float value = eg::EvaluateExpression(expression, environment);
+            if (std::isnan(value)) {
+                std::cerr << "unsound analysis: no diagnostics but NaN for " << text << '\n';
+                Check(false, "the analysis never misses a domain violation");
+            }
+        }
+    }
+    Check(checked > 20, "the soundness test checked a meaningful number of expressions");
+}
+
 } // namespace
 
 int main()
@@ -287,6 +455,8 @@ int main()
     TestNaNPropagation();
     TestConstantErrors();
     TestConstantFoldingMatchesEvaluation();
+    TestAnalysis();
+    TestAnalysisSoundness();
     TestUndefinedReadSkipsTheAction();
     TestRuntimeModuloEpsilon();
     BenchmarkExpressions();
