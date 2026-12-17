@@ -2140,6 +2140,11 @@ void TestCollisionAndTransparencyModel()
     Check(collisionSentence.find("colliding") != std::string::npos &&
               collisionSentence.find("mesh") != std::string::npos,
           "the collision sentence names the objects and the shape");
+    eg::Condition surface;
+    surface.kind = eg::ConditionKind::ObjectSurfaceType;
+    surface.mode = 2;
+    Check(eg::DescribeCondition(scene, surface).find("Fade") != std::string::npos,
+          "the surface type sentence names the mode");
 }
 
 void TestActionArgumentCounts()

@@ -86,6 +86,22 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
         return "The object no longer exists.";
     if (condition.otherObjectId != 0 && scene.FindObject(condition.otherObjectId) == nullptr)
         return "The other object no longer exists.";
+    if (condition.kind == ConditionKind::ObjectCollision ||
+        condition.kind == ConditionKind::ObjectCollisionStarted ||
+        condition.kind == ConditionKind::ObjectCollisionEnded ||
+        condition.kind == ConditionKind::ObjectInside) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        if (condition.otherObjectId == 0)
+            return "No other object is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::ObjectSurfaceType ||
+        condition.kind == ConditionKind::ObjectTransparencyState) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        return {};
+    }
     if (condition.kind == ConditionKind::ObjectNumber ||
         condition.kind == ConditionKind::ObjectDistance ||
         condition.kind == ConditionKind::ObjectAngle ||

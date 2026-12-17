@@ -840,6 +840,17 @@ void EventPickerDialog::DrawObjectItems(Scene&)
         m_conditionDraft.axis = kind == ConditionKind::ObjectFacingObject ? 2 : 0;
         OpenParameters(Page::ObjectItems);
     };
+    const auto transparencyConditionItem = [this](const char* label, const ConditionKind kind) {
+        ImGui::PushID(3000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(EventIcon::Opacity, label);
+        ImGui::PopID();
+        if (!clicked)
+            return;
+        m_conditionDraft = Condition{};
+        m_conditionDraft.kind = kind;
+        m_conditionDraft.objectId = m_objectId;
+        OpenParameters(Page::ObjectItems);
+    };
 
     if (m_condition) {
         if (ImGui::CollapsingHeader("POSITION", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -898,6 +909,13 @@ void EventPickerDialog::DrawObjectItems(Scene&)
             angleConditionItem("Angle on an axis", ConditionKind::ObjectAngle);
             angleConditionItem("Facing another object", ConditionKind::ObjectFacingObject);
             angleConditionItem("Angle between two rotations", ConditionKind::ObjectAngleBetween);
+        }
+        if (ImGui::CollapsingHeader("TRANSPARENCY", ImGuiTreeNodeFlags_DefaultOpen)) {
+            conditionItem("Opacity", EventIcon::Opacity, ObjectProperty::Opacity);
+            conditionItem("Alpha cutoff", EventIcon::Opacity, ObjectProperty::AlphaCutoff);
+            conditionItem("Transmission", EventIcon::Opacity, ObjectProperty::Transmission);
+            transparencyConditionItem("Surface type", ConditionKind::ObjectSurfaceType);
+            transparencyConditionItem("Transparency state", ConditionKind::ObjectTransparencyState);
         }
         return;
     }
@@ -1074,6 +1092,9 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::ObjectAngleBetween:
             return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
                 ExpressionCheck(m_conditionDraft.value, scene).error.empty();
+        case ConditionKind::ObjectSurfaceType:
+        case ConditionKind::ObjectTransparencyState:
+            return m_conditionDraft.objectId != 0;
         default: return false;
         }
     }
@@ -1185,6 +1206,24 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 AxisCombo(draft.axis);
             }
             compareAndValue();
+        } else if (draft.kind == ConditionKind::ObjectSurfaceType ||
+                   draft.kind == ConditionKind::ObjectTransparencyState) {
+            const bool surface = draft.kind == ConditionKind::ObjectSurfaceType;
+            ImGui::TextUnformatted(surface ? "Surface type" : "Transparency state");
+            static constexpr const char* surfaces[] = {"Opaque", "Cutout", "Fade",
+                                                       "Transparent"};
+            static constexpr const char* states[] = {"Fully opaque", "Partially transparent",
+                                                     "Fully invisible", "Uses blending"};
+            const char* const* labels = surface ? surfaces : states;
+            const std::uint8_t safe = draft.mode < 4 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(260.0F);
+            if (ImGui::BeginCombo("##mode", labels[safe])) {
+                for (std::uint8_t index = 0; index < 4; ++index) {
+                    if (ImGui::Selectable(labels[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
         }
     } else {
         Action& draft = m_actionDraft;

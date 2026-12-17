@@ -16,6 +16,8 @@ enum class EventIcon {
     Scale,
     Distance,
     Rotation,
+    Opacity,
+    Collision,
     Object,
     Function,
     Constant,

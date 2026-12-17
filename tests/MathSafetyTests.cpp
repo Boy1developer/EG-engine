@@ -826,6 +826,12 @@ void TestRowAnalysis()
     Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::PositionX,
                                eg::CompareOp::Less, "5").empty(),
           "an unbounded property is quiet");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::Opacity,
+                               eg::CompareOp::Greater, "1").size() == 1,
+          "an opacity above one is flagged");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::Opacity,
+                               eg::CompareOp::Less, "1").empty(),
+          "a possible opacity comparison is quiet");
 
     const auto actionDiagnostics = [&scene](const eg::ActionKind kind,
                                             const eg::ObjectProperty property,

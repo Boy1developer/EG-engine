@@ -140,6 +140,23 @@ void DrawRotation(const Painter& painter)
     painter.ArrowHead(11.05F, 3.42F, 0.832F, 0.554F);
 }
 
+void DrawOpacity(const Painter& painter)
+{
+    // Circle with one filled half: an opacity/alpha symbol.
+    painter.drawList->AddCircle(painter.At(8.0F, 8.0F), painter.Length(5.5F), painter.color, 0,
+                               painter.Thickness());
+    painter.drawList->PathArcTo(painter.At(8.0F, 8.0F), painter.Length(5.5F), 1.5707963F,
+                                4.712389F, 16);
+    painter.drawList->PathFillConvex(painter.color);
+}
+
+void DrawCollision(const Painter& painter)
+{
+    // Two overlapping boxes: a collision.
+    painter.Rect(1.5F, 4.5F, 9.5F, 12.5F, 1.0F);
+    painter.Rect(6.5F, 1.5F, 14.5F, 9.5F, 1.0F);
+}
+
 void DrawDistance(const Painter& painter)
 {
     painter.Rect(1.5F, 6.0F, 5.5F, 10.0F, 1.0F);
@@ -194,6 +211,8 @@ void DrawEventIcon(ImDrawList* drawList, const EventIcon icon, const ImVec2 topL
     case EventIcon::Height: DrawHeight(painter); break;
     case EventIcon::Scale: DrawScale(painter); break;
     case EventIcon::Rotation: DrawRotation(painter); break;
+    case EventIcon::Opacity: DrawOpacity(painter); break;
+    case EventIcon::Collision: DrawCollision(painter); break;
     case EventIcon::Distance: DrawDistance(painter); break;
     case EventIcon::Object: DrawObject(painter); break;
     case EventIcon::Function: DrawFunction(painter); break;

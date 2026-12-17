@@ -116,6 +116,10 @@ inline ValueRange PropertyRange(const ObjectProperty property)
     case ObjectProperty::RotationY:
     case ObjectProperty::RotationZ:
         return {-180.0F, 180.0F};
+    case ObjectProperty::Opacity:
+    case ObjectProperty::AlphaCutoff:
+    case ObjectProperty::Transmission:
+        return {0.0F, 1.0F};
     default: return ValueRange::Unbounded();
     }
 }
