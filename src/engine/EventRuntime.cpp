@@ -116,6 +116,10 @@ void EventRuntime::Stop()
     m_derived.Reset(0);
     m_logged.clear();
     m_conditionLogged.clear();
+    m_pairCache.clear();
+    m_edgeStates.clear();
+    m_pairCacheMask = 0;
+    m_stats = EventRuntimeStats{};
     m_firedEvents.clear();
     m_elapsed = 0.0;
     m_tickCount = 0;
@@ -181,6 +185,30 @@ void EventRuntime::Compile(const Scene& scene)
     }
     m_logged.assign(m_sheet.actions.size(), false);
     m_conditionLogged.assign(m_sheet.conditions.size(), false);
+    m_stats = EventRuntimeStats{};
+    m_edgeStates.clear();
+    for (std::size_t index = 0; index < m_sheet.conditions.size(); ++index) {
+        CompiledCondition& condition = m_sheet.conditions[index];
+        if (condition.opcode != ConditionOp::ObjectCollisionStarted &&
+            condition.opcode != ConditionOp::ObjectCollisionEnded)
+            continue;
+        condition.edge = static_cast<std::uint32_t>(m_edgeStates.size());
+        CollisionEdgeState state;
+        state.condition = static_cast<std::uint32_t>(index);
+        m_edgeStates.push_back(state);
+    }
+    std::size_t pairCount = 0;
+    for (const CompiledCondition& condition : m_sheet.conditions) {
+        if (condition.opcode == ConditionOp::ObjectCollision ||
+            condition.opcode == ConditionOp::ObjectCollisionStarted ||
+            condition.opcode == ConditionOp::ObjectCollisionEnded)
+            ++pairCount;
+    }
+    std::size_t cacheSize = 16;
+    while (cacheSize < pairCount * 2)
+        cacheSize *= 2;
+    m_pairCache.assign(cacheSize, CollisionCacheEntry{});
+    m_pairCacheMask = static_cast<std::uint32_t>(cacheSize - 1);
     m_firedEvents.clear();
     m_firedEvents.reserve(m_sheet.events.size());
 }
@@ -264,10 +292,21 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     case ConditionKind::ObjectCollision:
     case ConditionKind::ObjectCollisionStarted:
     case ConditionKind::ObjectCollisionEnded:
-    case ConditionKind::ObjectInside:
-        // Accepted by the model and the file format, not wired yet.
-        compiled.opcode = ConditionOp::AlwaysFalse;
+    case ConditionKind::ObjectInside: {
+        compiled.opcode = condition.kind == ConditionKind::ObjectCollision
+            ? ConditionOp::ObjectCollision
+            : condition.kind == ConditionKind::ObjectCollisionStarted
+            ? ConditionOp::ObjectCollisionStarted
+            : condition.kind == ConditionKind::ObjectCollisionEnded
+            ? ConditionOp::ObjectCollisionEnded
+            : ConditionOp::ObjectInside;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.otherObject = FindObjectIndex(scene, condition.otherObjectId);
+        if (compiled.object == kNoObjectIndex || compiled.otherObject == kNoObjectIndex ||
+            compiled.object == compiled.otherObject)
+            compiled.opcode = ConditionOp::AlwaysFalse;
         break;
+    }
     case ConditionKind::ObjectSurfaceType: {
         compiled.opcode = ConditionOp::ObjectSurfaceType;
         compiled.object = FindObjectIndex(scene, condition.objectId);
@@ -585,6 +624,41 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         result = matches;
         break;
     }
+    case ConditionOp::ObjectCollision: {
+        const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
+                                                condition.mode, context);
+        if (outcome == PairOutcome::Invalid) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = outcome == PairOutcome::Overlapping;
+        break;
+    }
+    case ConditionOp::ObjectCollisionStarted:
+    case ConditionOp::ObjectCollisionEnded: {
+        if (condition.edge >= m_edgeStates.size())
+            return false;
+        const CollisionEdgeState& edge = m_edgeStates[condition.edge];
+        if (edge.invalid != 0) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = condition.opcode == ConditionOp::ObjectCollisionStarted
+            ? (edge.current != 0 && edge.previous == 0)
+            : (edge.current == 0 && edge.previous != 0);
+        break;
+    }
+    case ConditionOp::ObjectInside: {
+        bool invalid = false;
+        const bool contained = TestInside(condition.object, condition.otherObject,
+                                          condition.mode, context, invalid);
+        if (invalid) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = contained;
+        break;
+    }
     default: return false;
     }
     return condition.negate ? !result : result;
@@ -609,6 +683,129 @@ void EventRuntime::ReportInvalidCondition(const std::size_t conditionIndex,
     if (m_settings.logSink != nullptr)
         m_settings.logSink(m_settings.logContext,
                            EventLogEntry{EventLogKind::InvalidCondition, condition.rowId});
+}
+
+EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
+                                                    const std::uint32_t second,
+                                                    const std::uint8_t mode,
+                                                    TickContext& context)
+{
+    Scene& scene = *context.scene;
+    if (first >= scene.Objects().size() || second >= scene.Objects().size())
+        return PairOutcome::Invalid;
+    SceneObject& objectA = scene.Objects()[first];
+    SceneObject& objectB = scene.Objects()[second];
+    if (objectA.type == ObjectType::DirectionalLight ||
+        objectB.type == ObjectType::DirectionalLight)
+        return PairOutcome::Invalid;
+    const std::uint32_t stampA = context.derived->Stamp(first);
+    const std::uint32_t stampB = context.derived->Stamp(second);
+    const std::uint32_t low = (std::min)(first, second);
+    const std::uint32_t high = (std::max)(first, second);
+    const std::uint32_t stampLow = first == low ? stampA : stampB;
+    const std::uint32_t stampHigh = first == low ? stampB : stampA;
+
+    CollisionCacheEntry* entry = nullptr;
+    std::uint32_t insertion = 0;
+    bool hasInsertion = false;
+    if (m_pairCacheMask != 0) {
+        std::uint32_t slot = ((low * 73856093U) ^ (high * 19349663U) ^
+                              (static_cast<std::uint32_t>(mode) * 83492791U)) &
+            m_pairCacheMask;
+        for (;;) {
+            CollisionCacheEntry& candidate = m_pairCache[slot];
+            if (candidate.first == kNoObjectIndex) {
+                insertion = slot;
+                hasInsertion = true;
+                break;
+            }
+            if (candidate.first == low && candidate.second == high && candidate.mode == mode) {
+                entry = &candidate;
+                break;
+            }
+            slot = (slot + 1) & m_pairCacheMask;
+        }
+        if (entry != nullptr && entry->stampFirst == stampLow &&
+            entry->stampSecond == stampHigh) {
+            ++m_stats.cacheHits;
+            return static_cast<PairOutcome>(entry->result);
+        }
+    }
+
+    const DerivedObject& boundsA = context.derived->Get(first, objectA, context.bounds);
+    const DerivedObject& boundsB = context.derived->Get(second, objectB, context.bounds);
+    PairOutcome outcome = PairOutcome::Invalid;
+    if (boundsA.valid && boundsB.valid) {
+        ++m_stats.aabbTests;
+        if (!AabbOverlap(boundsA.minimum, boundsA.maximum, boundsB.minimum,
+                         boundsB.maximum)) {
+            outcome = PairOutcome::Separated;
+        } else if (mode == 0) {
+            outcome = PairOutcome::Overlapping;
+        } else {
+            ++m_stats.obbTests;
+            outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
+                                 boundsB.center, boundsB.halfExtents, boundsB.rotation)
+                ? PairOutcome::Overlapping
+                : PairOutcome::Separated;
+        }
+    }
+
+    const CollisionCacheEntry filled{low, high, stampLow, stampHigh,
+                                     static_cast<std::uint8_t>(mode),
+                                     static_cast<std::uint8_t>(outcome)};
+    if (entry != nullptr)
+        *entry = filled;
+    else if (hasInsertion)
+        m_pairCache[insertion] = filled;
+    return outcome;
+}
+
+bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t second,
+                              const std::uint8_t mode, TickContext& context, bool& invalid)
+{
+    invalid = false;
+    Scene& scene = *context.scene;
+    if (first >= scene.Objects().size() || second >= scene.Objects().size()) {
+        invalid = true;
+        return false;
+    }
+    const SceneObject& innerObject = scene.Objects()[first];
+    const SceneObject& outerObject = scene.Objects()[second];
+    if (innerObject.type == ObjectType::DirectionalLight ||
+        outerObject.type == ObjectType::DirectionalLight) {
+        invalid = true;
+        return false;
+    }
+    const DerivedObject& inner =
+        context.derived->Get(first, innerObject, context.bounds);
+    const DerivedObject& outer =
+        context.derived->Get(second, outerObject, context.bounds);
+    if (!inner.valid || !outer.valid) {
+        invalid = true;
+        return false;
+    }
+    ++m_stats.aabbTests;
+    if (mode == 0)
+        return AabbContains(outer.minimum, outer.maximum, inner.minimum, inner.maximum);
+    ++m_stats.obbTests;
+    return ObbContains(outer.center, outer.halfExtents, outer.rotation, inner.center,
+                       inner.halfExtents, inner.rotation);
+}
+
+void EventRuntime::RollEdgeStates(TickContext& context)
+{
+    for (CollisionEdgeState& edge : m_edgeStates) {
+        const CompiledCondition& condition = m_sheet.conditions[edge.condition];
+        const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
+                                                condition.mode, context);
+        const std::uint8_t current = outcome == PairOutcome::Overlapping ? 1 : 0;
+        edge.invalid = outcome == PairOutcome::Invalid ? 1 : 0;
+        // The first tick after Compile has no history: no spurious "started".
+        edge.previous = edge.evaluated ? edge.current : current;
+        edge.current = current;
+        edge.evaluated = true;
+    }
 }
 
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
@@ -1012,6 +1209,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.randomState = &m_randomState;
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
+    if (!m_edgeStates.empty())
+        RollEdgeStates(context);
     for (const CompiledEvent& event : m_sheet.events) {
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {

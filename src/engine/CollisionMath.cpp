@@ -296,6 +296,45 @@ bool ObbOverlap(const Vec3& centerA, const Vec3& halfA, const Mat3& rotationA,
     return true;
 }
 
+bool ObbContains(const Vec3& centerOuter, const Vec3& halfOuter, const Mat3& rotationOuter,
+                 const Vec3& centerInner, const Vec3& halfInner, const Mat3& rotationInner)
+{
+    if (!FiniteVec(centerOuter) || !FiniteVec(centerInner) || !FiniteMat(rotationOuter) ||
+        !FiniteMat(rotationInner))
+        return false;
+    if (halfOuter.x < 0.0F || halfOuter.y < 0.0F || halfOuter.z < 0.0F || halfInner.x < 0.0F ||
+        halfInner.y < 0.0F || halfInner.z < 0.0F)
+        return false;
+    Vec3 outerAxes[3];
+    Vec3 innerAxes[3];
+    for (int index = 0; index < 3; ++index) {
+        outerAxes[index] = Row(rotationOuter, index);
+        innerAxes[index] = Row(rotationInner, index);
+        for (int box = 0; box < 2; ++box) {
+            Vec3& axis = box == 0 ? outerAxes[index] : innerAxes[index];
+            const float length = LengthVec(axis);
+            if (!(length > kAxisEpsilon))
+                return false;
+            axis = ScaleVec(axis, 1.0F / length);
+        }
+    }
+    for (int corner = 0; corner < 8; ++corner) {
+        const Vec3 local{(corner & 1) != 0 ? halfInner.x : -halfInner.x,
+                         (corner & 2) != 0 ? halfInner.y : -halfInner.y,
+                         (corner & 4) != 0 ? halfInner.z : -halfInner.z};
+        const Vec3 offset = AddVec(AddVec(ScaleVec(innerAxes[0], local.x),
+                                         ScaleVec(innerAxes[1], local.y)),
+                                   ScaleVec(innerAxes[2], local.z));
+        const Vec3 delta = SubVec(AddVec(centerInner, offset), centerOuter);
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::abs(DotVec(delta, outerAxes[axis])) >
+                Component(halfOuter, axis) + kAxisEpsilon)
+                return false;
+        }
+    }
+    return true;
+}
+
 bool TriangleIntersectsTriangle(const Vec3& a0, const Vec3& a1, const Vec3& a2,
                                 const Vec3& b0, const Vec3& b1, const Vec3& b2)
 {

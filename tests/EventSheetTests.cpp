@@ -2147,6 +2147,241 @@ void TestCollisionAndTransparencyModel()
           "the surface type sentence names the mode");
 }
 
+// Moves `movedId` to the target object's X every tick through a real
+// SetPosition action, so the runtime's caches are invalidated the way they
+// are during play (direct scene edits are not seen by the runtime).
+std::uint64_t AddPositionDriver(eg::Scene& scene, const std::uint64_t movedId)
+{
+    const std::uint64_t targetId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::SetPosition;
+    action->objectId = movedId;
+    action->args = {"obj(" + std::to_string(targetId) + ").X", "0", "0"};
+    return targetId;
+}
+
+void TestCollisionConditions()
+{
+    const auto tick = [](eg::Scene& scene, eg::EventRuntime& runtime, const int count = 1,
+                         const eg::InputSnapshot& input = eg::InputSnapshot{}) {
+        for (int index = 0; index < count; ++index)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+    };
+    {
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectCollision;
+        fixture.condition->objectId = first;
+        fixture.condition->otherObjectId = second;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = counter;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "overlapping cubes collide");
+        scene.FindObject(target)->transform.position = {1.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "touching cubes do not collide");
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "separated cubes do not collide");
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 2.0F,
+              "the pair collides again after moving back");
+
+        fixture.condition->mode = 1; // oriented box
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 3.0F,
+              "the oriented box mode collides for overlapping boxes");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture started = AddEventFixture(scene);
+        started.condition->kind = eg::ConditionKind::ObjectCollisionStarted;
+        started.condition->objectId = first;
+        started.condition->otherObjectId = second;
+        started.action->kind = eg::ActionKind::ObjectNumber;
+        started.action->objectId = counter;
+        started.action->property = eg::ObjectProperty::PositionY;
+        started.action->modify = eg::ModifyOp::Add;
+        started.action->args = {"1"};
+        const EventFixture ended = AddEventFixture(scene);
+        ended.condition->kind = eg::ConditionKind::ObjectCollisionEnded;
+        ended.condition->objectId = first;
+        ended.condition->otherObjectId = second;
+        ended.action->kind = eg::ActionKind::ObjectNumber;
+        ended.action->objectId = counter;
+        ended.action->property = eg::ObjectProperty::PositionZ;
+        ended.action->modify = eg::ModifyOp::Add;
+        ended.action->args = {"1"};
+        eg::EventRuntime runtime;
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        scene.FindObject(second)->transform.position = {2.0F, 0.0F, 0.0F};
+        runtime.Start(scene, {});
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.y == 0.0F,
+              "started does not fire while separated");
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "started fires on entry");
+        tick(scene, runtime, 3);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "started fires exactly once");
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.z == 1.0F,
+              "ended fires on exit");
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.z == 1.0F,
+              "ended fires exactly once");
+    }
+    {
+        // The edge state is rolled every tick, so an earlier false condition
+        // (short-circuit) cannot make a later tick look like a new start.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* key = scene.Events().AddCondition(event->id);
+        key->kind = eg::ConditionKind::KeyPressed;
+        key->key = eg::KeyCode::W;
+        eg::Condition* started = scene.Events().AddCondition(event->id);
+        started->kind = eg::ConditionKind::ObjectCollisionStarted;
+        started->objectId = first;
+        started->otherObjectId = second;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = first;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        eg::InputSnapshot pressed;
+        pressed.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        pressed.anyDown = true;
+        tick(scene, runtime, 1, pressed);
+        Check(scene.FindObject(first)->transform.position.y == 0.0F,
+              "a start that happened while the event was short-circuited is not replayed");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const EventFixture missing = AddEventFixture(scene);
+        missing.condition->kind = eg::ConditionKind::ObjectCollision;
+        missing.condition->objectId = cubeId;
+        missing.condition->otherObjectId = 999;
+        missing.condition->negate = true;
+        missing.action->kind = eg::ActionKind::ObjectNumber;
+        missing.action->objectId = cubeId;
+        missing.action->property = eg::ObjectProperty::PositionY;
+        missing.action->args = {"1"};
+        const EventFixture light = AddEventFixture(scene);
+        light.condition->kind = eg::ConditionKind::ObjectCollision;
+        light.condition->objectId = cubeId;
+        light.condition->otherObjectId = lightId;
+        light.condition->negate = true;
+        light.action->kind = eg::ActionKind::ObjectNumber;
+        light.action->objectId = cubeId;
+        light.action->property = eg::ObjectProperty::PositionY;
+        light.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime, 3);
+        Check(scene.FindObject(cubeId)->transform.position.y == 0.0F,
+              "a missing object or a light never collides, even under NOT");
+    }
+    {
+        // A structure change recompiles and resets the edge state.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectCollisionStarted;
+        fixture.condition->objectId = first;
+        fixture.condition->otherObjectId = second;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = first;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(first)->transform.position.y == 1.0F, "the start fired once");
+        scene.AddObject(eg::ObjectType::Cube); // structure revision changes
+        tick(scene, runtime);
+        Check(scene.FindObject(first)->transform.position.y == 1.0F,
+              "a recompile does not replay a start");
+    }
+    {
+        // The pair cache: static pairs are hits; a moved object recomputes.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectCollision;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        eg::Event* mover = scene.Events().AddEvent();
+        eg::Condition* key = scene.Events().AddCondition(mover->id);
+        key->kind = eg::ConditionKind::KeyPressed;
+        key->key = eg::KeyCode::W;
+        eg::Action* move = scene.Events().AddAction(mover->id);
+        move->kind = eg::ActionKind::ObjectNumber;
+        move->objectId = second;
+        move->property = eg::ObjectProperty::PositionX;
+        move->modify = eg::ModifyOp::Add;
+        move->args = {"0.1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == 1 && runtime.Stats().cacheHits == 0,
+              "the first pair test fills the cache");
+        tick(scene, runtime, 3);
+        Check(runtime.Stats().aabbTests == 1 && runtime.Stats().cacheHits == 3,
+              "a static pair is served from the cache");
+        eg::InputSnapshot pressed;
+        pressed.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        pressed.anyDown = true;
+        tick(scene, runtime, 1, pressed);
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == 2,
+              "moving an object invalidates its cached pair");
+    }
+}
+
 void TestActionArgumentCounts()
 {
     using eg::ActionKind;
@@ -2241,6 +2476,7 @@ int main()
     TestObjectIdsAreNotReused();
     TestCollisionAndTransparencyModel();
     TestTransparencyConditions();
+    TestCollisionConditions();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";

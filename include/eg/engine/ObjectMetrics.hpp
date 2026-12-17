@@ -67,6 +67,8 @@ class DerivedCache {
 public:
     void Reset(std::size_t objectCount);
     void Invalidate(std::uint32_t index);
+    // Read accessor for the current transform stamp (pair caches use it).
+    std::uint32_t Stamp(std::uint32_t index) const;
     const DerivedObject& Get(std::uint32_t index, const SceneObject& object,
                              const BoundsProvider& provider);
 

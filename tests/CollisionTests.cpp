@@ -213,6 +213,12 @@ void TestObb()
     Check(eg::ObbOverlap({0, 0, 0}, half, identity, {0.5F, 0.5F, 0.5F},
                          {0.2F, 0.2F, 0.2F}, RotationFromEuler({30.0F, 40.0F, 10.0F})),
           "a rotated box inside another overlaps");
+    Check(eg::ObbContains({0, 0, 0}, half, identity, {0.5F, 0.5F, 0.5F}, {0.2F, 0.2F, 0.2F},
+                          RotationFromEuler({30.0F, 40.0F, 10.0F})),
+          "a rotated box is contained in a larger box");
+    Check(!eg::ObbContains({0, 0, 0}, half, identity, {0.5F, 0.5F, 0.5F}, {2.0F, 0.2F, 0.2F},
+                           RotationFromEuler({30.0F, 40.0F, 10.0F})),
+          "a box sticking out is not contained");
 
     // Two thin boxes rotated 45 degrees around Y: the world AABBs overlap but
     // the oriented boxes are separated.

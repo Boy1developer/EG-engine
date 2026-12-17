@@ -90,6 +90,7 @@ struct CompiledCondition {
     std::uint32_t otherObject = kNoObjectIndex;
     std::uint32_t value = 0; // index into CompiledSheet::values
     std::uint64_t rowId = 0;
+    std::uint32_t edge = 0xffffffffU; // index into the runtime's edge state
     float constant = 0.0F;
     ConditionOp opcode = ConditionOp::AnyKeyPressed;
     bool negate = false;
@@ -138,6 +139,37 @@ struct MeshProvider {
     const CollisionMesh* (*find)(void* context, const SceneObject& object) = nullptr;
 };
 
+// Plain counters for the editor's debug display. They only ever increment,
+// so the cost is a few adds in the collision path.
+struct EventRuntimeStats {
+    std::uint64_t aabbTests = 0;
+    std::uint64_t obbTests = 0;
+    std::uint64_t meshPairTests = 0;
+    std::uint64_t triangleTests = 0;
+    std::uint64_t cacheHits = 0;
+    std::uint64_t budgetSkips = 0;
+};
+
+// One slot of the flat pair cache (open addressing, sized at Compile).
+struct CollisionCacheEntry {
+    std::uint32_t first = kNoObjectIndex;
+    std::uint32_t second = kNoObjectIndex;
+    std::uint32_t stampFirst = 0;
+    std::uint32_t stampSecond = 0;
+    std::uint8_t mode = 0;
+    std::uint8_t result = 0;
+};
+
+// Edge-condition state, rolled once at the start of every tick so it stays
+// correct even when an earlier condition short-circuits the event.
+struct CollisionEdgeState {
+    std::uint32_t condition = 0; // index into CompiledSheet::conditions
+    std::uint8_t previous = 0;
+    std::uint8_t current = 0;
+    std::uint8_t invalid = 0;
+    bool evaluated = false;
+};
+
 struct EventRuntimeSettings {
     BoundsProvider bounds;
     MeshProvider mesh;
@@ -164,10 +196,13 @@ public:
 
     bool IsRunning() const { return m_running; }
     const CompiledSheet& Sheet() const { return m_sheet; }
+    const EventRuntimeStats& Stats() const { return m_stats; }
     // Rows dropped by the last Compile (invalid expressions).
     std::size_t DroppedRowCount() const { return m_droppedRows; }
 
 private:
+    enum class PairOutcome : std::uint8_t { Invalid, Separated, Overlapping };
+
     void Compile(const Scene& scene);
     bool CompileCondition(const Condition& condition, const Scene& scene);
     bool CompileAction(const Action& action, const Scene& scene);
@@ -175,6 +210,12 @@ private:
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
     bool EvaluateCondition(std::size_t conditionIndex, const CompiledCondition& condition,
                            TickContext& context);
+    // Pair tests behind the collision conditions, using the pair cache.
+    PairOutcome TestOverlap(std::uint32_t first, std::uint32_t second, std::uint8_t mode,
+                            TickContext& context);
+    bool TestInside(std::uint32_t first, std::uint32_t second, std::uint8_t mode,
+                    TickContext& context, bool& invalid);
+    void RollEdgeStates(TickContext& context);
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
                    TickContext& context);
     void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,
@@ -186,6 +227,10 @@ private:
     DerivedCache m_derived;
     std::vector<bool> m_logged;
     std::vector<bool> m_conditionLogged;
+    std::vector<CollisionCacheEntry> m_pairCache;
+    std::vector<CollisionEdgeState> m_edgeStates;
+    EventRuntimeStats m_stats;
+    std::uint32_t m_pairCacheMask = 0;
     std::vector<std::uint64_t> m_firedEvents;
     bool m_debugTrace = false;
     double m_elapsed = 0.0;

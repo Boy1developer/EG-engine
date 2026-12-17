@@ -356,6 +356,11 @@ void DerivedCache::Invalidate(const std::uint32_t index)
         ++m_entries[index].transformStamp;
 }
 
+std::uint32_t DerivedCache::Stamp(const std::uint32_t index) const
+{
+    return index < m_entries.size() ? m_entries[index].transformStamp : 0;
+}
+
 const DerivedObject& DerivedCache::Get(const std::uint32_t index, const SceneObject& object,
                                       const BoundsProvider& provider)
 {

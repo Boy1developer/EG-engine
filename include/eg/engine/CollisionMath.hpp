@@ -32,6 +32,10 @@ bool AabbContains(const Vec3& minOuter, const Vec3& maxOuter, const Vec3& minInn
 bool ObbOverlap(const Vec3& centerA, const Vec3& halfA, const Mat3& rotationA,
                 const Vec3& centerB, const Vec3& halfB, const Mat3& rotationB);
 
+// True when box B is completely inside box A (all corners within A).
+bool ObbContains(const Vec3& centerOuter, const Vec3& halfOuter, const Mat3& rotationOuter,
+                 const Vec3& centerInner, const Vec3& halfInner, const Mat3& rotationInner);
+
 bool TriangleIntersectsTriangle(const Vec3& a0, const Vec3& a1, const Vec3& a2,
                                 const Vec3& b0, const Vec3& b1, const Vec3& b2);
 
