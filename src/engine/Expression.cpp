@@ -216,6 +216,46 @@ float ApplyFunction(const ExprFunction function, const float* args)
     }
 }
 
+// One plain sentence per folded-invalid case; "NaN" and "Infinity" never
+// appear in text the user can see.
+const char* ConstantErrorMessage(const ExprOpCode opcode, const float left, const float right)
+{
+    switch (opcode) {
+    case ExprOpCode::Divide:
+        return std::abs(right) < kDivisionEpsilon ? "Division by zero"
+                                                  : "The result is too large";
+    case ExprOpCode::Modulo: return "Division by zero";
+    case ExprOpCode::Power:
+        if (left == 0.0F && right < 0.0F)
+            return "Zero cannot be raised to a negative power";
+        if (left < 0.0F && right != std::floor(right))
+            return "A negative number cannot be raised to a fractional power";
+        return "The result is too large";
+    default: return "The result is too large";
+    }
+}
+
+const char* ConstantErrorMessage(const ExprFunction function)
+{
+    switch (function) {
+    case ExprFunction::Sqrt: return "Square root of a negative number";
+    case ExprFunction::Ln:
+    case ExprFunction::Log10: return "Logarithm of zero or a negative number";
+    case ExprFunction::Asin:
+    case ExprFunction::Acos: return "asin/acos needs a value between -1 and 1";
+    case ExprFunction::Tan: return "tan is undefined at 90 degrees";
+    case ExprFunction::Pow:
+        return "Invalid power (negative base with a fractional exponent, or zero to a "
+               "negative power)";
+    case ExprFunction::Exp: return "The result is too large";
+    case ExprFunction::Atan2: return "atan2(0, 0) is undefined";
+    case ExprFunction::Azimuth:
+        return "The azimuth is undefined for a straight up or down direction";
+    case ExprFunction::Elevation: return "The direction has no length";
+    default: return "Invalid math result";
+    }
+}
+
 std::uint64_t NextRandom(std::uint64_t& state)
 {
     if (state == 0)
@@ -317,7 +357,8 @@ private:
     void EmitBinary(const ExprOpCode opcode)
     {
         std::vector<ExprOp>& code = m_result.code;
-        if (code.size() >= 2 && code[code.size() - 1].opcode == ExprOpCode::PushConstant &&
+        if (m_context.foldConstants && code.size() >= 2 &&
+            code[code.size() - 1].opcode == ExprOpCode::PushConstant &&
             code[code.size() - 2].opcode == ExprOpCode::PushConstant) {
             const float right = code.back().constant;
             code.pop_back();
@@ -331,6 +372,10 @@ private:
             ExprOp folded;
             folded.opcode = ExprOpCode::PushConstant;
             folded.constant = ApplyBinary(opcode, left, right);
+            if (std::isnan(folded.constant)) {
+                SetError(ConstantErrorMessage(opcode, left, right));
+                return;
+            }
             code.push_back(folded);
         } else {
             ExprOp op;
@@ -343,8 +388,14 @@ private:
     void EmitNegate()
     {
         std::vector<ExprOp>& code = m_result.code;
-        if (!code.empty() && code.back().opcode == ExprOpCode::PushConstant) {
-            code.back().constant = -code.back().constant;
+        if (m_context.foldConstants && !code.empty() &&
+            code.back().opcode == ExprOpCode::PushConstant) {
+            const float negated = -code.back().constant;
+            if (std::isnan(negated)) {
+                SetError("Invalid math result");
+                return;
+            }
+            code.back().constant = negated;
             return;
         }
         ExprOp op;
@@ -363,7 +414,7 @@ private:
             SetError("Division by zero");
             return;
         }
-        if (allConstant) {
+        if (allConstant && m_context.foldConstants) {
             float args[kMaxExpressionStackDepth]{};
             for (std::size_t index = 0; index < argumentCount; ++index) {
                 args[argumentCount - 1 - index] = code.back().constant;
@@ -372,6 +423,10 @@ private:
             ExprOp folded;
             folded.opcode = ExprOpCode::PushConstant;
             folded.constant = ApplyFunction(function, args);
+            if (std::isnan(folded.constant)) {
+                SetError(ConstantErrorMessage(function));
+                return;
+            }
             code.push_back(folded);
         } else {
             ExprOp op;

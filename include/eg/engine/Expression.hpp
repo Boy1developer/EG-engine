@@ -103,6 +103,9 @@ struct ExpressionError {
 struct ExpressionContext {
     std::uint64_t (*resolveObject)(void* context, std::string_view name) = nullptr;
     void* objectContext = nullptr;
+    // Test-only: skips constant folding so tests can compare the folded and
+    // unfolded evaluation of the same expression. Never exposed in the UI.
+    bool foldConstants = true;
 };
 
 // Values available while evaluating. randomState is the runtime's xorshift

@@ -215,6 +215,69 @@ void BenchmarkExpressions()
               << " ns/tick (1000 events, 2000 objects, 600 ticks)\n";
 }
 
+void TestConstantErrors()
+{
+    const char* invalid[] = {
+        "1/0",   "1/(3-3)", "5 % 0",   "mod(3, 0)", "sqrt(-1)", "sqrt(1-2)", "ln(0)",
+        "ln(-2)", "log10(0)", "asin(2)", "acos(-1.5)", "tan(90)", "tan(270)",
+        "pow(-8, 0.5)", "pow(0, -1)", "exp(100)", "1e30*1e30", "-1e30*1e30",
+        "atan2(0, 0)",
+    };
+    for (const char* text : invalid) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        Check(!eg::CompileExpression(text, {}, expression, &error),
+              std::string("rejected at compile time: ") + text);
+        Check(!error.message.empty() && error.column > 0,
+              std::string("the error has a message and a column: ") + text);
+        Check(error.message.find("NaN") == std::string::npos &&
+                  error.message.find("Infinity") == std::string::npos,
+              std::string("the message avoids jargon: ") + error.message);
+    }
+}
+
+void TestConstantFoldingMatchesEvaluation()
+{
+    struct Case {
+        const char* text;
+        float expected;
+        bool exact;
+    };
+    const Case cases[] = {
+        {"sqrt(0)", 0.0F, true},      {"sqrt(4)", 2.0F, true},
+        {"ln(1)", 0.0F, true},        {"log10(1000)", 3.0F, true},
+        {"asin(1)", 90.0F, true},     {"acos(-1)", 180.0F, true},
+        {"tan(45)", 1.0F, false},     {"tan(89.999)", 0.0F, false},
+        {"pow(-8, 3)", -512.0F, true}, {"pow(2, 0.5)", 0.0F, false},
+        {"pow(0, 0)", 1.0F, true},    {"exp(88)", 0.0F, false},
+        {"1e30*10", 1.0e31F, true},   {"5 % 3", 2.0F, true},
+        {"-7 % 3", -1.0F, true},      {"atan2(0, 1)", 0.0F, true},
+        {"atan2(1, 0)", 90.0F, true},
+    };
+    eg::ExpressionContext noFold;
+    noFold.foldConstants = false;
+    for (const Case& item : cases) {
+        eg::CompiledExpression folded;
+        eg::ExpressionError error;
+        Check(eg::CompileExpression(item.text, {}, folded, &error),
+              std::string("valid expression compiles: ") + item.text + " - " + error.message);
+        const float foldedValue = eg::EvaluateExpression(folded, eg::ExpressionEnvironment{});
+        Check(std::isfinite(foldedValue),
+              std::string("valid expression is finite: ") + item.text);
+        if (item.exact)
+            Check(NearlyEqual(foldedValue, item.expected),
+                  std::string("value: ") + item.text);
+        eg::CompiledExpression unfolded;
+        Check(eg::CompileExpression(item.text, noFold, unfolded, &error),
+              std::string("valid expression compiles unfolded: ") + item.text);
+        const float unfoldedValue =
+            eg::EvaluateExpression(unfolded, eg::ExpressionEnvironment{});
+        Check(foldedValue == unfoldedValue ||
+                  (std::isnan(foldedValue) && std::isnan(unfoldedValue)),
+              std::string("folded and unfolded agree: ") + item.text);
+    }
+}
+
 } // namespace
 
 int main()
@@ -222,6 +285,8 @@ int main()
     TestExactTrig();
     TestStrictDomains();
     TestNaNPropagation();
+    TestConstantErrors();
+    TestConstantFoldingMatchesEvaluation();
     TestUndefinedReadSkipsTheAction();
     TestRuntimeModuloEpsilon();
     BenchmarkExpressions();
