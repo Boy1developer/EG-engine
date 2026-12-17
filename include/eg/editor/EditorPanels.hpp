@@ -1,11 +1,13 @@
 #pragma once
 
 #include <eg/engine/EditorSettings.hpp>
+#include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
+#include <eg/editor/EventSheetPanel.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/ModelCache.hpp>
 #include <eg/editor/ModelImportDialog.hpp>
@@ -75,6 +77,12 @@ private:
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
+    void DrawEventSheet(Scene& scene);
+    // Switches the center panel between the 3D view and the event sheet.
+    // Viewport interaction state is dropped when leaving the 3D view; the
+    // camera, selection and gizmo mode themselves are kept.
+    enum class CenterView { Scene, Events };
+    void SwitchCenterView(CenterView view);
     void DrawProperties(Scene& scene, eg::render::IRenderer& renderer);
     void DrawAddLightPopup(Scene& scene);
     void DrawHemisphereLightFields(HemisphereLight& light);
@@ -100,7 +108,7 @@ private:
     void ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
                               std::uintptr_t ownerWindow);
     void DrawUnsavedChangesPrompt();
-    bool IsSceneDirty(const Scene& scene) const;
+    bool IsSceneDirty(const Scene& scene);
     bool SaveCurrentSceneAndProject(Scene& scene);
     void NoteSceneSaved(const Scene& scene);
     void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
@@ -174,6 +182,9 @@ private:
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
+    EventRuntime m_eventRuntime;
+    InputLatch m_inputLatch;
+    EventSheetPanel m_eventSheetPanel;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first
     // save writes one; the scenes (and their documents) live in m_project.
@@ -181,6 +192,12 @@ private:
     bool m_hasProject = false;
     std::size_t m_currentSceneIndex = 0;
     Scene m_savedScene{};
+    std::string m_savedSceneText;
+    bool m_dirtyCacheValid = false;
+    bool m_dirtyCacheResult = false;
+    std::uint64_t m_dirtyCacheStructureRevision = 0;
+    std::size_t m_dirtyCacheHistoryCursor = 0;
+    std::size_t m_dirtyCacheHistoryCount = 0;
     bool m_hasSavedScene = true; // Baseline: the empty startup scene.
     std::optional<FileDialogResult> m_projectDialogResult;
     std::optional<PendingProjectSwitch> m_pendingSwitch;
@@ -201,6 +218,7 @@ private:
     std::string m_renameSceneBuffer;
     bool m_boxSelecting = false;
     bool m_boxSelectionAdditive = false;
+    CenterView m_centerView = CenterView::Scene;
     float m_selectionStartX = 0.0F;
     float m_selectionStartY = 0.0F;
     bool m_gizmoWasUsing = false;

@@ -33,6 +33,21 @@ bool ModelCache::BoundsFor(const SceneObject& object, Vec3& boundsMin,
     return true;
 }
 
+const CollisionMesh* ModelCache::CollisionFor(const SceneObject& object)
+{
+    const auto found = m_entries.find(KeyFor(object));
+    if (found == m_entries.end())
+        return nullptr;
+    Entry& entry = found->second;
+    if (!entry.collision) {
+        auto mesh = std::make_shared<CollisionMesh>();
+        if (!eg::BuildCollisionMesh(entry.data, *mesh))
+            return nullptr;
+        entry.collision = std::move(mesh);
+    }
+    return entry.collision.get();
+}
+
 bool ModelCache::EnsureUploaded(const SceneObject& object,
                                 const std::filesystem::path& absolutePath,
                                 eg::render::IRenderer& renderer, std::string* error)
@@ -42,7 +57,8 @@ bool ModelCache::EnsureUploaded(const SceneObject& object,
     if (found == m_entries.end()) {
         ModelData data;
         if (!eg::ImportFbx(absolutePath, data, error)) return false;
-        found = m_entries.emplace(key, Entry{std::move(data), eg::render::InvalidMeshHandle})
+        found = m_entries.emplace(key, Entry{std::move(data), eg::render::InvalidMeshHandle,
+                                             nullptr})
                     .first;
     }
     Entry& entry = found->second;

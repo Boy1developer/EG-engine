@@ -1,0 +1,2689 @@
+#include <eg/editor/EditorHistory.hpp>
+
+#include <eg/engine/AngleMath.hpp>
+#include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventNumeric.hpp>
+#include <eg/engine/EventRuntime.hpp>
+#include <eg/engine/EventSheet.hpp>
+#include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialQuery.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/RuntimeSession.hpp>
+#include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneSerializer.hpp>
+
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <new>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+std::size_t g_allocationCount = 0;
+bool g_countAllocations = false;
+} // namespace
+
+// Counts heap allocations while the zero-allocation runtime test runs.
+void* operator new(const std::size_t size)
+{
+    if (g_countAllocations)
+        ++g_allocationCount;
+    if (void* pointer = std::malloc(size == 0 ? 1 : size))
+        return pointer;
+    throw std::bad_alloc();
+}
+void* operator new[](const std::size_t size) { return ::operator new(size); }
+void operator delete(void* pointer) noexcept { std::free(pointer); }
+void operator delete[](void* pointer) noexcept { std::free(pointer); }
+void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
+
+namespace {
+
+void Check(const bool condition, const std::string_view message)
+{
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+bool NearlyEqual(const float left, const float right)
+{
+    return std::abs(left - right) <= 1.0e-4F;
+}
+
+void TestEnumNames()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::CompareOp::Count); ++index) {
+        const auto value = static_cast<eg::CompareOp>(index);
+        Check(eg::CompareOpFromString(eg::ToString(value)) == value,
+              "every compare op round trips through its stable name");
+    }
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ModifyOp::Count); ++index) {
+        const auto value = static_cast<eg::ModifyOp>(index);
+        Check(eg::ModifyOpFromString(eg::ToString(value)) == value,
+              "every modify op round trips through its stable name");
+    }
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ObjectProperty::Count);
+         ++index) {
+        const auto value = static_cast<eg::ObjectProperty>(index);
+        Check(eg::ObjectPropertyFromString(eg::ToString(value)) == value,
+              "every object property round trips through its stable name");
+    }
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ConditionKind::Count);
+         ++index) {
+        const auto value = static_cast<eg::ConditionKind>(index);
+        Check(eg::ConditionKindFromString(eg::ToString(value)) == value,
+              "every condition kind round trips through its stable name");
+    }
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ActionKind::Count);
+         ++index) {
+        const auto value = static_cast<eg::ActionKind>(index);
+        Check(eg::ActionKindFromString(eg::ToString(value)) == value,
+              "every action kind round trips through its stable name");
+    }
+
+    Check(eg::ToString(eg::CompareOp::LessEqual) == "<=", "compare ops use their symbol form");
+    Check(eg::ToString(eg::ModifyOp::Multiply) == "*", "modify ops use their symbol form");
+    Check(eg::ToString(eg::ObjectProperty::PositionY) == "position_y",
+          "object properties use lowercase snake names");
+    Check(!eg::ConditionKindFromString("not_a_kind").has_value(),
+          "unknown condition kinds are rejected");
+    Check(!eg::ObjectPropertyFromString("PositionY").has_value(),
+          "enum names are case-sensitive in the file format");
+}
+
+void TestIdsAreUniqueAndNeverReused()
+{
+    eg::EventSheet sheet;
+    Check(sheet.events.empty() && sheet.nextId == 1, "a new sheet is empty and ids start at 1");
+
+    eg::Event* first = sheet.AddEvent();
+    Check(first != nullptr, "the first event is added");
+    const std::uint64_t firstEventId = first->id;
+    eg::Event* second = sheet.AddEvent();
+    Check(second != nullptr, "the second event is added");
+    Check(firstEventId != second->id, "event ids are unique");
+    const std::uint64_t secondEventId = second->id;
+
+    eg::Condition* condition = sheet.AddCondition(firstEventId);
+    eg::Action* action = sheet.AddAction(firstEventId);
+    Check(condition != nullptr && action != nullptr, "conditions and actions are added");
+    const std::uint64_t conditionId = condition->id;
+    const std::uint64_t actionId = action->id;
+    Check(conditionId != actionId && conditionId != firstEventId,
+          "row ids share one unique sequence with event ids");
+
+    Check(sheet.RemoveEvent(firstEventId), "removing an event succeeds");
+    Check(!sheet.RemoveEvent(firstEventId), "removing it twice fails");
+
+    eg::Event* third = sheet.AddEvent();
+    Check(third != nullptr, "a new event can be added after removals");
+    Check(third->id != firstEventId && third->id != secondEventId && third->id != conditionId &&
+              third->id != actionId,
+          "ids are never reused after removal");
+}
+
+void TestRowsAndDuplicates()
+{
+    eg::EventSheet sheet;
+    eg::Event* source = sheet.AddEvent();
+    Check(source != nullptr, "source event is added");
+    const std::uint64_t sourceId = source->id;
+
+    eg::Condition* condition = sheet.AddCondition(sourceId);
+    condition->kind = eg::ConditionKind::KeyPressed;
+    condition->key = eg::KeyCode::W;
+    condition->value = "5";
+    const std::uint64_t conditionId = condition->id;
+    eg::Action* action = sheet.AddAction(sourceId);
+    action->kind = eg::ActionKind::SetPosition;
+    action->args = {"1", "2", "3"};
+    const std::uint64_t actionId = action->id;
+
+    eg::Event* duplicate = sheet.DuplicateEvent(sourceId);
+    Check(duplicate != nullptr, "duplicating an event succeeds");
+    Check(duplicate->id != sourceId, "the duplicated event gets a fresh id");
+    Check(duplicate->conditions.size() == 1 && duplicate->actions.size() == 1,
+          "the duplicated event keeps its rows");
+    Check(duplicate->conditions[0].id != conditionId,
+          "duplicated conditions get fresh ids");
+    Check(duplicate->actions[0].id != actionId, "duplicated actions get fresh ids");
+    Check(duplicate->conditions[0].kind == eg::ConditionKind::KeyPressed &&
+              duplicate->conditions[0].key == eg::KeyCode::W &&
+              duplicate->conditions[0].value == "5",
+          "the duplicated condition keeps its content");
+    Check(duplicate->actions[0].kind == eg::ActionKind::SetPosition &&
+              duplicate->actions[0].args == std::vector<std::string>{"1", "2", "3"},
+          "the duplicated action keeps its content");
+
+    eg::Condition* duplicateCondition = sheet.DuplicateCondition(sourceId, conditionId);
+    Check(duplicateCondition != nullptr && duplicateCondition->id != conditionId,
+          "duplicating a condition gives it a fresh id");
+    eg::Action* duplicateAction = sheet.DuplicateAction(sourceId, actionId);
+    Check(duplicateAction != nullptr && duplicateAction->id != actionId,
+          "duplicating an action gives it a fresh id");
+    Check(sheet.FindEvent(sourceId)->conditions.size() == 2,
+          "duplicated rows stay inside their event");
+
+    Check(sheet.RemoveCondition(sourceId, conditionId), "removing a condition succeeds");
+    Check(!sheet.RemoveCondition(sourceId, conditionId), "removing it twice fails");
+    Check(sheet.RemoveAction(sourceId, actionId), "removing an action succeeds");
+}
+
+void TestRowOrder()
+{
+    eg::EventSheet sheet;
+    eg::Event* first = sheet.AddEvent();
+    const std::uint64_t firstId = first->id;
+    eg::Event* second = sheet.AddEvent();
+    const std::uint64_t secondId = second->id;
+
+    Check(sheet.MoveEvent(secondId, -1), "an event moves up");
+    Check(sheet.events[0].id == secondId && sheet.events[1].id == firstId,
+          "moving up swaps the order");
+    Check(!sheet.MoveEvent(secondId, -1), "moving past the top fails");
+    Check(sheet.MoveEvent(secondId, 1), "an event moves down");
+    Check(sheet.events[0].id == firstId && sheet.events[1].id == secondId,
+          "moving down restores the order");
+
+    const std::uint64_t conditionA = sheet.AddCondition(firstId)->id;
+    const std::uint64_t conditionB = sheet.AddCondition(firstId)->id;
+    Check(sheet.MoveCondition(firstId, conditionB, -1), "a condition moves up");
+    Check(sheet.FindEvent(firstId)->conditions[0].id == conditionB,
+          "conditions keep the requested order");
+    Check(sheet.FindEvent(firstId)->conditions[1].id == conditionA,
+          "the other condition shifts down");
+}
+
+void TestSceneOwnsSheet()
+{
+    eg::Scene scene;
+    Check(scene.Events().events.empty(), "a new scene has an empty event sheet");
+
+    scene.AddObject(eg::ObjectType::Cube);
+    eg::Event* event = scene.Events().AddEvent();
+    Check(event != nullptr, "the scene's sheet accepts events");
+    const std::uint64_t eventId = event->id;
+    scene.Events().AddCondition(eventId)->kind = eg::ConditionKind::KeyJustPressed;
+
+    eg::Scene copy = scene;
+    Check(copy.Events() == scene.Events(), "copying a scene copies its event sheet");
+
+    copy.Events().AddEvent();
+    Check(scene.Events().events.size() == 1,
+          "editing the copy leaves the original sheet untouched");
+    Check(copy.Events().events.size() == 2, "the copy's sheet grew");
+    Check(copy.Events().events[0].conditions[0].kind == eg::ConditionKind::KeyJustPressed,
+          "the copied sheet keeps the row content");
+
+    eg::EventSheet replacement;
+    replacement.AddEvent();
+    scene.SetEventSheet(replacement);
+    Check(scene.Events() == replacement, "the scene sheet can be replaced wholesale");
+}
+
+void TestStructureRevision()
+{
+    eg::Scene scene;
+    const std::uint64_t initial = scene.StructureRevision();
+    const std::uint64_t cube = scene.AddObject(eg::ObjectType::Cube).id;
+    Check(scene.StructureRevision() > initial, "adding an object bumps the structure revision");
+
+    std::uint64_t revision = scene.StructureRevision();
+    Check(scene.FindObject(cube) != nullptr && scene.StructureRevision() == revision,
+          "lookups do not bump the revision");
+
+    const std::uint64_t sphere = scene.AddObject(eg::ObjectType::Sphere).id;
+    revision = scene.StructureRevision();
+    Check(scene.SetParent(sphere, cube) && scene.StructureRevision() > revision,
+          "reparenting bumps the revision");
+    revision = scene.StructureRevision();
+    Check(scene.DuplicateObject(cube) != 0 && scene.StructureRevision() > revision,
+          "duplicating bumps the revision");
+    revision = scene.StructureRevision();
+    Check(scene.RemoveObject(cube) && scene.StructureRevision() > revision,
+          "removing bumps the revision");
+
+    revision = scene.StructureRevision();
+    std::vector<eg::SceneObject> objects = scene.Objects();
+    Check(scene.ReplaceObjects(std::move(objects)) && scene.StructureRevision() > revision,
+          "replacing the object list bumps the revision");
+    revision = scene.StructureRevision();
+    Check(scene.AddDirectionalLight() != 0 && scene.StructureRevision() > revision,
+          "adding a light bumps the revision");
+
+    const std::uint64_t templateId = scene.FindOrCreateTemplate(eg::ObjectType::Cube);
+    revision = scene.StructureRevision();
+    Check(scene.Instantiate(templateId) != 0 && scene.StructureRevision() > revision,
+          "instantiating a template bumps the revision");
+}
+
+void TestLimits()
+{
+    eg::EventSheet sheet;
+    eg::Event* event = sheet.AddEvent();
+    Check(event != nullptr, "the limit event exists");
+    const std::uint64_t eventId = event->id;
+
+    for (std::size_t index = 0; index < eg::EventSheet::MaxConditionsPerEvent; ++index)
+        Check(sheet.AddCondition(eventId) != nullptr, "conditions below the limit are accepted");
+    Check(sheet.AddCondition(eventId) == nullptr, "the condition limit is enforced");
+
+    for (std::size_t index = 0; index < eg::EventSheet::MaxActionsPerEvent; ++index)
+        Check(sheet.AddAction(eventId) != nullptr, "actions below the limit are accepted");
+    Check(sheet.AddAction(eventId) == nullptr, "the action limit is enforced");
+    Check(sheet.DuplicateCondition(eventId,
+                                   sheet.FindEvent(eventId)->conditions.front().id) == nullptr,
+          "duplicating a condition fails at the limit");
+
+    eg::EventSheet many;
+    for (std::size_t index = 0; index < eg::EventSheet::MaxEvents; ++index)
+        Check(many.AddEvent() != nullptr, "events below the limit are accepted");
+    Check(many.AddEvent() == nullptr, "the event limit is enforced");
+    Check(many.DuplicateEvent(many.events.front().id) == nullptr,
+          "duplicating an event fails at the limit");
+}
+
+void TestEventSheetSerialization()
+{
+    std::string error;
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    const std::uint64_t eventId = event->id;
+    eg::Condition* condition = scene.Events().AddCondition(eventId);
+    condition->kind = eg::ConditionKind::KeyPressed;
+    condition->key = eg::KeyCode::W;
+    condition->negate = true;
+    condition->value = "10";
+    const std::uint64_t conditionId = condition->id;
+    eg::Action* action = scene.Events().AddAction(eventId);
+    action->kind = eg::ActionKind::ObjectNumber;
+    action->objectId = 7;
+    action->property = eg::ObjectProperty::PositionY;
+    action->modify = eg::ModifyOp::Add;
+    action->args = {"5 * TimeDelta"};
+    action->localAxis = 1;
+    const std::uint64_t actionId = action->id;
+
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
+    const std::string withEvents = document;
+    Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
+    Check(document.find("\"version\": 10") != std::string::npos,
+          "scene documents are version 10");
+
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(withEvents, loaded, &error),
+          "the document loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "the event sheet round trips identically");
+    Check(loaded.Events().events[0].id == eventId &&
+              loaded.Events().events[0].conditions[0].id == conditionId &&
+              loaded.Events().events[0].actions[0].id == actionId,
+          "event and row ids survive the round trip");
+
+    eg::Scene empty;
+    Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
+    Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
+
+    const std::string version10 = "\"version\": 10";
+    const auto versionPosition = document.find(version10);
+    Check(versionPosition != std::string::npos, "the version field is found");
+    document.replace(versionPosition, version10.size(), "\"version\": 9");
+    eg::Scene v9Scene;
+    v9Scene.Events().AddEvent();
+    Check(eg::DeserializeScene(document, v9Scene, &error), "a v9 document still loads: " + error);
+    Check(v9Scene.Events().events.empty(), "a v9 document loads with an empty sheet");
+
+    const auto withReplacement = [](std::string text, const std::string& from,
+                                    const std::string& to) {
+        const auto position = text.find(from);
+        Check(position != std::string::npos, "test fixture contains " + from);
+        text.replace(position, from.size(), to);
+        return text;
+    };
+
+    {
+        eg::Scene rejected;
+        const std::string badType =
+            withReplacement(withEvents, "\"type\": \"key_pressed\"", "\"type\": \"nonsense\"");
+        Check(!eg::DeserializeScene(badType, rejected, &error),
+              "an unknown condition type is rejected");
+        Check(error.find("nonsense") != std::string::npos,
+              "the error names the unknown type");
+    }
+    {
+        eg::Scene rejected;
+        const std::string badKey =
+            withReplacement(withEvents, "\"key\": \"W\"", "\"key\": \"NoSuchKey\"");
+        Check(!eg::DeserializeScene(badKey, rejected, &error), "an unknown key is rejected");
+    }
+    {
+        eg::Scene rejected;
+        const std::string badOp =
+            withReplacement(withEvents, "\"op\": \"=\"", "\"op\": \"~\"");
+        Check(!eg::DeserializeScene(badOp, rejected, &error),
+              "an unknown compare operator is rejected");
+    }
+    {
+        eg::Scene rejected;
+        const std::string oversized =
+            withReplacement(withEvents, "\"value\": \"10\"",
+                            "\"value\": \"" +
+                                std::string(eg::EventSheet::MaxExpressionLength + 1, 'a') + "\"");
+        Check(!eg::DeserializeScene(oversized, rejected, &error),
+              "an oversized expression is rejected");
+    }
+    {
+        eg::EventSheet sheet;
+        sheet.events.resize(1);
+        sheet.events[0].id = 5;
+        sheet.nextId = 5;
+        Check(!eg::ValidateEventSheet(sheet, &error),
+              "the id counter must be ahead of every stored id");
+        sheet.nextId = 6;
+        Check(eg::ValidateEventSheet(sheet, &error), "a consistent sheet validates");
+    }
+}
+
+void TestEventSheetProjectRoundTrip()
+{
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg_engine_event_project_test";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root, ignored);
+    Check(!ignored, "the event project test folder can be created");
+
+    eg::Scene first;
+    eg::Event* firstEvent = first.Events().AddEvent();
+    first.Events().AddCondition(firstEvent->id)->kind = eg::ConditionKind::KeyJustPressed;
+
+    eg::Scene second;
+    eg::Event* secondEvent = second.Events().AddEvent();
+    eg::Action* secondAction = second.Events().AddAction(secondEvent->id);
+    secondAction->kind = eg::ActionKind::MoveLocal;
+    secondAction->args = {"1", "2"};
+
+    std::string error;
+    std::string document;
+    eg::Project project;
+    project.manifestPath = root / "Events.egproj";
+    project.name = "Events";
+    project.engineVersion = std::string(eg::kEngineVersion);
+    project.created = "2026-12-15T00:00:00Z";
+    project.modified = project.created;
+    Check(eg::SerializeScene(first, document, &error), "scene 1 serializes: " + error);
+    project.scenes.push_back({"Scene 1", document, {}});
+    Check(eg::SerializeScene(second, document, &error), "scene 2 serializes: " + error);
+    project.scenes.push_back({"Scene 2", document, {}});
+
+    Check(eg::SaveProject(project, &error), "the project with event sheets saves: " + error);
+    eg::Project loaded;
+    Check(eg::LoadProject(project.manifestPath, loaded, &error),
+          "the project with event sheets loads: " + error);
+    Check(loaded.scenes.size() == 2, "both scenes are embedded in the manifest");
+
+    eg::Scene loadedFirst;
+    eg::Scene loadedSecond;
+    Check(eg::DeserializeScene(loaded.scenes[0].document, loadedFirst, &error),
+          "scene 1 document loads: " + error);
+    Check(eg::DeserializeScene(loaded.scenes[1].document, loadedSecond, &error),
+          "scene 2 document loads: " + error);
+    Check(loadedFirst.Events() == first.Events(), "scene 1 keeps its own sheet");
+    Check(loadedSecond.Events() == second.Events(), "scene 2 keeps its own sheet");
+    Check(loadedFirst.Events() != loadedSecond.Events(),
+          "the two scenes keep different sheets");
+
+    std::filesystem::remove_all(root, ignored);
+}
+
+float EvaluateText(const std::string_view text, const eg::ExpressionEnvironment& environment = {})
+{
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    Check(eg::CompileExpression(text, {}, expression, &error),
+          "expression compiles: " + std::string(text));
+    return eg::EvaluateExpression(expression, environment);
+}
+
+float ReadTestObject(void* context, const std::uint64_t object, const eg::ObjectProperty property)
+{
+    auto* readings =
+        static_cast<std::vector<std::pair<std::uint64_t, eg::ObjectProperty>>*>(context);
+    readings->emplace_back(object, property);
+    return 42.5F;
+}
+
+std::uint64_t ResolveTestObject(void* context, const std::string_view name)
+{
+    const auto* names =
+        static_cast<const std::vector<std::pair<std::string, std::uint64_t>>*>(context);
+    for (const auto& [candidate, id] : *names) {
+        if (candidate == name)
+            return id;
+    }
+    return 0;
+}
+
+void TestExpressions()
+{
+    Check(NearlyEqual(EvaluateText("2 + 3 * 4"), 14.0F),
+          "multiplication binds tighter than addition");
+    Check(NearlyEqual(EvaluateText("(2 + 3) * 4"), 20.0F), "parentheses override precedence");
+    Check(NearlyEqual(EvaluateText("2 ^ 3 ^ 2"), 512.0F), "power is right associative");
+    Check(NearlyEqual(EvaluateText("-2 ^ 2"), -4.0F), "power binds tighter than unary minus");
+    Check(NearlyEqual(EvaluateText("2 ^ -1"), 0.5F), "a unary sign works in the exponent");
+    Check(NearlyEqual(EvaluateText("10 % 3"), 1.0F), "modulo works");
+    Check(NearlyEqual(EvaluateText("1e2 + 1"), 101.0F), "scientific notation is accepted");
+    Check(NearlyEqual(EvaluateText("+5"), 5.0F), "a unary plus is accepted");
+    Check(NearlyEqual(EvaluateText("pi"), 3.14159265F), "pi is available");
+    Check(NearlyEqual(EvaluateText("tau"), 6.28318531F), "tau is available");
+    Check(NearlyEqual(EvaluateText("e"), 2.71828183F), "e is available");
+
+    Check(NearlyEqual(EvaluateText("abs(-3)"), 3.0F), "abs works");
+    Check(NearlyEqual(EvaluateText("sign(-5)"), -1.0F), "sign works");
+    Check(NearlyEqual(EvaluateText("sqrt(9)"), 3.0F), "sqrt works");
+    Check(NearlyEqual(EvaluateText("pow(2, 10)"), 1024.0F), "pow works");
+    Check(NearlyEqual(EvaluateText("exp(0)"), 1.0F), "exp works");
+    Check(NearlyEqual(EvaluateText("ln(e)"), 1.0F), "ln works");
+    Check(NearlyEqual(EvaluateText("log10(100)"), 2.0F), "log10 works");
+    Check(NearlyEqual(EvaluateText("sin(90)"), 1.0F), "sin takes degrees");
+    Check(NearlyEqual(EvaluateText("cos(180)"), -1.0F), "cos takes degrees");
+    Check(NearlyEqual(EvaluateText("tan(45)"), 1.0F), "tan takes degrees");
+    Check(NearlyEqual(EvaluateText("asin(1)"), 90.0F), "asin returns degrees");
+    Check(NearlyEqual(EvaluateText("acos(0)"), 90.0F), "acos returns degrees");
+    Check(NearlyEqual(EvaluateText("atan(1)"), 45.0F), "atan returns degrees");
+    Check(NearlyEqual(EvaluateText("atan2(0, 1)"), 0.0F), "atan2 takes y then x");
+    Check(NearlyEqual(EvaluateText("floor(2.9)"), 2.0F), "floor works");
+    Check(NearlyEqual(EvaluateText("ceil(2.1)"), 3.0F), "ceil works");
+    Check(NearlyEqual(EvaluateText("round(2.5)"), 3.0F), "round works");
+    Check(NearlyEqual(EvaluateText("trunc(-2.9)"), -2.0F), "trunc works");
+    Check(NearlyEqual(EvaluateText("frac(2.75)"), 0.75F), "frac works");
+    Check(NearlyEqual(EvaluateText("min(3, 5)"), 3.0F), "min works");
+    Check(NearlyEqual(EvaluateText("max(3, 5)"), 5.0F), "max works");
+    Check(NearlyEqual(EvaluateText("clamp(5, 0, 3)"), 3.0F), "clamp works");
+    Check(NearlyEqual(EvaluateText("lerp(0, 10, 0.5)"), 5.0F), "lerp works");
+    Check(NearlyEqual(EvaluateText("mod(7, 4)"), 3.0F), "mod works");
+    Check(NearlyEqual(EvaluateText("deg(pi)"), 180.0F), "deg converts radians to degrees");
+    Check(NearlyEqual(EvaluateText("rad(180)"), 3.14159265F),
+          "rad converts degrees to radians");
+    Check(NearlyEqual(EvaluateText("wrap180(190)"), -170.0F),
+          "wrap180 keeps angles in [-180, 180)");
+    Check(NearlyEqual(EvaluateText("wrap360(-90)"), 270.0F),
+          "wrap360 keeps angles in [0, 360)");
+    Check(NearlyEqual(EvaluateText("angleDiff(170, -170)"), 20.0F),
+          "angleDiff takes the short way across the seam");
+    Check(NearlyEqual(EvaluateText("angleLerp(10, 20, 0.5)"), 15.0F),
+          "angleLerp interpolates along the short arc");
+    Check(NearlyEqual(EvaluateText("angleLerp(170, -170, 0.5)"), -180.0F),
+          "angleLerp wraps its result");
+    Check(NearlyEqual(EvaluateText("azimuth(0, 5)"), 90.0F),
+          "azimuth measures from +X toward +Z");
+    Check(NearlyEqual(EvaluateText("azimuth(10, 0)"), 0.0F), "azimuth of +X is zero");
+    Check(NearlyEqual(EvaluateText("elevation(0, 5, 0)"), 90.0F),
+          "elevation of straight up is 90");
+    Check(NearlyEqual(EvaluateText("elevation(1, 1, 0)"), 45.0F),
+          "elevation is the angle above the XZ plane");
+
+    std::uint64_t randomState = 12345;
+    eg::ExpressionEnvironment randomEnvironment;
+    randomEnvironment.randomState = &randomState;
+    const float firstRandom = EvaluateText("random(0, 10)", randomEnvironment);
+    const float secondRandom = EvaluateText("random(0, 10)", randomEnvironment);
+    Check(firstRandom >= 0.0F && firstRandom <= 10.0F && secondRandom >= 0.0F &&
+              secondRandom <= 10.0F,
+          "random stays inside its range");
+    Check(randomState != 12345, "the caller's random state advances");
+    const float integerRandom = EvaluateText("randomInt(1, 6)", randomEnvironment);
+    Check(integerRandom >= 1.0F && integerRandom <= 6.0F &&
+              integerRandom == std::floor(integerRandom),
+          "randomInt returns a whole number in range");
+
+    eg::ExpressionEnvironment timed;
+    timed.timeDelta = 0.016F;
+    timed.timeElapsed = 2.5F;
+    timed.tickCount = 7;
+    Check(NearlyEqual(EvaluateText("TimeDelta", timed), 0.016F), "TimeDelta is available");
+    Check(NearlyEqual(EvaluateText("timeelapsed", timed), 2.5F),
+          "context names are case-insensitive");
+    Check(NearlyEqual(EvaluateText("TickCount", timed), 7.0F), "TickCount is available");
+
+    std::vector<std::pair<std::uint64_t, eg::ObjectProperty>> readings;
+    eg::ExpressionEnvironment objects;
+    objects.readObject = ReadTestObject;
+    objects.objectContext = &readings;
+    Check(NearlyEqual(EvaluateText("obj(12).Y", objects), 42.5F),
+          "object values read through the environment");
+    Check(readings.size() == 1 && readings[0].first == 12 &&
+              readings[0].second == eg::ObjectProperty::PositionY,
+          "the object id and property reach the reader");
+    readings.clear();
+    Check(NearlyEqual(EvaluateText("obj(3).width", objects), 42.5F),
+          "stable property names are accepted");
+    Check(readings.size() == 1 && readings[0].second == eg::ObjectProperty::Width,
+          "the stable name maps to the right property");
+
+    std::vector<std::pair<std::string, std::uint64_t>> names{{"My Cube", 7}, {"Ball", 9}};
+    eg::ExpressionContext nameContext;
+    nameContext.resolveObject = ResolveTestObject;
+    nameContext.objectContext = &names;
+    eg::CompiledExpression named;
+    eg::ExpressionError error;
+    Check(eg::CompileExpression("\"My Cube\".X", nameContext, named, &error) &&
+              named.code.size() == 1 && named.code[0].object == 7,
+          "a quoted object name resolves to its id");
+    Check(eg::CompileExpression("Ball.Y", nameContext, named, &error) &&
+              named.code.size() == 1 && named.code[0].object == 9,
+          "a bare object name resolves to its id");
+    Check(!eg::CompileExpression("Ghost.X", nameContext, named, &error),
+          "an unknown object name is rejected");
+
+    eg::CompiledExpression folded;
+    Check(eg::CompileExpression("2 * pi * 3", {}, folded, &error) && folded.isConstant &&
+              folded.code.size() == 1,
+          "constant sub-expressions fold to a single push");
+    Check(NearlyEqual(folded.constantValue, 6.0F * 3.14159265F),
+          "the folded value is correct");
+    Check(eg::CompileExpression("random(1, 2) + 1", {}, folded, &error) &&
+              !folded.isConstant,
+          "random is never folded");
+
+    const auto errorOf = [](const std::string_view text) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        Check(!eg::CompileExpression(text, {}, expression, &parseError),
+              "expression is rejected: " + std::string(text));
+        Check(!parseError.message.empty() && parseError.column != 0,
+              "the error carries a message and a column");
+        return parseError.message;
+    };
+    Check(errorOf("1 +").find("end") != std::string::npos,
+          "a trailing operator reports the missing operand");
+    Check(errorOf("foo").find("foo") != std::string::npos,
+          "an unknown name is reported by name");
+    Check(errorOf("(1").find(")") != std::string::npos, "a missing parenthesis is reported");
+    Check(errorOf("random(1)").find("2 arguments") != std::string::npos,
+          "an arity error names the expected count");
+    Check(errorOf("obj(1).Nope").find("Nope") != std::string::npos,
+          "an unknown property is reported by name");
+    Check(errorOf("sin(1, 2)").find(")") != std::string::npos,
+          "too many arguments are reported");
+    Check(errorOf("1/0").find("Division by zero") != std::string::npos,
+          "a constant division by zero is a parse error");
+    Check(errorOf("0/0").find("Division by zero") != std::string::npos,
+          "0/0 is a parse error");
+    Check(errorOf("5 % 0").find("Division by zero") != std::string::npos,
+          "a constant modulo by zero is a parse error");
+    Check(errorOf("mod(1, 0)").find("Division by zero") != std::string::npos,
+          "mod by a constant zero is a parse error");
+    Check(errorOf("1e999").find("too large") != std::string::npos,
+          "an overflowing literal is reported as too large");
+    Check(errorOf("obj(1).depthrp").find("did you mean 'Depth'") != std::string::npos,
+          "an unknown property suggests the closest one");
+    Check(errorOf("timedelt").find("did you mean 'TimeDelta'") != std::string::npos,
+          "an unknown name suggests the closest one");
+    Check(errorOf("sqr(4)").find("did you mean 'sqrt'") != std::string::npos,
+          "an unknown function suggests the closest one");
+
+    {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        const std::string longText = std::string(100000, '1') + " + 1";
+        Check(!eg::CompileExpression(longText, {}, expression, &parseError),
+              "a very long expression is rejected");
+    }
+    {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        const std::string nested = std::string(5000, '(') + "1" + std::string(5000, ')');
+        Check(!eg::CompileExpression(nested, {}, expression, &parseError),
+              "deep nesting is rejected");
+    }
+    {
+        eg::CompiledExpression expression;
+        eg::ExpressionError parseError;
+        // Must terminate and leave the parser in a safe state, whatever it
+        // decides about the input.
+        (void)eg::CompileExpression("))( 1 +^ \"obj( ) % \"", {}, expression, &parseError);
+        Check(true, "garbage input returns without crashing");
+    }
+
+    eg::ExpressionEnvironment nanEnvironment;
+    nanEnvironment.readObject = [](void*, std::uint64_t, eg::ObjectProperty) {
+        return std::numeric_limits<float>::quiet_NaN();
+    };
+    const float notANumber = EvaluateText("sqrt(obj(1).X)", nanEnvironment);
+    Check(std::isnan(notANumber), "an invalid function result is NaN instead of crashing");
+}
+
+void TestExpressionNames()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+    Check(scene.FindObject(cubeId)->name == "Cube 1", "the first cube is named Cube 1");
+
+    std::string stored;
+    std::string error;
+    Check(eg::ToStorageForm("\"Cube 1\".Y + \"Sphere 1\".X", scene, stored, &error),
+          "display names convert to storage form: " + error);
+    Check(stored == "obj(" + std::to_string(cubeId) + ").Y + obj(" +
+              std::to_string(sphereId) + ").X",
+          "object names become ids");
+    Check(eg::ToDisplayForm(stored, scene) == "\"Cube 1\".Y + \"Sphere 1\".X",
+          "ids become quoted display names");
+    std::string restorage;
+    Check(eg::ToStorageForm(eg::ToDisplayForm(stored, scene), scene, restorage, &error) &&
+              restorage == stored,
+          "display and storage forms round trip");
+
+    Check(eg::ToDisplayForm("obj(999).Y", scene) == "obj(999).Y",
+          "an unknown id stays in storage form");
+    Check(eg::ToDisplayForm("sin(30) + 1", scene) == "sin(30) + 1",
+          "plain math is untouched");
+
+    scene.FindObject(cubeId)->name = "Shared";
+    scene.FindObject(sphereId)->name = "Shared";
+    Check(!eg::ToStorageForm("Shared.X", scene, stored, &error),
+          "an ambiguous object name is rejected");
+    Check(error.find("several objects") != std::string::npos,
+          "the ambiguity error explains the problem");
+    Check(!eg::ToStorageForm("Ghost.X", scene, stored, &error),
+          "an unknown object name is rejected");
+}
+
+bool FakeModelBounds(void* context, const eg::SceneObject&, eg::Vec3& minimum,
+                     eg::Vec3& maximum)
+{
+    const auto* extents = static_cast<const eg::Vec3*>(context);
+    minimum = {-extents->x, -extents->y, -extents->z};
+    maximum = *extents;
+    return true;
+}
+
+// Eight-corner reference for the world axis-aligned box.
+void ReferenceWorldBounds(const eg::SceneObject& object, const eg::BoundsProvider& provider,
+                          eg::Vec3& minimum, eg::Vec3& maximum)
+{
+    eg::Vec3 localMinimum{};
+    eg::Vec3 localMaximum{};
+    Check(eg::LocalBounds(object, provider, localMinimum, localMaximum),
+          "reference local bounds");
+    const eg::Mat3 rotation = eg::RotationMatrix(object.transform.rotation);
+    minimum = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+               std::numeric_limits<float>::max()};
+    maximum = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(),
+               -std::numeric_limits<float>::max()};
+    for (int corner = 0; corner < 8; ++corner) {
+        eg::Vec3 local{
+            (corner & 1) != 0 ? localMaximum.x : localMinimum.x,
+            (corner & 2) != 0 ? localMaximum.y : localMinimum.y,
+            (corner & 4) != 0 ? localMaximum.z : localMinimum.z,
+        };
+        local.x *= object.transform.scale.x;
+        local.y *= object.transform.scale.y;
+        local.z *= object.transform.scale.z;
+        const eg::Vec3 rotated = eg::RotateVector(rotation, local);
+        const eg::Vec3 world{
+            object.transform.position.x + rotated.x,
+            object.transform.position.y + rotated.y,
+            object.transform.position.z + rotated.z,
+        };
+        minimum.x = (std::min)(minimum.x, world.x);
+        minimum.y = (std::min)(minimum.y, world.y);
+        minimum.z = (std::min)(minimum.z, world.z);
+        maximum.x = (std::max)(maximum.x, world.x);
+        maximum.y = (std::max)(maximum.y, world.y);
+        maximum.z = (std::max)(maximum.z, world.z);
+    }
+}
+
+void TestObjectMetrics()
+{
+    const eg::BoundsProvider noProvider;
+
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.transform.position = {10.0F, 0.0F, 0.0F};
+    cube.transform.scale = {2.0F, 2.0F, 2.0F};
+    eg::DerivedObject bounds;
+    Check(eg::WorldBounds(cube, noProvider, bounds), "cube world bounds exist");
+    Check(NearlyEqual(bounds.center.x, 10.0F) && NearlyEqual(bounds.center.y, 0.0F) &&
+              NearlyEqual(bounds.halfExtents.x, 1.0F) &&
+              NearlyEqual(bounds.halfExtents.y, 1.0F),
+          "world bounds follow position and scale");
+    Check(NearlyEqual(bounds.minimum.x, 9.0F) && NearlyEqual(bounds.maximum.x, 11.0F),
+          "the world box is centered on the object");
+
+    float width = 0.0F;
+    float height = 0.0F;
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Width, noProvider, width) &&
+              NearlyEqual(width, 2.0F),
+          "width is the local extent times scale");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Height, noProvider, height) &&
+              NearlyEqual(height, 2.0F),
+          "height is the local extent times scale");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Scale, noProvider, width) &&
+              NearlyEqual(width, 2.0F),
+          "scale reads the average of the axes");
+    Check(eg::WriteObjectProperty(cube, eg::ObjectProperty::Width, eg::ModifyOp::Set, 4.0F,
+                                  noProvider),
+          "width can be written");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Width, noProvider, width) &&
+              NearlyEqual(width, 4.0F),
+          "the written width reads back");
+    Check(NearlyEqual(cube.transform.scale.x, 4.0F), "writing width rewrites the scale axis");
+    cube.transform.scale = {2.0F, 2.0F, 2.0F};
+
+    eg::SceneObject rotated = cube;
+    rotated.transform.rotation = {30.0F, 45.0F, 60.0F};
+    rotated.transform.scale = {2.0F, 3.0F, 0.5F};
+    eg::DerivedObject rotatedBounds;
+    Check(eg::WorldBounds(rotated, noProvider, rotatedBounds), "rotated world bounds exist");
+    eg::Vec3 referenceMinimum{};
+    eg::Vec3 referenceMaximum{};
+    ReferenceWorldBounds(rotated, noProvider, referenceMinimum, referenceMaximum);
+    Check(NearlyEqual(rotatedBounds.minimum.x, referenceMinimum.x) &&
+              NearlyEqual(rotatedBounds.minimum.y, referenceMinimum.y) &&
+              NearlyEqual(rotatedBounds.minimum.z, referenceMinimum.z) &&
+              NearlyEqual(rotatedBounds.maximum.x, referenceMaximum.x) &&
+              NearlyEqual(rotatedBounds.maximum.y, referenceMaximum.y) &&
+              NearlyEqual(rotatedBounds.maximum.z, referenceMaximum.z),
+          "the fast world box matches the eight-corner reference");
+
+    const eg::Vec3 savedRotation = rotated.transform.rotation;
+    const eg::Vec3 savedScale = rotated.transform.scale;
+    float centerX = 0.0F;
+    Check(eg::ReadObjectProperty(rotated, eg::ObjectProperty::CenterX, noProvider, centerX),
+          "center x can be read");
+    const float targetCenter = centerX + 3.0F;
+    Check(eg::WriteObjectProperty(rotated, eg::ObjectProperty::CenterX, eg::ModifyOp::Set,
+                                  targetCenter, noProvider),
+          "center x can be written");
+    Check(eg::ReadObjectProperty(rotated, eg::ObjectProperty::CenterX, noProvider, centerX) &&
+              NearlyEqual(centerX, targetCenter),
+          "the written center reads back");
+    Check(rotated.transform.rotation == savedRotation && rotated.transform.scale == savedScale,
+          "setting the center leaves rotation and scale alone");
+
+    eg::SceneObject plane;
+    plane.type = eg::ObjectType::Plane;
+    Check(!eg::WriteObjectProperty(plane, eg::ObjectProperty::Height, eg::ModifyOp::Set, 1.0F,
+                                   noProvider),
+          "a plane has no height to scale");
+
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    Check(!eg::WorldBounds(light, noProvider, bounds), "lights have no world bounds");
+    Check(!eg::ReadObjectProperty(light, eg::ObjectProperty::CenterX, noProvider, centerX),
+          "light center reads are refused");
+
+    eg::Vec3 modelExtents{2.0F, 4.0F, 6.0F};
+    eg::BoundsProvider modelProvider;
+    modelProvider.context = &modelExtents;
+    modelProvider.read = FakeModelBounds;
+    eg::SceneObject model;
+    model.type = eg::ObjectType::Model;
+    eg::Vec3 modelMinimum{};
+    eg::Vec3 modelMaximum{};
+    Check(eg::LocalBounds(model, modelProvider, modelMinimum, modelMaximum) &&
+              NearlyEqual(modelMaximum.x, 2.0F) && NearlyEqual(modelMinimum.z, -6.0F),
+          "model bounds come from the provider");
+    Check(eg::LocalBounds(model, noProvider, modelMinimum, modelMaximum) &&
+              NearlyEqual(modelMaximum.x, 0.5F),
+          "models fall back to unit bounds without a provider");
+
+    eg::SceneObject other = cube;
+    other.transform.position = {13.0F, 4.0F, 0.0F};
+    Check(NearlyEqual(eg::DistanceBetween(cube, other, noProvider), 5.0F),
+          "distance is measured center to center in 3D");
+    float squared = 0.0F;
+    Check(eg::DistanceSquaredBetween(cube, other, noProvider, squared) &&
+              NearlyEqual(squared, 25.0F),
+          "the squared distance avoids a square root");
+
+    eg::DerivedCache cache;
+    cache.Reset(1);
+    cube.transform.position = {1.0F, 0.0F, 0.0F};
+    Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 1.0F),
+          "the derived cache computes on first use");
+    cube.transform.position = {5.0F, 0.0F, 0.0F};
+    Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 1.0F),
+          "the cache serves the stored value until invalidated");
+    cache.Invalidate(0);
+    Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 5.0F),
+          "invalidating recomputes the derived data");
+}
+
+void TestInputLatch()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
+        const auto key = static_cast<eg::KeyCode>(index);
+        Check(eg::KeyCodeFromString(eg::ToString(key)) == key,
+              "every key round trips through its stable name");
+    }
+    Check(eg::ToString(eg::KeyCode::Space) == "Space" &&
+              eg::ToString(eg::KeyCode::LeftShift) == "LeftShift",
+          "key names are stable");
+
+    const auto keyIndex = static_cast<std::size_t>(eg::KeyCode::W);
+    eg::InputLatch latch;
+    eg::InputSnapshot frame;
+    frame.down.set(keyIndex);
+    latch.BeginFrame(frame);
+    const eg::InputSnapshot firstTick = latch.ConsumeForTick();
+    Check(firstTick.down.test(keyIndex) && firstTick.pressedEdge.test(keyIndex),
+          "the first tick sees the press edge");
+    Check(firstTick.anyDown && firstTick.anyPressedEdge,
+          "the aggregate flags match the key sets");
+    const eg::InputSnapshot secondTick = latch.ConsumeForTick();
+    Check(secondTick.down.test(keyIndex) && !secondTick.pressedEdge.test(keyIndex),
+          "later ticks keep the level but not the edge");
+
+    latch.BeginFrame(frame);
+    Check(!latch.ConsumeForTick().pressedEdge.test(keyIndex),
+          "a held key does not repeat its press edge");
+
+    frame.down.reset(keyIndex);
+    latch.BeginFrame(frame);
+    // No tick runs in this frame, then another frame arrives.
+    latch.BeginFrame(frame);
+    const eg::InputSnapshot released = latch.ConsumeForTick();
+    Check(!released.down.test(keyIndex) && released.releasedEdge.test(keyIndex),
+          "edges survive frames with zero ticks");
+    Check(!latch.ConsumeForTick().releasedEdge.test(keyIndex),
+          "the release edge is delivered once");
+
+    eg::InputSnapshot tap;
+    tap.pressedEdge.set(keyIndex);
+    tap.releasedEdge.set(keyIndex);
+    latch.BeginFrame(tap);
+    const eg::InputSnapshot tapTick = latch.ConsumeForTick();
+    Check(tapTick.pressedEdge.test(keyIndex) && tapTick.releasedEdge.test(keyIndex),
+          "a tap that went down and up inside one frame is delivered");
+
+    eg::InputLatch many;
+    eg::InputSnapshot held;
+    held.down.set(keyIndex);
+    many.BeginFrame(held);
+    std::size_t pressEdges = 0;
+    for (int tick = 0; tick < 8; ++tick)
+        pressEdges += many.ConsumeForTick().pressedEdge.test(keyIndex) ? 1 : 0;
+    Check(pressEdges == 1, "a frame with eight ticks delivers the press edge once");
+    Check(many.ConsumeForTick().down.test(keyIndex),
+          "the level state stays on for every tick of the frame");
+
+    many.ReleaseAll();
+    const eg::InputSnapshot cleared = many.ConsumeForTick();
+    Check(!cleared.down.test(keyIndex) && cleared.releasedEdge.test(keyIndex) &&
+              !cleared.pressedEdge.test(keyIndex),
+          "release-all drops held keys and reports their release");
+    // The physical key is still held after focus returns: no press edge.
+    many.BeginFrame(held);
+    const eg::InputSnapshot stillHeld = many.ConsumeForTick();
+    Check(!stillHeld.down.test(keyIndex) && !stillHeld.pressedEdge.test(keyIndex),
+          "a held key after release-all does not fabricate a press edge");
+    many.BeginFrame(eg::InputSnapshot{});
+    many.ConsumeForTick();
+    many.BeginFrame(held);
+    const eg::InputSnapshot pressedAgain = many.ConsumeForTick();
+    Check(pressedAgain.down.test(keyIndex) && pressedAgain.pressedEdge.test(keyIndex),
+          "a real press works again after the key was released");
+    // Releasing while no tick runs still delivers the edge on the next one.
+    many.ReleaseAll();
+    many.BeginFrame(eg::InputSnapshot{});
+    const eg::InputSnapshot lateRelease = many.ConsumeForTick();
+    Check(lateRelease.releasedEdge.test(keyIndex),
+          "a release survives a frame with no ticks");
+}
+
+struct EventFixture {
+    eg::Event* event = nullptr;
+    eg::Condition* condition = nullptr;
+    eg::Action* action = nullptr;
+};
+
+EventFixture AddEventFixture(eg::Scene& scene)
+{
+    EventFixture fixture;
+    fixture.event = scene.Events().AddEvent();
+    fixture.condition = scene.Events().AddCondition(fixture.event->id);
+    fixture.action = scene.Events().AddAction(fixture.event->id);
+    return fixture;
+}
+
+eg::InputSnapshot Pressed(const eg::KeyCode key)
+{
+    eg::InputSnapshot input;
+    input.down.set(static_cast<std::size_t>(key));
+    input.anyDown = true;
+    return input;
+}
+
+void TestEventRuntime()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"5 * TimeDelta"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 2.5F),
+              "a key condition drives an action");
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 2.5F),
+              "the event stops running when its condition is false");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyJustPressed;
+        fixture.condition->key = eg::KeyCode::Space;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::InputLatch latch;
+        eg::InputSnapshot frame;
+        frame.down.set(static_cast<std::size_t>(eg::KeyCode::Space));
+        frame.pressedEdge.set(static_cast<std::size_t>(eg::KeyCode::Space));
+        frame.anyDown = true;
+        frame.anyPressedEdge = true;
+        latch.BeginFrame(frame);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "a just-pressed condition fires once");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::A;
+        fixture.condition->negate = true;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionZ;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "a negated condition runs when the key is up");
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::A));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "the negated event stops when the key is down");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* first = scene.Events().AddCondition(event->id);
+        first->kind = eg::ConditionKind::KeyPressed;
+        first->key = eg::KeyCode::W;
+        eg::Condition* second = scene.Events().AddCondition(event->id);
+        second->kind = eg::ConditionKind::ObjectNumber;
+        second->objectId = cubeId;
+        second->property = eg::ObjectProperty::PositionX;
+        second->compare = eg::CompareOp::Greater;
+        second->value = "100";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 0.0F),
+              "every condition must pass before the actions run");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* set = scene.Events().AddAction(event->id);
+        set->kind = eg::ActionKind::ObjectNumber;
+        set->objectId = cubeId;
+        set->property = eg::ObjectProperty::PositionX;
+        set->modify = eg::ModifyOp::Set;
+        set->args = {"1"};
+        eg::Action* multiply = scene.Events().AddAction(event->id);
+        multiply->kind = eg::ActionKind::ObjectNumber;
+        multiply->objectId = cubeId;
+        multiply->property = eg::ObjectProperty::PositionX;
+        multiply->modify = eg::ModifyOp::Multiply;
+        multiply->args = {"3"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 3.0F),
+              "actions run in order (set 1, then multiply by 3)");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->enabled = false;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a disabled event is dropped at compile time");
+        Check(runtime.Sheet().events.empty(), "the disabled event is not compiled");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectNumber;
+        condition->objectId = 9999;
+        condition->negate = true;
+        condition->value = "0";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = 9999;
+        action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        Check(runtime.Sheet().conditions[0].opcode == eg::ConditionOp::AlwaysFalse,
+              "a missing object condition compiles to always-false");
+        Check(runtime.Sheet().actions.empty(), "a missing object action is skipped");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a missing object never crashes or moves another object");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Divide;
+        fixture.action->args = {"0"};
+
+        std::vector<eg::EventLogEntry> logs;
+        eg::EventRuntimeSettings settings;
+        settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+            static_cast<std::vector<eg::EventLogEntry>*>(context)->push_back(entry);
+        };
+        settings.logContext = &logs;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::DivideByZero &&
+                  logs[0].rowId == fixture.action->id,
+              "a divide by zero is logged once per action");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetPosition;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"1", "2", "3"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        const eg::Vec3 position = scene.FindObject(cubeId)->transform.position;
+        Check(NearlyEqual(position.x, 1.0F) && NearlyEqual(position.y, 2.0F) &&
+                  NearlyEqual(position.z, 3.0F),
+              "a vector action writes all three components");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.position = {10.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetCenterPosition;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"0", "0", "0"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "setting the center moves the position by the delta");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"TimeDelta * 2"};
+
+        eg::Action* rotate = scene.Events().AddAction(fixture.event->id);
+        rotate->kind = eg::ActionKind::RotateLocal;
+        rotate->objectId = cubeId;
+        rotate->localAxis = 1;
+        rotate->args = {"TimeDelta * 45"};
+        // Invalid condition and invalid write paths must not allocate either.
+        const std::uint64_t secondId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* invalidEvent = scene.Events().AddEvent();
+        eg::Condition* invalidCondition = scene.Events().AddCondition(invalidEvent->id);
+        invalidCondition->kind = eg::ConditionKind::ObjectNumber;
+        invalidCondition->objectId = secondId;
+        invalidCondition->property = eg::ObjectProperty::PositionX;
+        invalidCondition->compare = eg::CompareOp::Less;
+        invalidCondition->value = "sqrt(obj(" + std::to_string(secondId) + ").X - 100)";
+        eg::Action* invalidWrite = scene.Events().AddAction(invalidEvent->id);
+        invalidWrite->kind = eg::ActionKind::ObjectNumber;
+        invalidWrite->objectId = secondId;
+        invalidWrite->property = eg::ObjectProperty::Width;
+        invalidWrite->modify = eg::ModifyOp::Set;
+        invalidWrite->args = {"-5"};
+        eg::Event* collisionEvent = scene.Events().AddEvent();
+        eg::Condition* collisionCondition = scene.Events().AddCondition(collisionEvent->id);
+        collisionCondition->kind = eg::ConditionKind::ObjectCollision;
+        collisionCondition->objectId = cubeId;
+        collisionCondition->otherObjectId = secondId;
+        collisionCondition->mode = 1;
+        eg::Action* collisionAction = scene.Events().AddAction(collisionEvent->id);
+        collisionAction->kind = eg::ActionKind::ObjectNumber;
+        collisionAction->objectId = cubeId;
+        collisionAction->property = eg::ObjectProperty::PositionZ;
+        collisionAction->modify = eg::ModifyOp::Add;
+        collisionAction->args = {"0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand runtime ticks allocate nothing");
+    }
+    {
+        eg::Scene scene;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(runtime.Sheet().empty(), "an empty sheet compiles to nothing");
+    }
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(edit);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        session.Advance(1.0 / 30.0, [&runtime, &input](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        });
+        Check(NearlyEqual(edit.FindObject(cubeId)->transform.position.x, 0.0F),
+              "the edit scene stays untouched while playing");
+        Check(NearlyEqual(session.RuntimeScene()->FindObject(cubeId)->transform.position.x, 2.0F),
+              "the runtime scene runs two fixed ticks");
+        session.Stop();
+        Check(session.State() == eg::RuntimeState::Stopped &&
+                  NearlyEqual(edit.FindObject(cubeId)->transform.position.x, 0.0F),
+              "Stop keeps the edit scene unchanged");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.FiredEvents().empty(), "event tracing is off by default");
+        runtime.SetDebugTrace(true);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.FiredEvents().size() == 1 &&
+                  runtime.FiredEvents()[0] == fixture.event->id,
+              "event tracing records the source event id");
+        runtime.SetDebugTrace(false);
+        Check(runtime.FiredEvents().empty(), "turning tracing off clears the record");
+    }
+    {
+        // Release-all stops a held key from driving an event.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputLatch latch;
+        eg::InputSnapshot held;
+        held.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        latch.BeginFrame(held);
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "a held key runs the event");
+        latch.ReleaseAll();
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        latch.BeginFrame(held);
+        runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "the event stops after release-all even while the key is held");
+    }
+}
+
+void TestEventHistory()
+{
+    eg::Scene scene;
+    scene.AddObject(eg::ObjectType::Cube);
+    eg::editor::EditorHistory history;
+
+    const eg::EventSheet before = scene.Events();
+    eg::Event* event = scene.Events().AddEvent();
+    scene.Events().AddCondition(event->id)->kind = eg::ConditionKind::KeyPressed;
+    const eg::EventSheet after = scene.Events();
+
+    history.PushEventSheetEdit(before, after);
+    Check(history.Undo(scene), "an event sheet edit can be undone");
+    Check(scene.Events() == before, "undo restores the sheet exactly");
+    Check(history.Redo(scene), "an event sheet edit can be redone");
+    Check(scene.Events() == after, "redo restores the edited sheet");
+
+    history.PushEventSheetEdit(scene.Events(), scene.Events());
+    Check(history.Undo(scene), "an identical edit is not pushed");
+    Check(scene.Events() == before, "the previous edit is still the one undone");
+
+    const eg::editor::SceneSnapshot snapshotBefore{
+        scene.Objects(), scene.HemisphereLights(), scene.Events()};
+    scene.Events().AddEvent();
+    const eg::editor::SceneSnapshot snapshotAfter{
+        scene.Objects(), scene.HemisphereLights(), scene.Events()};
+    history.PushSceneSnapshot(snapshotBefore, snapshotAfter);
+    Check(history.Undo(scene) && scene.Events() == snapshotBefore.eventSheet,
+          "snapshot undo restores the event sheet");
+    Check(history.Redo(scene) && scene.Events() == snapshotAfter.eventSheet,
+          "snapshot redo restores the edited sheet");
+
+    // Dirty detection is a serialized comparison, so a sheet edit changes the
+    // document and saving the scene clears it again.
+    std::string saved;
+    std::string error;
+    Check(eg::SerializeScene(scene, saved, &error), "the scene serializes: " + error);
+    eg::Scene savedScene = scene;
+    scene.Events().AddEvent();
+    std::string edited;
+    Check(eg::SerializeScene(scene, edited, &error), "the edited scene serializes: " + error);
+    Check(edited != saved, "a sheet edit makes the scene dirty");
+    savedScene = scene; // the save
+    std::string resaved;
+    Check(eg::SerializeScene(savedScene, resaved, &error), "the saved scene serializes: " + error);
+    Check(resaved == edited, "saving clears the dirty state");
+}
+
+void TestEventSheetInvariants()
+{
+    // Random edit sequences through the helper API must never break the
+    // validated invariants (unique ids, limits, id counter, round trip).
+    std::uint32_t seed = 0x12345678U;
+    const auto next = [&seed]() {
+        seed ^= seed << 13U;
+        seed ^= seed >> 17U;
+        seed ^= seed << 5U;
+        return seed;
+    };
+    eg::EventSheet sheet;
+    for (int operation = 0; operation < 4000; ++operation) {
+        const std::uint32_t choice = next() % 13U;
+        eg::Event* event =
+            sheet.events.empty() ? nullptr : &sheet.events[next() % sheet.events.size()];
+        switch (choice) {
+        case 0: sheet.AddEvent(); break;
+        case 1: if (event) sheet.DuplicateEvent(event->id); break;
+        case 2: if (event) sheet.RemoveEvent(event->id); break;
+        case 3: if (event) sheet.MoveEvent(event->id, (next() & 1U) != 0 ? 1 : -1); break;
+        case 4: if (event) sheet.AddCondition(event->id); break;
+        case 5:
+            if (event && !event->conditions.empty())
+                sheet.DuplicateCondition(
+                    event->id, event->conditions[next() % event->conditions.size()].id);
+            break;
+        case 6:
+            if (event && !event->conditions.empty())
+                sheet.RemoveCondition(
+                    event->id, event->conditions[next() % event->conditions.size()].id);
+            break;
+        case 7:
+            if (event && !event->conditions.empty())
+                sheet.MoveCondition(
+                    event->id, event->conditions[next() % event->conditions.size()].id,
+                    (next() & 1U) != 0 ? 1 : -1);
+            break;
+        case 8: if (event) sheet.AddAction(event->id); break;
+        case 9:
+            if (event && !event->actions.empty())
+                sheet.DuplicateAction(event->id,
+                                      event->actions[next() % event->actions.size()].id);
+            break;
+        case 10:
+            if (event && !event->actions.empty())
+                sheet.RemoveAction(event->id,
+                                   event->actions[next() % event->actions.size()].id);
+            break;
+        case 11:
+            if (event && !event->actions.empty())
+                sheet.MoveAction(event->id, event->actions[next() % event->actions.size()].id,
+                                 (next() & 1U) != 0 ? 1 : -1);
+            break;
+        case 12: {
+            if (sheet.events.empty())
+                break;
+            eg::Scene scene;
+            scene.SetEventSheet(sheet);
+            std::string document;
+            std::string error;
+            Check(eg::SerializeScene(scene, document, &error),
+                  "a fuzzed sheet serializes: " + error);
+            eg::Scene reloaded;
+            Check(eg::DeserializeScene(document, reloaded, &error),
+                  "a fuzzed sheet loads back: " + error);
+            Check(reloaded.Events() == sheet, "the fuzzed sheet round trips exactly");
+            sheet = reloaded.Events();
+            break;
+        }
+        default: break;
+        }
+        std::string error;
+        if (!eg::ValidateEventSheet(sheet, &error)) {
+            std::cerr << "fuzz failure at operation " << operation << " (choice "
+                      << choice << "): " << error << '\n';
+            Check(false, "event sheet invariants hold after every operation");
+        }
+    }
+}
+
+void TestNumericPolicy()
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float infinity = std::numeric_limits<float>::infinity();
+
+    Check(NearlyEqual(eg::SafeClamp(5.0F, 10.0F, 0.0F), 5.0F),
+          "reversed clamp bounds are swapped");
+    Check(NearlyEqual(eg::SafeClamp(-5.0F, 10.0F, 0.0F), 0.0F),
+          "a value below the swapped range clamps to the minimum");
+    Check(NearlyEqual(eg::SafeClamp(15.0F, 10.0F, 0.0F), 10.0F),
+          "a value above the swapped range clamps to the maximum");
+    Check(std::isnan(eg::SafeClamp(nan, 0.0F, 1.0F)), "clamping NaN stays NaN");
+    Check(std::isnan(eg::SafeClamp(0.5F, nan, 1.0F)), "a NaN bound makes the result NaN");
+    Check(std::isnan(eg::SafeClamp(0.5F, 0.0F, infinity)),
+          "an infinite bound makes the result NaN");
+
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::CompareOp::Count); ++index) {
+        const auto op = static_cast<eg::CompareOp>(index);
+        Check(!eg::Compare(nan, op, 1.0F), "NaN never satisfies a comparison");
+        Check(!eg::Compare(1.0F, op, nan), "NaN on the right never satisfies a comparison");
+    }
+    Check(eg::Compare(1.0F, eg::CompareOp::Equal, 1.0F + 1.0e-6F),
+          "equality uses the relative tolerance");
+
+    float result = 0.0F;
+    Check(!eg::SafeDivide(1.0F, 0.0F, result), "dividing by zero is refused");
+    Check(!eg::SafeDivide(1.0F, -0.0F, result), "dividing by negative zero is refused");
+    Check(!eg::SafeDivide(1.0F, 1.0e-20F, result), "a near-zero divisor is refused");
+    Check(eg::SafeDivide(6.0F, 3.0F, result) && NearlyEqual(result, 2.0F),
+          "a valid division returns its result");
+
+    float target = 7.0F;
+    Check(!eg::CheckedWrite(target, nan) && target == 7.0F, "a NaN write is refused");
+    Check(!eg::CheckedWrite(target, infinity) && target == 7.0F,
+          "an infinite write is refused");
+    Check(!eg::CheckedWrite(target, 1.0e8F) && target == 7.0F,
+          "an oversized write is refused");
+    Check(eg::CheckedWrite(target, 5.0F) && target == 5.0F, "a valid write is applied");
+
+    // Invalid values are injected at run time through a reader: constant
+    // forms such as sqrt(-1) are compile errors after the math-safety work.
+    const auto readerFromContext = [](void* context, std::uint64_t, eg::ObjectProperty) {
+        return *static_cast<const float*>(context);
+    };
+    const auto evaluateWith = [readerFromContext](const char* text, const float value) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        Check(eg::CompileExpression(text, {}, expression, &error),
+              std::string("expression compiles: ") + text);
+        eg::ExpressionEnvironment environment;
+        environment.readObject = readerFromContext;
+        environment.objectContext = const_cast<float*>(&value);
+        return eg::EvaluateExpression(expression, environment);
+    };
+    Check(std::isnan(evaluateWith("sqrt(obj(1).X)", -1.0F)),
+          "sqrt of a negative is NaN, not a crash");
+    Check(std::isnan(evaluateWith("ln(obj(1).X)", 0.0F)), "ln(0) is undefined, not infinite");
+    Check(std::isnan(evaluateWith("asin(obj(1).X)", 2.0F)),
+          "asin outside [-1, 1] is undefined");
+    Check(std::isnan(evaluateWith("pow(obj(1).X, -1)", 0.0F)),
+          "pow overflow is undefined, not infinite");
+    Check(NearlyEqual(EvaluateText("clamp(5, 10, 0)"), 5.0F),
+          "expression clamp swaps reversed bounds");
+    Check(std::isnan(evaluateWith("clamp(1, 0, obj(1).X)", nan)),
+          "expression clamp with a NaN bound stays NaN");
+    Check(std::isnan(evaluateWith("sqrt(obj(1).X) / 2", -1.0F)),
+          "a NaN propagates through arithmetic");
+
+    // Every modification against hostile operands either writes a finite,
+    // bounded transform or leaves it bit-identical.
+    for (std::size_t opIndex = 0; opIndex < static_cast<std::size_t>(eg::ModifyOp::Count);
+         ++opIndex) {
+        const auto modify = static_cast<eg::ModifyOp>(opIndex);
+        for (const float value : {0.0F, -0.0F, 1.0e-20F, 1.0F, nan, 1.0e30F * 1.0e30F}) {
+            for (std::size_t propertyIndex = 0;
+                 propertyIndex < static_cast<std::size_t>(eg::ObjectProperty::Count);
+                 ++propertyIndex) {
+                const auto property = static_cast<eg::ObjectProperty>(propertyIndex);
+                eg::SceneObject object;
+                object.type = eg::ObjectType::Cube;
+                object.transform.position = {1.5F, -2.0F, 3.5F};
+                object.transform.scale = {2.0F, 3.0F, 4.0F};
+                const eg::Vec3 position = object.transform.position;
+                const eg::Vec3 scale = object.transform.scale;
+                const bool written = eg::WriteObjectProperty(object, property, modify, value, {});
+                if (!written) {
+                    Check(object.transform.position == position &&
+                              object.transform.scale == scale,
+                          "a rejected write leaves the transform untouched");
+                } else {
+                    const eg::Vec3& writtenPosition = object.transform.position;
+                    const eg::Vec3& writtenScale = object.transform.scale;
+                    Check(std::isfinite(writtenPosition.x) &&
+                              std::isfinite(writtenPosition.y) &&
+                              std::isfinite(writtenPosition.z) &&
+                              std::isfinite(writtenScale.x) && std::isfinite(writtenScale.y) &&
+                              std::isfinite(writtenScale.z) &&
+                              std::abs(writtenPosition.x) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenPosition.y) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenPosition.z) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenScale.x) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenScale.y) <= eg::kMaximumTransformValue &&
+                              std::abs(writtenScale.z) <= eg::kMaximumTransformValue,
+                          "an accepted write stays finite and bounded");
+                }
+            }
+        }
+    }
+}
+
+void TestDistanceConditionWithInvalidConstant()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::CompareOp::Count); ++index) {
+        const auto op = static_cast<eg::CompareOp>(index);
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(second)->transform.position = {3.0F, 4.0F, 0.0F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectDistance;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        condition->compare = op;
+        condition->value = "sqrt(-1)"; // NaN constant
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = first;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 5; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(first)->transform.position.y, 0.0F),
+              "a NaN distance constant never satisfies any comparison");
+    }
+    {
+        // A finite negative constant is decided without the squared path.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(second)->transform.position = {3.0F, 4.0F, 0.0F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectDistance;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        condition->compare = eg::CompareOp::Greater;
+        condition->value = "-1";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = first;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(first)->transform.position.y, 1.0F),
+              "a distance greater than a negative constant is always true");
+    }
+}
+
+void TestObjectIdsAreNotReused()
+{
+    eg::Scene scene;
+    scene.AddObject(eg::ObjectType::Cube);
+    scene.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t doomed = scene.AddObject(eg::ObjectType::Cube).id;
+    Check(scene.RemoveObject(doomed), "the highest object id is deleted");
+
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error), "the scene serializes: " + error);
+    Check(document.find("\"nextIds\"") != std::string::npos,
+          "the id counters are part of the document");
+    eg::Scene reloaded;
+    Check(eg::DeserializeScene(document, reloaded, &error), "the scene loads: " + error);
+    const std::uint64_t fresh = reloaded.AddObject(eg::ObjectType::Cube).id;
+    Check(fresh != doomed, "a deleted object's id is never reused after reload");
+    Check(fresh > doomed, "the id counter continues past the deleted id");
+
+    // Older v10 documents without the counters fall back to max id + 1 and
+    // can reuse the deleted top id - a documented limitation.
+    const auto start = document.find(",\n  \"nextIds\"");
+    Check(start != std::string::npos, "the counter block can be located");
+    const auto end = document.find('}', start);
+    Check(end != std::string::npos, "the counter block ends");
+    document.erase(start, end - start + 1);
+    eg::Scene fallback;
+    Check(eg::DeserializeScene(document, fallback, &error),
+          "a v10 document without counters still loads: " + error);
+    const std::uint64_t fallbackId = fallback.AddObject(eg::ObjectType::Cube).id;
+    Check(fallbackId == doomed,
+          "without the stored counter the deleted id is reused (documented limitation)");
+}
+
+void TestRotationProperties()
+{
+    const eg::BoundsProvider noProvider;
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.transform.rotation = {30.0F, 190.0F, -45.0F};
+    float value = 0.0F;
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::RotationX, noProvider, value) &&
+              NearlyEqual(value, 30.0F),
+          "rotation X reads the stored pitch");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::RotationY, noProvider, value) &&
+              NearlyEqual(value, -170.0F),
+          "rotation Y reads wrapped to [-180, 180)");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::RotationZ, noProvider, value) &&
+              NearlyEqual(value, -45.0F),
+          "rotation Z reads the stored roll");
+
+    Check(eg::WriteObjectProperty(cube, eg::ObjectProperty::RotationY, eg::ModifyOp::Set, 270.0F,
+                                  noProvider),
+          "a rotation can be written");
+    Check(NearlyEqual(cube.transform.rotation.y, -90.0F),
+          "written rotations are stored wrapped");
+    Check(eg::WriteObjectProperty(cube, eg::ObjectProperty::RotationY, eg::ModifyOp::Add, 350.0F,
+                                  noProvider),
+          "a rotation can be added to");
+    Check(NearlyEqual(cube.transform.rotation.y, -100.0F),
+          "adding a rotation wraps across the seam");
+    Check(!eg::WriteObjectProperty(cube, eg::ObjectProperty::RotationX, eg::ModifyOp::Set,
+                                   std::numeric_limits<float>::quiet_NaN(), noProvider),
+          "a non-finite rotation is rejected");
+    Check(NearlyEqual(cube.transform.rotation.x, 30.0F),
+          "the rejected write leaves the rotation untouched");
+
+    Check(eg::ObjectPropertyFromString("rotation_y") == eg::ObjectProperty::RotationY,
+          "rotation properties have stable file names");
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    Check(eg::CompileExpression("obj(1).Yaw", {}, expression, &error) &&
+              expression.code.size() == 1 &&
+              expression.code[0].property == eg::ObjectProperty::RotationY,
+          "Yaw is an expression alias for rotation Y");
+    Check(eg::CompileExpression("obj(1).Pitch", {}, expression, &error) &&
+              expression.code[0].property == eg::ObjectProperty::RotationX,
+          "Pitch is an expression alias for rotation X");
+    Check(eg::CompileExpression("obj(1).Roll", {}, expression, &error) &&
+              expression.code[0].property == eg::ObjectProperty::RotationZ,
+          "Roll is an expression alias for rotation Z");
+}
+
+void TestAngleActions()
+{
+    const auto forwardOf = [](const eg::SceneObject& object) {
+        return eg::RotateVector(eg::RotationMatrix(object.transform.rotation),
+                                {0.0F, 0.0F, 1.0F});
+    };
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetRotation;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"10", "190", "-30"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 rotation = scene.FindObject(cubeId)->transform.rotation;
+        Check(NearlyEqual(rotation.x, 10.0F) && NearlyEqual(rotation.y, -170.0F) &&
+                  NearlyEqual(rotation.z, -30.0F),
+              "set rotation stores wrapped Euler angles");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {20.0F, 30.0F, 10.0F};
+        const eg::Vec3 beforeUp = eg::RotateVector(
+            eg::RotationMatrix(scene.FindObject(cubeId)->transform.rotation),
+            {0.0F, 1.0F, 0.0F});
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::RotateLocal;
+        fixture.action->objectId = cubeId;
+        fixture.action->localAxis = 1;
+        fixture.action->args = {"45"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 afterUp = eg::RotateVector(
+            eg::RotationMatrix(scene.FindObject(cubeId)->transform.rotation),
+            {0.0F, 1.0F, 0.0F});
+        Check(NearlyEqual(beforeUp.x, afterUp.x) && NearlyEqual(beforeUp.y, afterUp.y) &&
+                  NearlyEqual(beforeUp.z, afterUp.z),
+              "a local rotation keeps the object's own axis fixed");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {20.0F, 30.0F, 10.0F};
+        const eg::Vec3 beforeForward = forwardOf(*scene.FindObject(cubeId));
+        const eg::Vec3 expected =
+            eg::RotateVector(eg::AxisRotation(1, 90.0F), beforeForward);
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::RotateWorld;
+        fixture.action->objectId = cubeId;
+        fixture.action->localAxis = 1;
+        fixture.action->args = {"90"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(eg::AngleBetweenDirections(expected, forwardOf(*scene.FindObject(cubeId))) <=
+                  0.01F,
+              "a world rotation applies after the object's rotation");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.rotation = {70.0F, -80.0F, 190.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::MatchRotation;
+        fixture.action->objectId = cubeId;
+        fixture.action->otherObjectId = sphereId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 rotation = scene.FindObject(cubeId)->transform.rotation;
+        Check(NearlyEqual(rotation.x, 70.0F) && NearlyEqual(rotation.y, -80.0F) &&
+                  NearlyEqual(rotation.z, -170.0F),
+              "match rotation copies the other object's wrapped rotation");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.position = {10.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::LookAtObject;
+        fixture.action->objectId = cubeId;
+        fixture.action->otherObjectId = sphereId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(eg::AngleBetweenDirections(forwardOf(*scene.FindObject(cubeId)),
+                                         {1.0F, 0.0F, 0.0F}) <= 0.1F,
+              "look at object points local forward at it");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::LookAtPosition;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"0", "5", "0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(eg::AngleBetweenDirections(forwardOf(*scene.FindObject(cubeId)),
+                                         {0.0F, 1.0F, 0.0F}) <= 0.1F,
+              "look at position points local forward at the target");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {0.0F, 170.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::RotateTowardAngle;
+        fixture.action->objectId = cubeId;
+        fixture.action->localAxis = 1;
+        fixture.action->args = {"-170", "15"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.rotation.y, -175.0F),
+              "rotate toward angle steps across the seam");
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.rotation.y, -170.0F),
+              "rotate toward angle never overshoots");
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.rotation.y, -170.0F),
+              "rotate toward angle stays at the target");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {5.0F, 6.0F, 7.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SetRotation;
+        fixture.action->objectId = cubeId;
+        fixture.action->args = {"sqrt(obj(" + std::to_string(cubeId) + ").X - 100)", "0", "0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        const eg::Vec3 rotation = scene.FindObject(cubeId)->transform.rotation;
+        Check(NearlyEqual(rotation.x, 5.0F) && NearlyEqual(rotation.y, 6.0F) &&
+                  NearlyEqual(rotation.z, 7.0F),
+              "a non-finite rotation result is skipped");
+    }
+}
+
+void TestAngleConditions()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {0.0F, 190.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectAngle;
+        fixture.condition->objectId = cubeId;
+        fixture.condition->axis = 1;
+        fixture.condition->compare = eg::CompareOp::Greater;
+        fixture.condition->value = "45";
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionX;
+        fixture.action->modify = eg::ModifyOp::Set;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "an angle condition reads the wrapped rotation (190 reads as -170)");
+        scene.FindObject(cubeId)->transform.rotation.y = 90.0F;
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "the angle condition passes when the angle matches");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.position = {0.0F, 0.0F, 10.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectFacingObject;
+        fixture.condition->objectId = cubeId;
+        fixture.condition->otherObjectId = sphereId;
+        fixture.condition->axis = 2;
+        fixture.condition->compare = eg::CompareOp::Less;
+        fixture.condition->value = "5";
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Set;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "facing another object passes when it is in front");
+        scene.FindObject(sphereId)->transform.position = {0.0F, 0.0F, -10.0F};
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "facing another object fails when it is behind");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        scene.FindObject(sphereId)->transform.rotation = {0.0F, 30.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectAngleBetween;
+        fixture.condition->objectId = cubeId;
+        fixture.condition->otherObjectId = sphereId;
+        fixture.condition->compare = eg::CompareOp::Less;
+        fixture.condition->value = "45";
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionZ;
+        fixture.action->modify = eg::ModifyOp::Set;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "the angle between two rotations is measured");
+        scene.FindObject(sphereId)->transform.rotation.y = 60.0F;
+        runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "the angle-between condition stops matching a larger angle");
+    }
+    {
+        eg::Scene scene;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectFacingObject;
+        condition->objectId = 1;
+        condition->otherObjectId = 2;
+        condition->axis = 2;
+        condition->compare = eg::CompareOp::Less;
+        condition->value = "30";
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error),
+              "a scene with an axis condition serializes: " + error);
+        Check(document.find("\"axis\": 2") != std::string::npos,
+              "the condition axis is written");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error),
+              "the document loads back: " + error);
+        Check(loaded.Events() == scene.Events(), "the condition axis round trips");
+    }
+}
+
+void TestTransparencyConditions()
+{
+    eg::Material material;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F),
+          "an opaque material is fully opaque");
+    material.opacity = 0.25F;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F),
+          "opacity is ignored for opaque surfaces");
+    material.surfaceType = eg::SurfaceType::Cutout;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F),
+          "cutout surfaces output alpha one");
+    material.surfaceType = eg::SurfaceType::Fade;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 0.25F),
+          "fade surfaces use the material opacity");
+    material.opacity = 2.0F;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F), "opacity clamps to one");
+    material.opacity = -1.0F;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 0.0F), "opacity clamps to zero");
+
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.material.surfaceType = eg::SurfaceType::Fade;
+    cube.material.opacity = 0.4F;
+    float opacity = 0.0F;
+    Check(eg::ObjectOpacity(cube, opacity) && NearlyEqual(opacity, 0.4F),
+          "a primitive reads its material");
+    Check(eg::ObjectBlends(cube) && !eg::ObjectFullyOpaque(cube),
+          "a fade object blends and is not fully opaque");
+
+    eg::SceneObject model;
+    model.type = eg::ObjectType::Model;
+    Check(eg::ObjectOpacity(model, opacity) && NearlyEqual(opacity, 1.0F),
+          "a model with no slots reads as opaque");
+    eg::Material slotA;
+    slotA.surfaceType = eg::SurfaceType::Fade;
+    slotA.opacity = 0.5F;
+    eg::Material slotB;
+    model.materialSlots = {slotA, slotB};
+    Check(eg::ObjectOpacity(model, opacity) && NearlyEqual(opacity, 0.5F),
+          "model opacity is the minimum over slots");
+    Check(eg::ObjectBlends(model), "a model blends when any slot blends");
+    Check(!eg::ObjectFullyOpaque(model), "a model is opaque only when all slots are");
+
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    Check(!eg::ObjectOpacity(light, opacity), "a light has no opacity");
+    Check(!eg::ReadObjectProperty(light, eg::ObjectProperty::Transmission, {}, opacity),
+          "a light has no transparency properties");
+    Check(!eg::WriteObjectProperty(cube, eg::ObjectProperty::Opacity, eg::ModifyOp::Set, 0.5F,
+                                   {}),
+          "opacity is read-only from events");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Opacity, {}, opacity) &&
+              NearlyEqual(opacity, 0.4F),
+          "opacity reads through the object property reader");
+
+    const auto runWithCondition = [](const eg::ConditionKind kind, const std::uint8_t mode,
+                                     const eg::ObjectType type, const bool negate,
+                                     const eg::SurfaceType surfaceType,
+                                     const float materialOpacity) {
+        eg::Scene scene;
+        const std::uint64_t objectId = scene.AddObject(type).id;
+        scene.FindObject(objectId)->material.surfaceType = surfaceType;
+        scene.FindObject(objectId)->material.opacity = materialOpacity;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = kind;
+        fixture.condition->objectId = objectId;
+        fixture.condition->mode = mode;
+        fixture.condition->negate = negate;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = objectId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        return NearlyEqual(scene.FindObject(objectId)->transform.position.y, 1.0F);
+    };
+    Check(runWithCondition(eg::ConditionKind::ObjectSurfaceType, 2, eg::ObjectType::Cube, false,
+                           eg::SurfaceType::Fade, 0.5F),
+          "the surface type condition fires for a matching material");
+    Check(!runWithCondition(eg::ConditionKind::ObjectSurfaceType, 2, eg::ObjectType::Cube, false,
+                            eg::SurfaceType::Opaque, 0.5F),
+          "the surface type condition does not fire for another type");
+    Check(runWithCondition(eg::ConditionKind::ObjectTransparencyState, 1,
+                           eg::ObjectType::Cube, false, eg::SurfaceType::Fade, 0.5F),
+          "the partially transparent state fires");
+    Check(runWithCondition(eg::ConditionKind::ObjectTransparencyState, 3,
+                           eg::ObjectType::Cube, false, eg::SurfaceType::Transparent, 0.8F),
+          "the blending state fires");
+    Check(!runWithCondition(eg::ConditionKind::ObjectSurfaceType, 0,
+                            eg::ObjectType::DirectionalLight, true, eg::SurfaceType::Opaque,
+                            1.0F),
+          "a light never fires a transparency condition, even under NOT");
+}
+
+void TestCollisionAndTransparencyModel()
+{
+    const std::pair<eg::ConditionKind, std::uint8_t> kinds[] = {
+        {eg::ConditionKind::ObjectCollision, 2},
+        {eg::ConditionKind::ObjectCollisionStarted, 1},
+        {eg::ConditionKind::ObjectCollisionEnded, 0},
+        {eg::ConditionKind::ObjectInside, 1},
+        {eg::ConditionKind::ObjectSurfaceType, 3},
+        {eg::ConditionKind::ObjectTransparencyState, 2},
+    };
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    for (const auto& [kind, mode] : kinds) {
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = kind;
+        condition->objectId = 1;
+        condition->otherObjectId = 2;
+        condition->mode = mode;
+    }
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error),
+          "a scene with the new conditions serializes: " + error);
+    Check(document.find("\"mode\": 2") != std::string::npos, "the condition mode is written");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "the document loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "the new condition kinds and modes round trip");
+
+    eg::Scene plain;
+    eg::Event* plainEvent = plain.Events().AddEvent();
+    eg::Condition* plainCondition = plain.Events().AddCondition(plainEvent->id);
+    plainCondition->kind = eg::ConditionKind::ObjectCollision;
+    Check(eg::SerializeScene(plain, document, &error), "a zero mode serializes");
+    Check(document.find("\"mode\"") == std::string::npos, "a zero mode is not written");
+    eg::Scene plainLoaded;
+    Check(eg::DeserializeScene(document, plainLoaded, &error) &&
+              plainLoaded.Events() == plain.Events(),
+          "a document without a mode loads with the default");
+
+    const auto withMode = [](const std::string& text, const std::string& mode) {
+        std::string result = text;
+        const std::string from = "\"type\": \"object_collision\"";
+        const auto position = result.find(from);
+        Check(position != std::string::npos, "the test document has a collision condition");
+        result.replace(position, from.size(), from + ", " + mode);
+        return result;
+    };
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(withMode(document, "\"mode\": 9"), rejected, &error),
+              "a mode above the format range is rejected");
+    }
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(withMode(document, "\"mode\": 3"), rejected, &error),
+              "a mode above the kind's range is rejected");
+    }
+
+    Check(eg::ToString(eg::ConditionKind::ObjectCollision) == "object_collision" &&
+              eg::ToString(eg::ConditionKind::ObjectTransparencyState) ==
+                  "object_transparency_state" &&
+              eg::ToString(eg::ObjectProperty::Opacity) == "opacity" &&
+              eg::ToString(eg::ObjectProperty::AlphaCutoff) == "alpha_cutoff" &&
+              eg::ToString(eg::ObjectProperty::Transmission) == "transmission",
+          "the new stable names are spelled as documented");
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ConditionKind::Count);
+         ++index) {
+        for (std::size_t other = index + 1;
+             other < static_cast<std::size_t>(eg::ConditionKind::Count); ++other)
+            Check(eg::ToString(static_cast<eg::ConditionKind>(index)) !=
+                      eg::ToString(static_cast<eg::ConditionKind>(other)),
+                  "condition kind names are unique");
+    }
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ObjectProperty::Count);
+         ++index) {
+        for (std::size_t other = index + 1;
+             other < static_cast<std::size_t>(eg::ObjectProperty::Count); ++other)
+            Check(eg::ToString(static_cast<eg::ObjectProperty>(index)) !=
+                      eg::ToString(static_cast<eg::ObjectProperty>(other)),
+                  "object property names are unique");
+    }
+
+    const std::string collisionSentence =
+        eg::DescribeCondition(scene, scene.Events().events[0].conditions[0]);
+    Check(collisionSentence.find("colliding") != std::string::npos &&
+              collisionSentence.find("mesh") != std::string::npos,
+          "the collision sentence names the objects and the shape");
+    eg::Condition surface;
+    surface.kind = eg::ConditionKind::ObjectSurfaceType;
+    surface.mode = 2;
+    Check(eg::DescribeCondition(scene, surface).find("Fade") != std::string::npos,
+          "the surface type sentence names the mode");
+}
+
+// Moves `movedId` to the target object's X every tick through a real
+// SetPosition action, so the runtime's caches are invalidated the way they
+// are during play (direct scene edits are not seen by the runtime).
+std::uint64_t AddPositionDriver(eg::Scene& scene, const std::uint64_t movedId)
+{
+    const std::uint64_t targetId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::SetPosition;
+    action->objectId = movedId;
+    action->args = {"obj(" + std::to_string(targetId) + ").X", "0", "0"};
+    return targetId;
+}
+
+void TestCollisionConditions()
+{
+    const auto tick = [](eg::Scene& scene, eg::EventRuntime& runtime, const int count = 1,
+                         const eg::InputSnapshot& input = eg::InputSnapshot{}) {
+        for (int index = 0; index < count; ++index)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+    };
+    {
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectCollision;
+        fixture.condition->objectId = first;
+        fixture.condition->otherObjectId = second;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = counter;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "overlapping cubes collide");
+        scene.FindObject(target)->transform.position = {1.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "touching cubes do not collide");
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "separated cubes do not collide");
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 2.0F,
+              "the pair collides again after moving back");
+
+        fixture.condition->mode = 1; // oriented box
+        tick(scene, runtime);
+        Check(scene.FindObject(counter)->transform.position.y == 3.0F,
+              "the oriented box mode collides for overlapping boxes");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture started = AddEventFixture(scene);
+        started.condition->kind = eg::ConditionKind::ObjectCollisionStarted;
+        started.condition->objectId = first;
+        started.condition->otherObjectId = second;
+        started.action->kind = eg::ActionKind::ObjectNumber;
+        started.action->objectId = counter;
+        started.action->property = eg::ObjectProperty::PositionY;
+        started.action->modify = eg::ModifyOp::Add;
+        started.action->args = {"1"};
+        const EventFixture ended = AddEventFixture(scene);
+        ended.condition->kind = eg::ConditionKind::ObjectCollisionEnded;
+        ended.condition->objectId = first;
+        ended.condition->otherObjectId = second;
+        ended.action->kind = eg::ActionKind::ObjectNumber;
+        ended.action->objectId = counter;
+        ended.action->property = eg::ObjectProperty::PositionZ;
+        ended.action->modify = eg::ModifyOp::Add;
+        ended.action->args = {"1"};
+        eg::EventRuntime runtime;
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        scene.FindObject(second)->transform.position = {2.0F, 0.0F, 0.0F};
+        runtime.Start(scene, {});
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.y == 0.0F,
+              "started does not fire while separated");
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "started fires on entry");
+        tick(scene, runtime, 3);
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "started fires exactly once");
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.z == 1.0F,
+              "ended fires on exit");
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(counter)->transform.position.z == 1.0F,
+              "ended fires exactly once");
+    }
+    {
+        // The edge state is rolled every tick, so an earlier false condition
+        // (short-circuit) cannot make a later tick look like a new start.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* key = scene.Events().AddCondition(event->id);
+        key->kind = eg::ConditionKind::KeyPressed;
+        key->key = eg::KeyCode::W;
+        eg::Condition* started = scene.Events().AddCondition(event->id);
+        started->kind = eg::ConditionKind::ObjectCollisionStarted;
+        started->objectId = first;
+        started->otherObjectId = second;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = first;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        eg::InputSnapshot pressed;
+        pressed.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        pressed.anyDown = true;
+        tick(scene, runtime, 1, pressed);
+        Check(scene.FindObject(first)->transform.position.y == 0.0F,
+              "a start that happened while the event was short-circuited is not replayed");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const EventFixture missing = AddEventFixture(scene);
+        missing.condition->kind = eg::ConditionKind::ObjectCollision;
+        missing.condition->objectId = cubeId;
+        missing.condition->otherObjectId = 999;
+        missing.condition->negate = true;
+        missing.action->kind = eg::ActionKind::ObjectNumber;
+        missing.action->objectId = cubeId;
+        missing.action->property = eg::ObjectProperty::PositionY;
+        missing.action->args = {"1"};
+        const EventFixture light = AddEventFixture(scene);
+        light.condition->kind = eg::ConditionKind::ObjectCollision;
+        light.condition->objectId = cubeId;
+        light.condition->otherObjectId = lightId;
+        light.condition->negate = true;
+        light.action->kind = eg::ActionKind::ObjectNumber;
+        light.action->objectId = cubeId;
+        light.action->property = eg::ObjectProperty::PositionY;
+        light.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime, 3);
+        Check(scene.FindObject(cubeId)->transform.position.y == 0.0F,
+              "a missing object or a light never collides, even under NOT");
+    }
+    {
+        // A structure change recompiles and resets the edge state.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectCollisionStarted;
+        fixture.condition->objectId = first;
+        fixture.condition->otherObjectId = second;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = first;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        tick(scene, runtime, 2);
+        Check(scene.FindObject(first)->transform.position.y == 1.0F, "the start fired once");
+        scene.AddObject(eg::ObjectType::Cube); // structure revision changes
+        tick(scene, runtime);
+        Check(scene.FindObject(first)->transform.position.y == 1.0F,
+              "a recompile does not replay a start");
+    }
+    {
+        // The pair cache: static pairs are hits; a moved object recomputes.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectCollision;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        eg::Event* mover = scene.Events().AddEvent();
+        eg::Condition* key = scene.Events().AddCondition(mover->id);
+        key->kind = eg::ConditionKind::KeyPressed;
+        key->key = eg::KeyCode::W;
+        eg::Action* move = scene.Events().AddAction(mover->id);
+        move->kind = eg::ActionKind::ObjectNumber;
+        move->objectId = second;
+        move->property = eg::ObjectProperty::PositionX;
+        move->modify = eg::ModifyOp::Add;
+        move->args = {"0.1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == 1 && runtime.Stats().cacheHits == 0,
+              "the first pair test fills the cache");
+        tick(scene, runtime, 3);
+        Check(runtime.Stats().aabbTests == 1 && runtime.Stats().cacheHits == 3,
+              "a static pair is served from the cache");
+        eg::InputSnapshot pressed;
+        pressed.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        pressed.anyDown = true;
+        tick(scene, runtime, 1, pressed);
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == 2,
+              "moving an object invalidates its cached pair");
+        // A direct edit does not bump the transform stamp, so the cached pair
+        // is reused until the editor invalidates it explicitly.
+        const std::uint64_t aabbBefore = runtime.Stats().aabbTests;
+        scene.FindObject(second)->transform.position = {5.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == aabbBefore,
+              "a direct edit reuses the stale cached pair");
+        runtime.InvalidateTransforms();
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == aabbBefore + 1,
+              "InvalidateTransforms forces a recompute");
+    }
+    {
+        // A self-separation is a no-op; it used to push the object every tick.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SeparateObjects;
+        fixture.action->objectId = cubeId;
+        fixture.action->otherObjectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime, 10);
+        Check(scene.FindObject(cubeId)->transform.position == eg::Vec3{},
+              "separating an object from itself does nothing");
+    }
+    {
+        // Two overlapping objects are pushed apart, once they stop overlapping
+        // nothing moves them any more.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(second)->transform.position = {0.5F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SeparateObjects;
+        fixture.action->objectId = first;
+        fixture.action->otherObjectId = second;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime, 10);
+        const eg::Vec3 firstPosition = scene.FindObject(first)->transform.position;
+        const eg::Vec3 secondPosition = scene.FindObject(second)->transform.position;
+        Check(std::abs(firstPosition.x - secondPosition.x) >= 1.0F,
+              "two overlapping objects are separated");
+        tick(scene, runtime, 5);
+        Check(scene.FindObject(first)->transform.position == firstPosition,
+              "separation stops once the objects no longer overlap");
+    }
+}
+
+eg::ModelData UnitCubeModel()
+{
+    eg::ModelData model;
+    const float corners[8][3] = {{-0.5F, -0.5F, -0.5F}, {0.5F, -0.5F, -0.5F},
+                                 {0.5F, 0.5F, -0.5F},   {-0.5F, 0.5F, -0.5F},
+                                 {-0.5F, -0.5F, 0.5F},  {0.5F, -0.5F, 0.5F},
+                                 {0.5F, 0.5F, 0.5F},    {-0.5F, 0.5F, 0.5F}};
+    for (const auto& corner : corners) {
+        eg::MeshVertex vertex;
+        vertex.px = corner[0];
+        vertex.py = corner[1];
+        vertex.pz = corner[2];
+        model.vertices.push_back(vertex);
+    }
+    model.indices = {4, 5, 6, 4, 6, 7, 0, 2, 1, 0, 3, 2, 0, 4, 7, 0, 7, 3,
+                     1, 2, 6, 1, 6, 5, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4};
+    return model;
+
+}
+
+void TestMeshCollisionConditions()
+{
+    eg::CollisionMesh unitCube;
+    Check(eg::BuildCollisionMesh(UnitCubeModel(), unitCube), "the test cube mesh builds");
+    eg::ModelData largeCubeData = UnitCubeModel();
+    for (eg::MeshVertex& vertex : largeCubeData.vertices) {
+        vertex.px *= 4.0F;
+        vertex.py *= 4.0F;
+        vertex.pz *= 4.0F;
+    }
+    eg::CollisionMesh largeCube;
+    Check(eg::BuildCollisionMesh(largeCubeData, largeCube), "the large cube mesh builds");
+
+    struct MeshTable {
+        std::uint64_t firstId = 0;
+        std::uint64_t secondId = 0;
+        const eg::CollisionMesh* first = nullptr;
+        const eg::CollisionMesh* second = nullptr;
+    };
+    const auto findMesh = [](void* context,
+                             const eg::SceneObject& object) -> const eg::CollisionMesh* {
+        const auto& table = *static_cast<const MeshTable*>(context);
+        if (object.id == table.firstId)
+            return table.first;
+        if (object.id == table.secondId)
+            return table.second;
+        return nullptr;
+    };
+
+    {
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectCollision;
+        fixture.condition->objectId = first;
+        fixture.condition->otherObjectId = second;
+        fixture.condition->mode = 2;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = counter;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        MeshTable table{first, second, &unitCube, &unitCube};
+        eg::EventRuntimeSettings settings;
+        settings.mesh = {&table, findMesh};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "overlapping meshes collide in mesh mode");
+        Check(runtime.Stats().meshPairTests == 1, "the mesh pair test is counted");
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "separated meshes do not collide");
+    }
+    {
+        // Containment: a small mesh fully inside a large one, surfaces apart.
+        eg::Scene scene;
+        const std::uint64_t small = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t large = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = counter;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->args = {"1"};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectCollision;
+        condition->objectId = small;
+        condition->otherObjectId = large;
+        condition->mode = 2;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = counter;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        MeshTable table{small, large, &unitCube, &largeCube};
+        eg::EventRuntimeSettings settings;
+        settings.mesh = {&table, findMesh};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 2.0F,
+              "a closed mesh inside another collides through containment");
+    }
+    {
+        // Without mesh data the oriented box is the documented fallback.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectCollision;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        condition->mode = 2;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = counter;
+        action->property = eg::ObjectProperty::PositionY;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "missing mesh data falls back to the oriented box");
+        Check(runtime.Stats().obbTests == 1, "the fallback is counted as an oriented box test");
+    }
+}
+
+void TestActionArgumentCounts()
+{
+    using eg::ActionKind;
+    Check(eg::ActionArgumentCount(ActionKind::ObjectNumber) == 1, "object number takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::SetPosition) == 3, "set position takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::SetCenterPosition) == 3,
+          "set center takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::SetSize) == 3, "set size takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::SetScale) == 3, "set scale takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::PutAroundObject) == 3,
+          "put around object takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::PutAroundPosition) == 6,
+          "put around position takes six args");
+    Check(eg::ActionArgumentCount(ActionKind::SeparateObjects) == 0,
+          "separate objects takes no args");
+    Check(eg::ActionArgumentCount(ActionKind::MoveLocal) == 1, "move local takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::SetRotation) == 3, "set rotation takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::RotateLocal) == 1, "rotate local takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::RotateWorld) == 1, "rotate world takes one arg");
+    Check(eg::ActionArgumentCount(ActionKind::MatchRotation) == 0,
+          "match rotation takes no args");
+    Check(eg::ActionArgumentCount(ActionKind::LookAtObject) == 0, "look at object takes no args");
+    Check(eg::ActionArgumentCount(ActionKind::LookAtPosition) == 3,
+          "look at position takes three args");
+    Check(eg::ActionArgumentCount(ActionKind::RotateTowardAngle) == 2,
+          "rotate toward angle takes two args");
+    for (std::size_t index = 0; index < static_cast<std::size_t>(ActionKind::Count); ++index)
+        Check(eg::ActionArgumentCount(static_cast<ActionKind>(index)) <=
+                  eg::EventSheet::MaxArgsPerAction,
+              "every kind fits the argument limit");
+}
+
+void BenchmarkAngleEvents()
+{
+    eg::Scene scene;
+    for (int index = 0; index < 100; ++index)
+        scene.AddObject(eg::ObjectType::Cube);
+    for (int index = 0; index < 100; ++index) {
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t objectId = scene.Objects()[static_cast<std::size_t>(index)].id;
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectAngle;
+        condition->objectId = objectId;
+        condition->axis = 1;
+        condition->compare = eg::CompareOp::GreaterEqual;
+        condition->value = "-180";
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::RotateLocal;
+        action->objectId = objectId;
+        action->localAxis = 1;
+        action->args = {"0.5"};
+    }
+    eg::EventRuntime runtime;
+    runtime.Start(scene, {});
+    constexpr int kTicks = 500;
+    const auto start = std::chrono::steady_clock::now();
+    for (int tick = 0; tick < kTicks; ++tick)
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    const auto end = std::chrono::steady_clock::now();
+    const double milliseconds = std::chrono::duration<double, std::milli>(end - start).count();
+    const double runs = static_cast<double>(scene.Events().events.size()) * kTicks;
+    std::cout << "Benchmark: 100 angle events x " << kTicks << " ticks in " << milliseconds
+              << " ms (" << milliseconds * 1000.0 / runs << " us per event tick)\n";
+}
+
+} // namespace
+
+int main()
+{
+    TestEnumNames();
+    TestIdsAreUniqueAndNeverReused();
+    TestRowsAndDuplicates();
+    TestRowOrder();
+    TestSceneOwnsSheet();
+    TestStructureRevision();
+    TestLimits();
+    TestEventSheetSerialization();
+    TestEventSheetProjectRoundTrip();
+    TestExpressions();
+    TestExpressionNames();
+    TestObjectMetrics();
+    TestRotationProperties();
+    TestInputLatch();
+    TestEventRuntime();
+    TestAngleActions();
+    TestAngleConditions();
+    TestEventHistory();
+    TestEventSheetInvariants();
+    TestActionArgumentCounts();
+    TestNumericPolicy();
+    TestDistanceConditionWithInvalidConstant();
+    TestObjectIdsAreNotReused();
+    TestCollisionAndTransparencyModel();
+    TestTransparencyConditions();
+    TestCollisionConditions();
+    TestMeshCollisionConditions();
+    BenchmarkAngleEvents();
+
+    std::cout << "All event sheet checks passed\n";
+    return EXIT_SUCCESS;
+}

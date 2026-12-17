@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Light.hpp>
 #include <eg/engine/Vec3.hpp>
 
@@ -7,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace eg {
@@ -189,13 +191,45 @@ public:
     std::vector<ObjectTemplate>& Templates() { return m_templates; }
     const std::vector<ObjectTemplate>& Templates() const { return m_templates; }
 
+    // Per-scene event sheet. Copying a Scene copies its sheet, so a runtime
+    // scene copy and the edit scene stay independent.
+    EventSheet& Events() { return m_eventSheet; }
+    const EventSheet& Events() const { return m_eventSheet; }
+    void SetEventSheet(EventSheet sheet) { m_eventSheet = std::move(sheet); }
+
+    // Bumped whenever the object list changes shape or order. The event
+    // runtime compiles against object indices and recompiles when this
+    // differs from the revision it compiled at.
+    std::uint64_t StructureRevision() const { return m_structureRevision; }
+
+    // Monotonic id counters. Saved with the document so ids are never
+    // reused after a deletion + reload (an old event would otherwise adopt
+    // a new object). Reserve* only ever moves a counter forward.
+    std::uint64_t NextObjectId() const { return m_nextId; }
+    std::uint64_t NextTemplateId() const { return m_nextTemplateId; }
+    std::uint64_t NextLightId() const { return m_nextLightId; }
+    void ReserveObjectIds(std::uint64_t nextId)
+    {
+        m_nextId = (std::max)(m_nextId, nextId);
+    }
+    void ReserveTemplateIds(std::uint64_t nextId)
+    {
+        m_nextTemplateId = (std::max)(m_nextTemplateId, nextId);
+    }
+    void ReserveLightIds(std::uint64_t nextId)
+    {
+        m_nextLightId = (std::max)(m_nextLightId, nextId);
+    }
+
 private:
     std::vector<SceneObject> m_objects;
     std::vector<ObjectTemplate> m_templates;
     std::vector<HemisphereLight> m_hemisphereLights;
+    EventSheet m_eventSheet;
     std::uint64_t m_nextId = 1;
     std::uint64_t m_nextTemplateId = 1;
     std::uint64_t m_nextLightId = 1;
+    std::uint64_t m_structureRevision = 0;
     std::uint32_t m_objectTypeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
 };
 

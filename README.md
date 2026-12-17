@@ -48,7 +48,7 @@ renderer.
 | **Language** | C++20 |
 | **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
 | **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
-| **Scene format** | `.egscene` documents (JSON, v9) embedded in `.egproj` projects |
+| **Scene format** | `.egscene` documents (JSON, v10) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [AGPL-3.0](LICENSE) |
@@ -174,11 +174,50 @@ discards them.
 - Old `.egscene` files are no longer opened directly: version 1 projects
   that reference them still load (their scenes are read into the project
   and saved in the new format), and loose scene files can be converted to
-  a project with the engine's conversion helper. Scene format v9 is
-  current; v1-v8 scene documents inside old projects load and are
+  a project with the engine's conversion helper. Scene format v10 is
+  current; v1-v9 scene documents inside old projects load and are
   upgraded on the next save.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
+- **Event Sheets** are per-scene visual logic: switch the center panel with
+  the **Events** / **Scene** buttons on the Play row. Each event has
+  conditions (all must pass) and actions that run in order. Click a row to
+  edit it, use `+ Add condition` / `+ Add action` to add rows and
+  `+ Add event` for a new event; long rows wrap and the selected row is
+  outlined. The picker offers keyboard conditions, object position, size,
+  rotation and angle conditions (angle on an axis, facing another object,
+  angle between two rotations), transparency conditions (opacity, alpha
+  cutoff, transmission, surface type, transparency state), collision
+  conditions (colliding, started, stopped, inside - as bounds, oriented box
+  or mesh) and actions (set/rotate local or world/
+  match/look-at rotation, rotate toward an angle, put around, separate,
+  move), and every value is a number or an expression (`TimeDelta`,
+  `sin()`, `wrap180()`, `angleDiff()`, object values such as
+  `"Cube 1".width` or `"Cube 1".Yaw`, ...) with live validation,
+  autocomplete and the fx palette. Rotations are Euler degrees (X pitch,
+  Y yaw, Z roll), wrapped to [-180, 180). Sheets are saved inside the
+  scene document, run in Play mode, and are read-only while playing.
+
+  Invalid math is caught while you type it: `sqrt(-1)`, `tan(90)`, `1/0` or
+  `1e30*1e30` are errors and cannot be added, and expressions that are only
+  *sometimes* invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) get an amber warning.
+  An undefined value never makes a condition true (not even under NOT), and
+  an impossible write (a zero size or scale, a position past ±10,000,000) is
+  refused and reported once in the Console instead of silently applying.
+
+  | Math rule | What happens |
+  | --- | --- |
+  | `sin`, `cos` at 0/90/180/270 | exactly 0, 1 or -1 (never -8.7e-8) |
+  | `tan(90 + 180k)` | undefined; the action is skipped |
+  | `asin`/`acos` outside -1..1 | undefined; they are not clamped |
+  | `sqrt` of a negative, `ln(0)`, `0/0`, `x/0`, `x % 0` | undefined; the action is skipped |
+  | `min`/`max`/`sign`/`clamp` with an undefined argument | stays undefined (never swallowed) |
+  | reading a property that does not exist (width of a light) | undefined, not 0 |
+  | a condition whose value is undefined | false, even when negated |
+
+  Rows saved by older versions that are no longer valid stay in the file,
+  are shown in red, do not run, and are listed in the Console when Play
+  starts.
 
 ---
 
@@ -311,7 +350,9 @@ $env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
 
 If the editor will not start, it shows which initialization step failed and
 writes a log to `%TEMP%\EGEngine-startup.log`. Attach that file if you
-[open an issue](https://github.com/Boy1developer/EG-engine/issues).
+[open an issue](https://github.com/Boy1developer/EG-engine/issues). The
+window title shows the build commit (for example `EG Engine [a2a0852]`), so
+you can tell exactly which artifact is running.
 
 ---
 
@@ -323,8 +364,15 @@ ctest --test-dir build -C Release --output-on-failure
 
 The smoke tests cover scene serialization (including light round trips),
 hierarchy, templates, undo/redo, camera input guards, image loading, and the
-light/shadow math. A second test binary guards renderer backend naming. CI
-runs both on every push to `main`.
+light/shadow math. A second test binary guards renderer backend naming. The
+event tests cover the event sheet data model, expressions, object metrics,
+input latching, the compiled runtime (including zero allocations per tick)
+and sheet history/dirty detection. A separate angle test binary covers the
+shared rotation math (wrapping, Euler extraction, look-at, azimuth and
+elevation), and the math safety binary covers the strict numeric kernel,
+value-range analysis, invalid-condition and invalid-write semantics, plus a
+fuzz and soak pass. CI runs all of them on every push to `main`, on Windows
+and Linux.
 
 <details>
 <summary><strong>Verifying visual or runtime fixes</strong></summary>
@@ -401,17 +449,15 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode
 
 **Next**
 
-1. **Event Sheets**
-   - [ ] Visual, condition-and-action logic attached to objects and scenes
-   - [ ] Built on components, with events for input, collisions, and timers
-2. **Preview window**
+1. **Preview window**
    - [ ] Run the scene in a separate, dockable window instead of the editor viewport
    - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
    - [ ] Keeps the editor viewport free for editing while the scene runs
-3. **Components and physics**
+2. **Components and physics**
    - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
    - [ ] Rigid body and collider components, built on the component system
    - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
@@ -436,7 +482,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - At most eight directional lights are shaded at once; additional lights
   stay in the scene data but contribute nothing.
 - The Vulkan backend is a disabled stub.
-- There is no physics, scripting, or Event Sheets yet.
+- There is no physics or scripting yet.
 
 ---
 
