@@ -2486,8 +2486,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         return std::any_of(m_selectedObjectIds.begin(), m_selectedObjectIds.end(),
                            isDirectional);
     }();
-    if (selectionHasDirectionalLight &&
-        (m_gizmoMode == GizmoMode::Scale || m_gizmoMode == GizmoMode::Universal))
+    if (selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
         m_gizmoMode = GizmoMode::Translate;
     ToolbarFlow tools;
     const auto toolButton = [this, &tools](const char* label, const GizmoMode mode) {
@@ -2503,8 +2502,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     toolButton("E Rotate", GizmoMode::Rotate);
     ImGui::BeginDisabled(selectionHasDirectionalLight);
     toolButton("R Scale", GizmoMode::Scale);
-    toolButton("T Universal", GizmoMode::Universal);
     ImGui::EndDisabled();
+    toolButton("T Universal", GizmoMode::Universal);
     if (selectionHasDirectionalLight &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Scale is unavailable while a directional light is selected");
@@ -2868,8 +2867,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
                                                            : GizmoMode::Scale;
             if (ImGui::IsKeyPressed(ImGuiKey_T))
-                m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
-                                                           : GizmoMode::Universal;
+                m_gizmoMode = GizmoMode::Universal;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_L, false)) m_localSpace = !m_localSpace;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
@@ -2879,7 +2877,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
                 if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
                     operation = ImGuizmo::SCALE;
-                if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Universal)
+                if (m_gizmoMode == GizmoMode::Universal)
                     operation = ImGuizmo::UNIVERSAL;
                 ImGuizmo::SetGizmoSizeClipSpace(m_gizmoSettings.screenSize);
                 const bool usingGizmo = ImGuizmo::IsUsing();

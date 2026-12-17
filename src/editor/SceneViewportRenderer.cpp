@@ -558,7 +558,10 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, flo
         } else {
             object.transform.position = {translation[0], translation[1], translation[2]};
             object.transform.rotation = EulerFromManipulatedMatrix(objectMatrix);
-            object.transform.scale = {scale[0], scale[1], scale[2]};
+            // A directional light has no meaningful scale: its position is
+            // only the icon and its rotation is the direction.
+            if (object.type != ObjectType::DirectionalLight)
+                object.transform.scale = {scale[0], scale[1], scale[2]};
         }
     }
     return changed;
