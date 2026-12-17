@@ -783,7 +783,7 @@ EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
                                      boundsB.center, boundsB.halfExtents, boundsB.rotation)
                     ? PairOutcome::Overlapping
                     : PairOutcome::Separated;
-            } else if (m_stats.meshPairTests >= kMeshPairBudget) {
+            } else if (m_meshPairsThisTick >= kMeshPairBudget) {
                 // Deterministic budget: reuse the oriented box for the rest.
                 ++m_stats.budgetSkips;
                 ++m_stats.obbTests;
@@ -792,6 +792,7 @@ EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
                     ? PairOutcome::Overlapping
                     : PairOutcome::Separated;
             } else {
+                ++m_meshPairsThisTick;
                 ++m_stats.meshPairTests;
                 Affine worldA;
                 worldA.linear = RotationMatrix(objectA.transform.rotation);
@@ -1276,6 +1277,7 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.randomState = &m_randomState;
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
+    m_meshPairsThisTick = 0;
     if (!m_edgeStates.empty())
         RollEdgeStates(context);
     for (const CompiledEvent& event : m_sheet.events) {

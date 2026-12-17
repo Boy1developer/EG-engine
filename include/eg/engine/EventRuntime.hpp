@@ -219,6 +219,7 @@ private:
     const CollisionMesh* CollisionMeshFor(const SceneObject& object);
     void RollEdgeStates(TickContext& context);
     std::array<CollisionMesh, 3> m_primitiveMeshes; // sphere, capsule, cylinder
+    std::uint32_t m_meshPairsThisTick = 0; // per-tick budget counter
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
                    TickContext& context);
     void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,
