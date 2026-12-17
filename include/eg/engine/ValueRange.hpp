@@ -16,8 +16,8 @@ namespace eg {
 // always inside the reported range.
 
 struct ValueRange {
-    float lo = -std::numeric_limits<float>::max();
-    float hi = std::numeric_limits<float>::max();
+    float lo = -(std::numeric_limits<float>::max)();
+    float hi = (std::numeric_limits<float>::max)();
 
     static ValueRange Point(const float value) { return {value, value}; }
     static ValueRange Unbounded() { return {}; }
@@ -38,7 +38,7 @@ inline float SaturateRangeValue(const float value)
 {
     if (std::isnan(value))
         return 0.0F;
-    constexpr float kMax = std::numeric_limits<float>::max();
+    constexpr float kMax = (std::numeric_limits<float>::max)();
     return (std::max)(-kMax, (std::min)(kMax, value));
 }
 
@@ -111,7 +111,7 @@ inline ValueRange PropertyRange(const ObjectProperty property)
     case ObjectProperty::Width:
     case ObjectProperty::Height:
     case ObjectProperty::Depth:
-        return {0.0F, std::numeric_limits<float>::max()};
+        return {0.0F, (std::numeric_limits<float>::max)()};
     case ObjectProperty::RotationX:
     case ObjectProperty::RotationY:
     case ObjectProperty::RotationZ:

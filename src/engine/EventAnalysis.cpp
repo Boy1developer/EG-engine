@@ -12,7 +12,7 @@ namespace eg {
 
 namespace {
 
-constexpr float kMaximum = std::numeric_limits<float>::max();
+constexpr float kMaximum = (std::numeric_limits<float>::max)();
 
 void Add(std::vector<RowDiagnostic>& diagnostics, const RowDiagnosticSeverity severity,
          std::string message)

@@ -323,7 +323,7 @@ constexpr std::string_view kElevationMayBeUndefined = "The direction can have no
 // Range of a function result: always a superset of the real values.
 ValueRange FunctionRange(const ExprFunction function, const ValueRange* args)
 {
-    constexpr float kMax = std::numeric_limits<float>::max();
+    constexpr float kMax = (std::numeric_limits<float>::max)();
     const float tiny = std::numeric_limits<float>::denorm_min();
     switch (function) {
     case ExprFunction::Abs: return AbsRange(args[0]);
@@ -521,7 +521,7 @@ private:
         }
         case ExprOpCode::Power:
             return left.lo >= 0.0F && right.lo >= 0.0F
-                ? ValueRange{0.0F, std::numeric_limits<float>::max()}
+                ? ValueRange{0.0F, (std::numeric_limits<float>::max)()}
                 : ValueRange::Unbounded();
         default: return ValueRange::Unbounded();
         }
@@ -560,7 +560,7 @@ private:
         switch (function) {
         case ExprFunction::Sqrt: {
             const DomainStatus status =
-                ClassifyDomain(args[0], 0.0F, std::numeric_limits<float>::max());
+                ClassifyDomain(args[0], 0.0F, (std::numeric_limits<float>::max)());
             if (status == DomainStatus::Error)
                 Report(DiagnosticSeverity::Error, analysis_text::kSqrtNegative);
             else if (status == DomainStatus::Warning)
@@ -1044,7 +1044,7 @@ private:
                                                 : ExprOpCode::PushTickCount;
             Push(op, lowered == "timedelta"
                     ? ValueRange{1.0e-6F, 1.0F}
-                    : ValueRange{0.0F, std::numeric_limits<float>::max()});
+                    : ValueRange{0.0F, (std::numeric_limits<float>::max)()});
             return true;
         }
         std::string suggestion;
