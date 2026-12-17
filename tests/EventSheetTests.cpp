@@ -6,6 +6,7 @@
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/RuntimeSession.hpp>
@@ -1957,6 +1958,101 @@ void TestAngleConditions()
     }
 }
 
+void TestTransparencyConditions()
+{
+    eg::Material material;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F),
+          "an opaque material is fully opaque");
+    material.opacity = 0.25F;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F),
+          "opacity is ignored for opaque surfaces");
+    material.surfaceType = eg::SurfaceType::Cutout;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F),
+          "cutout surfaces output alpha one");
+    material.surfaceType = eg::SurfaceType::Fade;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 0.25F),
+          "fade surfaces use the material opacity");
+    material.opacity = 2.0F;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 1.0F), "opacity clamps to one");
+    material.opacity = -1.0F;
+    Check(NearlyEqual(eg::EffectiveOpacity(material), 0.0F), "opacity clamps to zero");
+
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    cube.material.surfaceType = eg::SurfaceType::Fade;
+    cube.material.opacity = 0.4F;
+    float opacity = 0.0F;
+    Check(eg::ObjectOpacity(cube, opacity) && NearlyEqual(opacity, 0.4F),
+          "a primitive reads its material");
+    Check(eg::ObjectBlends(cube) && !eg::ObjectFullyOpaque(cube),
+          "a fade object blends and is not fully opaque");
+
+    eg::SceneObject model;
+    model.type = eg::ObjectType::Model;
+    Check(eg::ObjectOpacity(model, opacity) && NearlyEqual(opacity, 1.0F),
+          "a model with no slots reads as opaque");
+    eg::Material slotA;
+    slotA.surfaceType = eg::SurfaceType::Fade;
+    slotA.opacity = 0.5F;
+    eg::Material slotB;
+    model.materialSlots = {slotA, slotB};
+    Check(eg::ObjectOpacity(model, opacity) && NearlyEqual(opacity, 0.5F),
+          "model opacity is the minimum over slots");
+    Check(eg::ObjectBlends(model), "a model blends when any slot blends");
+    Check(!eg::ObjectFullyOpaque(model), "a model is opaque only when all slots are");
+
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    Check(!eg::ObjectOpacity(light, opacity), "a light has no opacity");
+    Check(!eg::ReadObjectProperty(light, eg::ObjectProperty::Transmission, {}, opacity),
+          "a light has no transparency properties");
+    Check(!eg::WriteObjectProperty(cube, eg::ObjectProperty::Opacity, eg::ModifyOp::Set, 0.5F,
+                                   {}),
+          "opacity is read-only from events");
+    Check(eg::ReadObjectProperty(cube, eg::ObjectProperty::Opacity, {}, opacity) &&
+              NearlyEqual(opacity, 0.4F),
+          "opacity reads through the object property reader");
+
+    const auto runWithCondition = [](const eg::ConditionKind kind, const std::uint8_t mode,
+                                     const eg::ObjectType type, const bool negate,
+                                     const eg::SurfaceType surfaceType,
+                                     const float materialOpacity) {
+        eg::Scene scene;
+        const std::uint64_t objectId = scene.AddObject(type).id;
+        scene.FindObject(objectId)->material.surfaceType = surfaceType;
+        scene.FindObject(objectId)->material.opacity = materialOpacity;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = kind;
+        fixture.condition->objectId = objectId;
+        fixture.condition->mode = mode;
+        fixture.condition->negate = negate;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = objectId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        return NearlyEqual(scene.FindObject(objectId)->transform.position.y, 1.0F);
+    };
+    Check(runWithCondition(eg::ConditionKind::ObjectSurfaceType, 2, eg::ObjectType::Cube, false,
+                           eg::SurfaceType::Fade, 0.5F),
+          "the surface type condition fires for a matching material");
+    Check(!runWithCondition(eg::ConditionKind::ObjectSurfaceType, 2, eg::ObjectType::Cube, false,
+                            eg::SurfaceType::Opaque, 0.5F),
+          "the surface type condition does not fire for another type");
+    Check(runWithCondition(eg::ConditionKind::ObjectTransparencyState, 1,
+                           eg::ObjectType::Cube, false, eg::SurfaceType::Fade, 0.5F),
+          "the partially transparent state fires");
+    Check(runWithCondition(eg::ConditionKind::ObjectTransparencyState, 3,
+                           eg::ObjectType::Cube, false, eg::SurfaceType::Transparent, 0.8F),
+          "the blending state fires");
+    Check(!runWithCondition(eg::ConditionKind::ObjectSurfaceType, 0,
+                            eg::ObjectType::DirectionalLight, true, eg::SurfaceType::Opaque,
+                            1.0F),
+          "a light never fires a transparency condition, even under NOT");
+}
+
 void TestCollisionAndTransparencyModel()
 {
     const std::pair<eg::ConditionKind, std::uint8_t> kinds[] = {
@@ -2139,6 +2235,7 @@ int main()
     TestDistanceConditionWithInvalidConstant();
     TestObjectIdsAreNotReused();
     TestCollisionAndTransparencyModel();
+    TestTransparencyConditions();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";

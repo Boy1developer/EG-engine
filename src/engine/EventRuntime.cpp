@@ -3,6 +3,7 @@
 #include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
+#include <eg/engine/MaterialQuery.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -264,11 +265,23 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     case ConditionKind::ObjectCollisionStarted:
     case ConditionKind::ObjectCollisionEnded:
     case ConditionKind::ObjectInside:
-    case ConditionKind::ObjectSurfaceType:
-    case ConditionKind::ObjectTransparencyState:
         // Accepted by the model and the file format, not wired yet.
         compiled.opcode = ConditionOp::AlwaysFalse;
         break;
+    case ConditionKind::ObjectSurfaceType: {
+        compiled.opcode = ConditionOp::ObjectSurfaceType;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
+    case ConditionKind::ObjectTransparencyState: {
+        compiled.opcode = ConditionOp::ObjectTransparencyState;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -550,6 +563,26 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             return false;
         }
         result = CompareValues(angle, value, condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectSurfaceType: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        if (object.type == ObjectType::DirectionalLight) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = ObjectHasSurfaceType(object, static_cast<SurfaceType>(condition.mode));
+        break;
+    }
+    case ConditionOp::ObjectTransparencyState: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        bool valid = false;
+        const bool matches = ObjectTransparencyStateMatches(object, condition.mode, valid);
+        if (!valid) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = matches;
         break;
     }
     default: return false;

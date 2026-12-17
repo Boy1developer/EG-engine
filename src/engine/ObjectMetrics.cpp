@@ -2,6 +2,7 @@
 
 #include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventNumeric.hpp>
+#include <eg/engine/MaterialQuery.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -165,6 +166,9 @@ bool ReadObjectProperty(const SceneObject& object, const ObjectProperty property
     case ObjectProperty::RotationX: result = WrapDegrees180(transform.rotation.x); return true;
     case ObjectProperty::RotationY: result = WrapDegrees180(transform.rotation.y); return true;
     case ObjectProperty::RotationZ: result = WrapDegrees180(transform.rotation.z); return true;
+    case ObjectProperty::Opacity: return ObjectOpacity(object, result);
+    case ObjectProperty::AlphaCutoff: return ObjectAlphaCutoff(object, result);
+    case ObjectProperty::Transmission: return ObjectTransmission(object, result);
     default: break;
     }
 
@@ -210,6 +214,10 @@ bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
 {
     Transform& transform = object.transform;
     switch (property) {
+    case ObjectProperty::Opacity:
+    case ObjectProperty::AlphaCutoff:
+    case ObjectProperty::Transmission:
+        return false; // material values are read-only from events
     case ObjectProperty::PositionX:
         return CheckedWrite(transform.position.x,
                             ApplyModify(transform.position.x, modify, value));
