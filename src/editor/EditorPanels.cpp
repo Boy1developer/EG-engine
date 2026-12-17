@@ -56,6 +56,11 @@ bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum,
     return static_cast<const ModelCache*>(context)->BoundsFor(object, minimum, maximum);
 }
 
+const CollisionMesh* RuntimeCollisionMesh(void* context, const SceneObject& object)
+{
+    return static_cast<ModelCache*>(context)->CollisionFor(object);
+}
+
 void RuntimeLogSink(void* context, const EventLogEntry& entry)
 {
     auto& messages = *static_cast<std::deque<std::string>*>(context);
@@ -1567,6 +1572,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             m_inputLatch.ReleaseAll();
             EventRuntimeSettings runtimeSettings;
             runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
+            runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
             runtimeSettings.logSink = RuntimeLogSink;
             runtimeSettings.logContext = &m_consoleMessages;
             m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);

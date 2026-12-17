@@ -1,6 +1,9 @@
 // Collision math tests (see .codex/COLLISION_TRANSPARENCY_PLAN.md).
 #include <eg/engine/CollisionMath.hpp>
+#include <eg/engine/CollisionMesh.hpp>
+#include <eg/engine/assets/ModelData.hpp>
 
+#include <filesystem>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -315,6 +318,216 @@ void TestRandomAgainstBruteForce()
     Check(overlaps > 20 && overlaps < 290, "the random set contains both answers");
 }
 
+eg::ModelData CubeModel()
+{
+    eg::ModelData model;
+    const float corners[8][3] = {{-0.5F, -0.5F, -0.5F}, {0.5F, -0.5F, -0.5F},
+                                 {0.5F, 0.5F, -0.5F},   {-0.5F, 0.5F, -0.5F},
+                                 {-0.5F, -0.5F, 0.5F},  {0.5F, -0.5F, 0.5F},
+                                 {0.5F, 0.5F, 0.5F},    {-0.5F, 0.5F, 0.5F}};
+    for (const auto& corner : corners) {
+        eg::MeshVertex vertex;
+        vertex.px = corner[0];
+        vertex.py = corner[1];
+        vertex.pz = corner[2];
+        model.vertices.push_back(vertex);
+    }
+    model.indices = {
+        4, 5, 6, 4, 6, 7, // +Z
+        0, 2, 1, 0, 3, 2, // -Z
+        0, 4, 7, 0, 7, 3, // -X
+        1, 2, 6, 1, 6, 5, // +X
+        3, 7, 6, 3, 6, 2, // +Y
+        0, 1, 5, 0, 5, 4, // -Y
+    };
+    model.boundsMin = {-0.5F, -0.5F, -0.5F};
+    model.boundsMax = {0.5F, 0.5F, 0.5F};
+    return model;
+}
+
+eg::CollisionMesh RandomMesh(Generator& generator, const int triangleCount)
+{
+    eg::ModelData model;
+    for (int index = 0; index < triangleCount * 3; ++index) {
+        eg::MeshVertex vertex;
+        vertex.px = generator.Range(-2.0F, 2.0F);
+        vertex.py = generator.Range(-2.0F, 2.0F);
+        vertex.pz = generator.Range(-2.0F, 2.0F);
+        model.vertices.push_back(vertex);
+        model.indices.push_back(static_cast<std::uint32_t>(index));
+    }
+    eg::CollisionMesh mesh;
+    Check(eg::BuildCollisionMesh(model, mesh), "a random collision mesh builds");
+    return mesh;
+}
+
+eg::Affine RandomAffine(Generator& generator)
+{
+    eg::Affine transform;
+    transform.linear = RotationFromEuler({generator.Range(-180.0F, 180.0F),
+                                          generator.Range(-180.0F, 180.0F),
+                                          generator.Range(-180.0F, 180.0F)});
+    const float scale = generator.Range(0.5F, 2.0F);
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column)
+            transform.linear.m[row][column] *= scale;
+    }
+    transform.translation = {generator.Range(-3.0F, 3.0F), generator.Range(-3.0F, 3.0F),
+                             generator.Range(-3.0F, 3.0F)};
+    return transform;
+}
+
+bool BruteForceMeshOverlap(const eg::CollisionMesh& a, const eg::Affine& worldA,
+                           const eg::CollisionMesh& b, const eg::Affine& worldB)
+{
+    eg::Affine inverseA;
+    Check(eg::InvertAffine(worldA, inverseA), "the test transform is invertible");
+    for (std::size_t triangleA = 0; triangleA < a.TriangleCount(); ++triangleA) {
+        const eg::Vec3 a0 = a.positions[a.indices[triangleA * 3]];
+        const eg::Vec3 a1 = a.positions[a.indices[triangleA * 3 + 1]];
+        const eg::Vec3 a2 = a.positions[a.indices[triangleA * 3 + 2]];
+        for (std::size_t triangleB = 0; triangleB < b.TriangleCount(); ++triangleB) {
+            const eg::Vec3 b0 = eg::TransformPoint(
+                inverseA, eg::TransformPoint(worldB, b.positions[b.indices[triangleB * 3]]));
+            const eg::Vec3 b1 = eg::TransformPoint(
+                inverseA, eg::TransformPoint(worldB, b.positions[b.indices[triangleB * 3 + 1]]));
+            const eg::Vec3 b2 = eg::TransformPoint(
+                inverseA, eg::TransformPoint(worldB, b.positions[b.indices[triangleB * 3 + 2]]));
+            if (eg::TriangleIntersectsTriangle(a0, a1, a2, b0, b1, b2))
+                return true;
+        }
+    }
+    return false;
+}
+
+void CheckBvhInvariants(const eg::CollisionMesh& mesh)
+{
+    std::vector<int> leafCounts(mesh.TriangleCount(), 0);
+    for (const eg::BvhNode& node : mesh.nodes) {
+        if (node.count > 0) {
+            for (std::uint32_t index = 0; index < node.count; ++index)
+                ++leafCounts[node.first + index];
+        } else {
+            Check(node.first + 1 < mesh.nodes.size(), "an inner node has two children");
+            const eg::BvhNode& left = mesh.nodes[node.first];
+            const eg::BvhNode& right = mesh.nodes[node.first + 1];
+            Check(node.minimum.x <= left.minimum.x && node.minimum.y <= left.minimum.y &&
+                      node.minimum.z <= left.minimum.z && node.maximum.x >= left.maximum.x &&
+                      node.maximum.y >= left.maximum.y && node.maximum.z >= left.maximum.z,
+                  "a parent box contains its left child");
+            Check(node.minimum.x <= right.minimum.x && node.minimum.y <= right.minimum.y &&
+                      node.minimum.z <= right.minimum.z && node.maximum.x >= right.maximum.x &&
+                      node.maximum.y >= right.maximum.y && node.maximum.z >= right.maximum.z,
+                  "a parent box contains its right child");
+        }
+    }
+    for (const int count : leafCounts)
+        Check(count == 1, "every triangle is in exactly one leaf");
+}
+
+void TestCollisionMeshes()
+{
+    eg::CollisionMesh cube;
+    Check(eg::BuildCollisionMesh(CubeModel(), cube), "the cube model builds");
+    Check(cube.closed, "the cube mesh is closed");
+    Check(cube.TriangleCount() == 12, "the cube keeps its triangles");
+    CheckBvhInvariants(cube);
+
+    eg::CollisionMesh again;
+    Check(eg::BuildCollisionMesh(CubeModel(), again), "the cube builds again");
+    Check(again.nodes.size() == cube.nodes.size() &&
+              again.indices == cube.indices,
+          "the build is deterministic");
+
+    eg::ModelData open;
+    eg::MeshVertex v;
+    open.vertices = {v, v, v};
+    open.indices = {0, 1, 2};
+    eg::CollisionMesh openMesh;
+    Check(eg::BuildCollisionMesh(open, openMesh) && !openMesh.closed,
+          "a single triangle is an open mesh");
+
+    eg::ModelData oversized;
+    oversized.vertices = {v, v, v};
+    oversized.indices.assign((eg::kMaximumCollisionTriangles + 1) * 3, 0);
+    eg::CollisionMesh tooLarge;
+    Check(!eg::BuildCollisionMesh(oversized, tooLarge),
+          "a model above the triangle limit is rejected");
+
+    eg::ModelData broken;
+    broken.vertices = {v, v, v};
+    broken.indices = {0, 1, 7};
+    eg::CollisionMesh invalid;
+    Check(!eg::BuildCollisionMesh(broken, invalid),
+          "an out-of-range index is rejected");
+
+    eg::CollisionMesh sphere;
+    eg::BuildPrimitiveCollisionMesh(eg::ObjectType::Sphere, sphere);
+    Check(!sphere.Empty() && sphere.closed && !sphere.nodes.empty(),
+          "the sphere primitive mesh is closed");
+    eg::CollisionMesh capsule;
+    eg::BuildPrimitiveCollisionMesh(eg::ObjectType::Capsule, capsule);
+    Check(!capsule.Empty(), "the capsule primitive mesh exists");
+    eg::CollisionMesh cylinder;
+    eg::BuildPrimitiveCollisionMesh(eg::ObjectType::Cylinder, cylinder);
+    Check(!cylinder.Empty(), "the cylinder primitive mesh exists");
+    eg::CollisionMesh cubePrimitive;
+    eg::BuildPrimitiveCollisionMesh(eg::ObjectType::Cube, cubePrimitive);
+    Check(cubePrimitive.Empty(), "the cube uses the oriented box, not a mesh");
+
+    // Containment (only meaningful for a closed mesh).
+    Check(eg::MeshContainsPoint(cube, eg::IdentityAffine(), {0.0F, 0.0F, 0.0F}),
+          "the center is inside the closed cube");
+    Check(!eg::MeshContainsPoint(cube, eg::IdentityAffine(), {2.0F, 0.0F, 0.0F}),
+          "a far point is outside");
+    eg::Affine moved = eg::IdentityAffine();
+    moved.translation = {10.0F, 0.0F, 0.0F};
+    Check(eg::MeshContainsPoint(cube, moved, {10.0F, 0.0F, 0.0F}),
+          "containment follows the world transform");
+
+    // The real model file goes through the importer.
+    eg::ModelData imported;
+    std::string error;
+    const std::filesystem::path path =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+    Check(eg::ImportFbx(path, imported, &error), "the cube model imports: " + error);
+    eg::CollisionMesh importedMesh;
+    Check(eg::BuildCollisionMesh(imported, importedMesh) && !importedMesh.Empty(),
+          "the imported cube builds a collision mesh");
+    CheckBvhInvariants(importedMesh);
+}
+
+void TestMeshQueries()
+{
+    Generator generator;
+    eg::CollisionMesh cube;
+    Check(eg::BuildCollisionMesh(CubeModel(), cube), "the query cube builds");
+    int hits = 0;
+    for (int sample = 0; sample < 60; ++sample) {
+        const eg::CollisionMesh first = sample % 2 == 0 ? cube : RandomMesh(generator, 12);
+        const eg::CollisionMesh second = sample % 3 == 0 ? cube : RandomMesh(generator, 12);
+        const eg::Affine worldA = RandomAffine(generator);
+        const eg::Affine worldB = RandomAffine(generator);
+        CheckBvhInvariants(first);
+        CheckBvhInvariants(second);
+        const bool query = eg::MeshIntersectsMesh(first, worldA, second, worldB);
+        const bool reference = BruteForceMeshOverlap(first, worldA, second, worldB);
+        if (query)
+            ++hits;
+        if (query != reference) {
+            std::cerr << "mesh query " << query << " reference " << reference << " at "
+                      << sample << '\n';
+            Check(false, "the BVH query agrees with the brute-force reference");
+        }
+    }
+    Check(hits > 0, "the random mesh set contains at least one intersection");
+
+    eg::Affine singular;
+    singular.linear.m[0][0] = 0.0F;
+    Check(!eg::MeshIntersectsMesh(cube, singular, cube, eg::IdentityAffine()),
+          "a singular transform never intersects");
+}
+
 } // namespace
 
 int main()
@@ -325,6 +538,8 @@ int main()
     TestTriangles();
     TestRayTriangle();
     TestRandomAgainstBruteForce();
+    TestCollisionMeshes();
+    TestMeshQueries();
     std::cout << "All collision math checks passed\n";
     return EXIT_SUCCESS;
 }

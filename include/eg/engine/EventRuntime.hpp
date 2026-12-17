@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/EventSheet.hpp>
+#include <eg/engine/CollisionMesh.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/KeyCode.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
@@ -130,8 +131,16 @@ struct CompiledSheet {
     bool empty() const { return events.empty(); }
 };
 
+// Supplies the shared collision mesh for an object (models from the editor
+// cache, primitives generated once). Null find = no mesh data.
+struct MeshProvider {
+    void* context = nullptr;
+    const CollisionMesh* (*find)(void* context, const SceneObject& object) = nullptr;
+};
+
 struct EventRuntimeSettings {
     BoundsProvider bounds;
+    MeshProvider mesh;
     EventLogSink logSink = nullptr;
     void* logContext = nullptr;
     std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;
