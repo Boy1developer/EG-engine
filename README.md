@@ -186,7 +186,10 @@ discards them.
   `+ Add event` for a new event; long rows wrap and the selected row is
   outlined. The picker offers keyboard conditions, object position, size,
   rotation and angle conditions (angle on an axis, facing another object,
-  angle between two rotations) and actions (set/rotate local or world/
+  angle between two rotations), transparency conditions (opacity, alpha
+  cutoff, transmission, surface type, transparency state), collision
+  conditions (colliding, started, stopped, inside - as bounds, oriented box
+  or mesh) and actions (set/rotate local or world/
   match/look-at rotation, rotate toward an angle, put around, separate,
   move), and every value is a number or an expression (`TimeDelta`,
   `sin()`, `wrap180()`, `angleDiff()`, object values such as

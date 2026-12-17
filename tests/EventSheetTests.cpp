@@ -1223,6 +1223,18 @@ void TestEventRuntime()
         invalidWrite->property = eg::ObjectProperty::Width;
         invalidWrite->modify = eg::ModifyOp::Set;
         invalidWrite->args = {"-5"};
+        eg::Event* collisionEvent = scene.Events().AddEvent();
+        eg::Condition* collisionCondition = scene.Events().AddCondition(collisionEvent->id);
+        collisionCondition->kind = eg::ConditionKind::ObjectCollision;
+        collisionCondition->objectId = cubeId;
+        collisionCondition->otherObjectId = secondId;
+        collisionCondition->mode = 1;
+        eg::Action* collisionAction = scene.Events().AddAction(collisionEvent->id);
+        collisionAction->kind = eg::ActionKind::ObjectNumber;
+        collisionAction->objectId = cubeId;
+        collisionAction->property = eg::ObjectProperty::PositionZ;
+        collisionAction->modify = eg::ModifyOp::Add;
+        collisionAction->args = {"0"};
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
