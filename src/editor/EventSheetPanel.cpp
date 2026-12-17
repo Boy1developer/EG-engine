@@ -86,6 +86,17 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
         return "The object no longer exists.";
     if (condition.otherObjectId != 0 && scene.FindObject(condition.otherObjectId) == nullptr)
         return "The other object no longer exists.";
+    if (const SceneObject* object = scene.FindObject(condition.objectId)) {
+        if (object->type == ObjectType::DirectionalLight &&
+            (condition.property == ObjectProperty::Width ||
+             condition.property == ObjectProperty::Height ||
+             condition.property == ObjectProperty::Depth ||
+             condition.property == ObjectProperty::Scale ||
+             condition.property == ObjectProperty::ScaleX ||
+             condition.property == ObjectProperty::ScaleY ||
+             condition.property == ObjectProperty::ScaleZ))
+            return "A light has no size or scale.";
+    }
     if (condition.kind == ConditionKind::ObjectCollision ||
         condition.kind == ConditionKind::ObjectCollisionStarted ||
         condition.kind == ConditionKind::ObjectCollisionEnded ||
@@ -133,6 +144,18 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
         return "The object no longer exists.";
     if (action.otherObjectId != 0 && scene.FindObject(action.otherObjectId) == nullptr)
         return "The other object no longer exists.";
+    if (const SceneObject* object = scene.FindObject(action.objectId)) {
+        if (object->type == ObjectType::DirectionalLight &&
+            (action.kind == ActionKind::SetSize || action.kind == ActionKind::SetScale ||
+             action.property == ObjectProperty::Width ||
+             action.property == ObjectProperty::Height ||
+             action.property == ObjectProperty::Depth ||
+             action.property == ObjectProperty::Scale ||
+             action.property == ObjectProperty::ScaleX ||
+             action.property == ObjectProperty::ScaleY ||
+             action.property == ObjectProperty::ScaleZ))
+            return "A light has no size or scale.";
+    }
     if (ActionNeedsOtherObject(action.kind) && action.otherObjectId == 0)
         return "No other object is selected.";
     for (const std::string& argument : action.args) {

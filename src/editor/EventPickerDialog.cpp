@@ -810,8 +810,11 @@ void EventPickerDialog::StartObjectItemAction(const ObjectProperty property,
     OpenParameters(Page::ObjectItems);
 }
 
-void EventPickerDialog::DrawObjectItems(Scene&)
+void EventPickerDialog::DrawObjectItems(Scene& scene)
 {
+    const SceneObject* picked = scene.FindObject(m_objectId);
+    // A directional light has no size or bounds: only offer what it has.
+    const bool pickedIsLight = picked != nullptr && picked->type == ObjectType::DirectionalLight;
     const auto conditionItem = [this](const char* label, const EventIcon icon,
                                       const ObjectProperty property, const bool distance = false) {
         ImGui::PushID(static_cast<int>(property) * 2 + (distance ? 1 : 0));
@@ -871,7 +874,8 @@ void EventPickerDialog::DrawObjectItems(Scene&)
                 conditionItem("Center Z position", EventIcon::Cube3D, ObjectProperty::CenterZ);
                 ImGui::TreePop();
             }
-            if (ImGui::TreeNodeEx("Bounding Box", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (!pickedIsLight &&
+                ImGui::TreeNodeEx("Bounding Box", ImGuiTreeNodeFlags_DefaultOpen)) {
                 conditionItem("Bounding box bottom position", EventIcon::BoundingBox,
                               ObjectProperty::BoundsBottom);
                 conditionItem("Bounding box top position", EventIcon::BoundingBox,
@@ -899,7 +903,8 @@ void EventPickerDialog::DrawObjectItems(Scene&)
             conditionItem("Distance between two objects (3D)", EventIcon::Distance,
                           ObjectProperty::PositionX, true);
         }
-        if (ImGui::CollapsingHeader("SIZE", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (!pickedIsLight &&
+            ImGui::CollapsingHeader("SIZE", ImGuiTreeNodeFlags_DefaultOpen)) {
             conditionItem("Depth (size on Z axis)", EventIcon::Cube3D, ObjectProperty::Depth);
             conditionItem("Scale on Z axis", EventIcon::Cube3D, ObjectProperty::ScaleZ);
             conditionItem("Height", EventIcon::Height, ObjectProperty::Height);
@@ -967,7 +972,8 @@ void EventPickerDialog::DrawObjectItems(Scene&)
         actionItem("Move along local axis", EventIcon::Position, ObjectProperty::PositionX,
                    ActionKind::MoveLocal);
     }
-    if (ImGui::CollapsingHeader("SIZE", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!pickedIsLight &&
+        ImGui::CollapsingHeader("SIZE", ImGuiTreeNodeFlags_DefaultOpen)) {
         actionItem("Depth (size on Z axis)", EventIcon::Cube3D, ObjectProperty::Depth,
                    ActionKind::ObjectNumber);
         actionItem("Scale on Z axis", EventIcon::Cube3D, ObjectProperty::ScaleZ,
