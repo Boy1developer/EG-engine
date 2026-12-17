@@ -360,7 +360,8 @@ void BuildPrimitiveCollisionMesh(const ObjectType type, CollisionMesh& mesh)
 }
 
 bool MeshIntersectsMesh(const CollisionMesh& first, const Affine& firstToWorld,
-                        const CollisionMesh& second, const Affine& secondToWorld)
+                        const CollisionMesh& second, const Affine& secondToWorld,
+                        std::uint64_t* triangleTests)
 {
     if (first.Empty() || second.Empty() || first.nodes.empty() || second.nodes.empty())
         return false;
@@ -401,6 +402,8 @@ bool MeshIntersectsMesh(const CollisionMesh& first, const Affine& firstToWorld,
                         secondToFirst, second.positions[second.indices[triangleB * 3 + 1]]);
                     const Vec3 b2 = TransformPoint(
                         secondToFirst, second.positions[second.indices[triangleB * 3 + 2]]);
+                    if (triangleTests != nullptr)
+                        ++*triangleTests;
                     if (TriangleIntersectsTriangle(a0, a1, a2, b0, b1, b2))
                         return true;
                 }

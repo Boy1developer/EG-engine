@@ -2382,6 +2382,148 @@ void TestCollisionConditions()
     }
 }
 
+eg::ModelData UnitCubeModel()
+{
+    eg::ModelData model;
+    const float corners[8][3] = {{-0.5F, -0.5F, -0.5F}, {0.5F, -0.5F, -0.5F},
+                                 {0.5F, 0.5F, -0.5F},   {-0.5F, 0.5F, -0.5F},
+                                 {-0.5F, -0.5F, 0.5F},  {0.5F, -0.5F, 0.5F},
+                                 {0.5F, 0.5F, 0.5F},    {-0.5F, 0.5F, 0.5F}};
+    for (const auto& corner : corners) {
+        eg::MeshVertex vertex;
+        vertex.px = corner[0];
+        vertex.py = corner[1];
+        vertex.pz = corner[2];
+        model.vertices.push_back(vertex);
+    }
+    model.indices = {4, 5, 6, 4, 6, 7, 0, 2, 1, 0, 3, 2, 0, 4, 7, 0, 7, 3,
+                     1, 2, 6, 1, 6, 5, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4};
+    return model;
+}
+
+void TestMeshCollisionConditions()
+{
+    eg::CollisionMesh unitCube;
+    Check(eg::BuildCollisionMesh(UnitCubeModel(), unitCube), "the test cube mesh builds");
+    eg::ModelData largeCubeData = UnitCubeModel();
+    for (eg::MeshVertex& vertex : largeCubeData.vertices) {
+        vertex.px *= 4.0F;
+        vertex.py *= 4.0F;
+        vertex.pz *= 4.0F;
+    }
+    eg::CollisionMesh largeCube;
+    Check(eg::BuildCollisionMesh(largeCubeData, largeCube), "the large cube mesh builds");
+
+    struct MeshTable {
+        std::uint64_t firstId = 0;
+        std::uint64_t secondId = 0;
+        const eg::CollisionMesh* first = nullptr;
+        const eg::CollisionMesh* second = nullptr;
+    };
+    const auto findMesh = [](void* context,
+                             const eg::SceneObject& object) -> const eg::CollisionMesh* {
+        const auto& table = *static_cast<const MeshTable*>(context);
+        if (object.id == table.firstId)
+            return table.first;
+        if (object.id == table.secondId)
+            return table.second;
+        return nullptr;
+    };
+
+    {
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t target = AddPositionDriver(scene, second);
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::ObjectCollision;
+        fixture.condition->objectId = first;
+        fixture.condition->otherObjectId = second;
+        fixture.condition->mode = 2;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = counter;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        MeshTable table{first, second, &unitCube, &unitCube};
+        eg::EventRuntimeSettings settings;
+        settings.mesh = {&table, findMesh};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        scene.FindObject(target)->transform.position = {0.5F, 0.0F, 0.0F};
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "overlapping meshes collide in mesh mode");
+        Check(runtime.Stats().meshPairTests == 1, "the mesh pair test is counted");
+        scene.FindObject(target)->transform.position = {2.0F, 0.0F, 0.0F};
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "separated meshes do not collide");
+    }
+    {
+        // Containment: a small mesh fully inside a large one, surfaces apart.
+        eg::Scene scene;
+        const std::uint64_t small = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t large = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = counter;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->args = {"1"};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectCollision;
+        condition->objectId = small;
+        condition->otherObjectId = large;
+        condition->mode = 2;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = counter;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        MeshTable table{small, large, &unitCube, &largeCube};
+        eg::EventRuntimeSettings settings;
+        settings.mesh = {&table, findMesh};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 2.0F,
+              "a closed mesh inside another collides through containment");
+    }
+    {
+        // Without mesh data the oriented box is the documented fallback.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Model).id;
+        const std::uint64_t counter = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(counter)->transform.position = {100.0F, 0.0F, 0.0F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectCollision;
+        condition->objectId = first;
+        condition->otherObjectId = second;
+        condition->mode = 2;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = counter;
+        action->property = eg::ObjectProperty::PositionY;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(counter)->transform.position.y == 1.0F,
+              "missing mesh data falls back to the oriented box");
+        Check(runtime.Stats().obbTests == 1, "the fallback is counted as an oriented box test");
+    }
+}
+
 void TestActionArgumentCounts()
 {
     using eg::ActionKind;
@@ -2477,6 +2619,7 @@ int main()
     TestCollisionAndTransparencyModel();
     TestTransparencyConditions();
     TestCollisionConditions();
+    TestMeshCollisionConditions();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";

@@ -7,6 +7,7 @@
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -215,7 +216,9 @@ private:
                             TickContext& context);
     bool TestInside(std::uint32_t first, std::uint32_t second, std::uint8_t mode,
                     TickContext& context, bool& invalid);
+    const CollisionMesh* CollisionMeshFor(const SceneObject& object);
     void RollEdgeStates(TickContext& context);
+    std::array<CollisionMesh, 3> m_primitiveMeshes; // sphere, capsule, cylinder
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
                    TickContext& context);
     void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,

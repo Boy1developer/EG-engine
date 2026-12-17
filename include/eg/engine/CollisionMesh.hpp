@@ -50,7 +50,8 @@ void BuildPrimitiveCollisionMesh(ObjectType type, CollisionMesh& mesh);
 // relative transform is computed once; traversal is a fixed stack with no
 // allocation and stops at the first intersecting triangle pair.
 bool MeshIntersectsMesh(const CollisionMesh& first, const Affine& firstToWorld,
-                        const CollisionMesh& second, const Affine& secondToWorld);
+                        const CollisionMesh& second, const Affine& secondToWorld,
+                        std::uint64_t* triangleTests = nullptr);
 
 // Point-in-mesh by ray parity (only meaningful for a closed mesh).
 bool MeshContainsPoint(const CollisionMesh& mesh, const Affine& meshToWorld,

@@ -21,6 +21,8 @@ struct TickContext {
 
 namespace {
 
+constexpr std::uint32_t kMeshPairBudget = 256;
+
 std::size_t KeyIndex(const KeyCode key)
 {
     return static_cast<std::size_t>(key);
@@ -209,6 +211,12 @@ void EventRuntime::Compile(const Scene& scene)
         cacheSize *= 2;
     m_pairCache.assign(cacheSize, CollisionCacheEntry{});
     m_pairCacheMask = static_cast<std::uint32_t>(cacheSize - 1);
+    // Low-poly primitive meshes are built once and shared by every runtime.
+    if (m_primitiveMeshes[0].Empty()) {
+        BuildPrimitiveCollisionMesh(ObjectType::Sphere, m_primitiveMeshes[0]);
+        BuildPrimitiveCollisionMesh(ObjectType::Capsule, m_primitiveMeshes[1]);
+        BuildPrimitiveCollisionMesh(ObjectType::Cylinder, m_primitiveMeshes[2]);
+    }
     m_firedEvents.clear();
     m_firedEvents.reserve(m_sheet.events.size());
 }
@@ -685,6 +693,20 @@ void EventRuntime::ReportInvalidCondition(const std::size_t conditionIndex,
                            EventLogEntry{EventLogKind::InvalidCondition, condition.rowId});
 }
 
+const CollisionMesh* EventRuntime::CollisionMeshFor(const SceneObject& object)
+{
+    switch (object.type) {
+    case ObjectType::Model:
+        return m_settings.mesh.find != nullptr
+            ? m_settings.mesh.find(m_settings.mesh.context, object)
+            : nullptr;
+    case ObjectType::Sphere: return &m_primitiveMeshes[0];
+    case ObjectType::Capsule: return &m_primitiveMeshes[1];
+    case ObjectType::Cylinder: return &m_primitiveMeshes[2];
+    default: return nullptr; // cube and plane are exact as oriented boxes
+    }
+}
+
 EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
                                                     const std::uint32_t second,
                                                     const std::uint8_t mode,
@@ -742,12 +764,54 @@ EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
             outcome = PairOutcome::Separated;
         } else if (mode == 0) {
             outcome = PairOutcome::Overlapping;
-        } else {
+        } else if (mode == 1) {
             ++m_stats.obbTests;
             outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
                                  boundsB.center, boundsB.halfExtents, boundsB.rotation)
                 ? PairOutcome::Overlapping
                 : PairOutcome::Separated;
+        } else {
+            const CollisionMesh* meshA = CollisionMeshFor(objectA);
+            const CollisionMesh* meshB = CollisionMeshFor(objectB);
+            if (meshA == nullptr || meshB == nullptr) {
+                // No mesh data: the oriented box is the documented fallback.
+                ++m_stats.obbTests;
+                outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
+                                     boundsB.center, boundsB.halfExtents, boundsB.rotation)
+                    ? PairOutcome::Overlapping
+                    : PairOutcome::Separated;
+            } else if (m_stats.meshPairTests >= kMeshPairBudget) {
+                // Deterministic budget: reuse the oriented box for the rest.
+                ++m_stats.budgetSkips;
+                ++m_stats.obbTests;
+                outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
+                                     boundsB.center, boundsB.halfExtents, boundsB.rotation)
+                    ? PairOutcome::Overlapping
+                    : PairOutcome::Separated;
+            } else {
+                ++m_stats.meshPairTests;
+                Affine worldA;
+                worldA.linear = RotationMatrix(objectA.transform.rotation);
+                worldA.translation = objectA.transform.position;
+                Affine worldB;
+                worldB.linear = RotationMatrix(objectB.transform.rotation);
+                worldB.translation = objectB.transform.position;
+                if (MeshIntersectsMesh(*meshA, worldA, *meshB, worldB,
+                                       &m_stats.triangleTests)) {
+                    outcome = PairOutcome::Overlapping;
+                } else {
+                    bool contained = false;
+                    if (meshA->closed && meshB->closed) {
+                        const Vec3 pointA = TransformPoint(
+                            worldA, meshA->positions[meshA->indices[0]]);
+                        const Vec3 pointB = TransformPoint(
+                            worldB, meshB->positions[meshB->indices[0]]);
+                        contained = MeshContainsPoint(*meshB, worldB, pointA) ||
+                            MeshContainsPoint(*meshA, worldA, pointB);
+                    }
+                    outcome = contained ? PairOutcome::Overlapping : PairOutcome::Separated;
+                }
+            }
         }
     }
 
