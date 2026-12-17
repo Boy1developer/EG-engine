@@ -1,4 +1,5 @@
 // Math-safety tests for the event system (see .codex/MATH_SAFETY_PLAN.md).
+#include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MathKernel.hpp>
@@ -749,6 +750,117 @@ void TestRuntimeWriteDomains()
     }
 }
 
+void TestRowAnalysis()
+{
+    eg::Scene scene;
+    const auto conditionDiagnostics = [&scene](const eg::ConditionKind kind,
+                                               const eg::ObjectProperty property,
+                                               const eg::CompareOp compare,
+                                               const char* value, const bool negate = false) {
+        eg::Condition condition;
+        condition.kind = kind;
+        condition.property = property;
+        condition.compare = compare;
+        condition.value = value;
+        condition.negate = negate;
+        return eg::AnalyzeCondition(scene, condition);
+    };
+
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectDistance, eg::ObjectProperty::PositionX,
+                               eg::CompareOp::Less, "-3").size() == 1,
+          "a distance below a negative number is flagged");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::Width,
+                               eg::CompareOp::Equal, "-2").size() == 1,
+          "a width equal to a negative number is flagged");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::RotationY,
+                               eg::CompareOp::Equal, "270").size() == 1,
+          "a rotation compared with 270 is flagged");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectFacingObject,
+                               eg::ObjectProperty::PositionX, eg::CompareOp::Less,
+                               "-1").size() == 1,
+          "a facing angle below zero is flagged");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectAngleBetween,
+                               eg::ObjectProperty::PositionX, eg::CompareOp::Greater,
+                               "200").size() == 1,
+          "an orientation difference above 180 is flagged");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::Width,
+                               eg::CompareOp::GreaterEqual, "-1").size() == 1,
+          "a comparison decided by the value range is flagged");
+
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectDistance, eg::ObjectProperty::PositionX,
+                               eg::CompareOp::Less, "3").empty(),
+          "a possible distance is quiet");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::Width,
+                               eg::CompareOp::Equal, "2").empty(),
+          "a possible width is quiet");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::RotationY,
+                               eg::CompareOp::Equal, "90").empty(),
+          "a possible rotation is quiet");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectFacingObject,
+                               eg::ObjectProperty::PositionX, eg::CompareOp::Less,
+                               "90").empty(),
+          "a possible facing angle is quiet");
+    Check(conditionDiagnostics(eg::ConditionKind::ObjectNumber, eg::ObjectProperty::PositionX,
+                               eg::CompareOp::Less, "5").empty(),
+          "an unbounded property is quiet");
+
+    const auto actionDiagnostics = [&scene](const eg::ActionKind kind,
+                                            const eg::ObjectProperty property,
+                                            const eg::ModifyOp modify,
+                                            std::vector<std::string> args) {
+        eg::Action action;
+        action.kind = kind;
+        action.property = property;
+        action.modify = modify;
+        action.args = std::move(args);
+        return eg::AnalyzeAction(scene, action);
+    };
+    const auto hasError = [](const std::vector<eg::RowDiagnostic>& diagnostics) {
+        for (const eg::RowDiagnostic& diagnostic : diagnostics) {
+            if (diagnostic.severity == eg::RowDiagnosticSeverity::Error)
+                return true;
+        }
+        return false;
+    };
+
+    Check(hasError(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::PositionX,
+                                    eg::ModifyOp::Divide, {"0"})),
+          "dividing by a constant zero is an error");
+    Check(hasError(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::Width,
+                                    eg::ModifyOp::Set, {"-5"})),
+          "setting a negative width is an error");
+    Check(hasError(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::Width,
+                                    eg::ModifyOp::Multiply, {"-1"})),
+          "multiplying a width by -1 is an error");
+    Check(hasError(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::ScaleX,
+                                    eg::ModifyOp::Set, {"1e-9"})),
+          "a degenerate scale is an error");
+    Check(hasError(actionDiagnostics(eg::ActionKind::SetSize, eg::ObjectProperty::Width,
+                                    eg::ModifyOp::Set, {"1", "-1", "1"})),
+          "a set size with a negative axis is an error");
+    Check(hasError(actionDiagnostics(eg::ActionKind::SetScale, eg::ObjectProperty::Scale,
+                                    eg::ModifyOp::Set, {"1", "0", "1"})),
+          "a set scale with a zero axis is an error");
+    Check(hasError(actionDiagnostics(eg::ActionKind::ObjectNumber,
+                                    eg::ObjectProperty::PositionX, eg::ModifyOp::Add,
+                                    {"1e8"})),
+          "a position beyond the transform limit is an error");
+
+    Check(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::PositionX,
+                            eg::ModifyOp::Divide, {"2"}).empty(),
+          "a safe division is quiet");
+    Check(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::Width,
+                            eg::ModifyOp::Set, {"2"}).empty(),
+          "a positive width is quiet");
+    Check(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::ScaleX,
+                            eg::ModifyOp::Set, {"-2"}).empty(),
+          "a mirroring scale is allowed");
+    Check(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::ScaleX,
+                            eg::ModifyOp::Multiply, {"obj(1).X"})
+              .size() == 1,
+          "multiplying a scale by a value that can be zero warns");
+}
+
 } // namespace
 
 int main()
@@ -760,6 +872,7 @@ int main()
     TestConstantFoldingMatchesEvaluation();
     TestAnalysis();
     TestAnalysisSoundness();
+    TestRowAnalysis();
     TestUndefinedReadSkipsTheAction();
     TestRuntimeModuloEpsilon();
     TestInvalidConditionsNeverFire();

@@ -75,6 +75,7 @@ add_library(eg_engine_core
     src/engine/ProjectCopy.cpp
     src/engine/EventSheet.cpp
     src/engine/EventCatalog.cpp
+    src/engine/EventAnalysis.cpp
     src/engine/Expression.cpp
     src/engine/ObjectMetrics.cpp
     src/engine/KeyCode.cpp
