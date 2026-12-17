@@ -516,6 +516,14 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, flo
                 if (std::isfinite(lengths[axis]) && lengths[axis] > 0.0F)
                     *axes[axis] = lengths[axis];
             }
+        } else if (operation == ImGuizmo::TRANSLATE) {
+            // A move drag must only change position. The same convention
+            // mismatch makes the decomposed rotation unreliable (it comes
+            // out negated), and a directional light's direction is read
+            // from its rotation, so writing it back flipped the light.
+            object.transform.position = {translation[0], translation[1], translation[2]};
+        } else if (operation == ImGuizmo::ROTATE) {
+            object.transform.rotation = {rotation[0], rotation[1], rotation[2]};
         } else {
             object.transform.position = {translation[0], translation[1], translation[2]};
             object.transform.rotation = {rotation[0], rotation[1], rotation[2]};
