@@ -195,6 +195,27 @@ discards them.
   Y yaw, Z roll), wrapped to [-180, 180). Sheets are saved inside the
   scene document, run in Play mode, and are read-only while playing.
 
+  Invalid math is caught while you type it: `sqrt(-1)`, `tan(90)`, `1/0` or
+  `1e30*1e30` are errors and cannot be added, and expressions that are only
+  *sometimes* invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) get an amber warning.
+  An undefined value never makes a condition true (not even under NOT), and
+  an impossible write (a zero size or scale, a position past ±10,000,000) is
+  refused and reported once in the Console instead of silently applying.
+
+  | Math rule | What happens |
+  | --- | --- |
+  | `sin`, `cos` at 0/90/180/270 | exactly 0, 1 or -1 (never -8.7e-8) |
+  | `tan(90 + 180k)` | undefined; the action is skipped |
+  | `asin`/`acos` outside -1..1 | undefined; they are not clamped |
+  | `sqrt` of a negative, `ln(0)`, `0/0`, `x/0`, `x % 0` | undefined; the action is skipped |
+  | `min`/`max`/`sign`/`clamp` with an undefined argument | stays undefined (never swallowed) |
+  | reading a property that does not exist (width of a light) | undefined, not 0 |
+  | a condition whose value is undefined | false, even when negated |
+
+  Rows saved by older versions that are no longer valid stay in the file,
+  are shown in red, do not run, and are listed in the Console when Play
+  starts.
+
 ---
 
 ## Controls
@@ -345,8 +366,10 @@ event tests cover the event sheet data model, expressions, object metrics,
 input latching, the compiled runtime (including zero allocations per tick)
 and sheet history/dirty detection. A separate angle test binary covers the
 shared rotation math (wrapping, Euler extraction, look-at, azimuth and
-elevation). CI runs all of them on every push to `main`, on Windows and
-Linux.
+elevation), and the math safety binary covers the strict numeric kernel,
+value-range analysis, invalid-condition and invalid-write semantics, plus a
+fuzz and soak pass. CI runs all of them on every push to `main`, on Windows
+and Linux.
 
 <details>
 <summary><strong>Verifying visual or runtime fixes</strong></summary>
