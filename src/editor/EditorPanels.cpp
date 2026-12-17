@@ -2903,6 +2903,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     m_gizmoSettings.rotateSnapDegrees, m_gizmoSettings.scaleSnap);
                 const bool gizmoStillUsing = ImGuizmo::IsUsing();
                 if (gizmoStillUsing || transformChanged) {
+                    // The runtime caches bounds and collision pairs by
+                    // transform stamp; an external edit must invalidate them
+                    // or the event sheet keeps seeing the old transform.
+                    if (m_runtimeSession.IsPlaying())
+                        m_eventRuntime.InvalidateTransforms();
                     const Transform primaryBefore = [&]() {
                         for (const TransformState& state : m_gizmoBefore)
                             if (state.objectId == selected->id) return state.transform;
@@ -3178,6 +3183,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         ImGui::EndTable();
     }
+    if (editCommitted && m_runtimeSession.IsPlaying())
+        m_eventRuntime.InvalidateTransforms();
     if (object->type != ObjectType::DirectionalLight) {
         ImGui::Checkbox("Cast Shadow", &object->castShadow);
         editActivated |= ImGui::IsItemActivated();

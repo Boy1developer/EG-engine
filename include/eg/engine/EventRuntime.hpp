@@ -195,6 +195,11 @@ public:
     void SetDebugTrace(bool enabled);
     const std::vector<std::uint64_t>& FiredEvents() const { return m_firedEvents; }
 
+    // Call after something outside the runtime changed a scene transform
+    // (the editor's gizmo or properties during Play): derived bounds and
+    // cached collision pairs are recomputed on the next use.
+    void InvalidateTransforms();
+
     bool IsRunning() const { return m_running; }
     const CompiledSheet& Sheet() const { return m_sheet; }
     const EventRuntimeStats& Stats() const { return m_stats; }

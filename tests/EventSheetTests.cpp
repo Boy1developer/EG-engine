@@ -2391,6 +2391,17 @@ void TestCollisionConditions()
         tick(scene, runtime);
         Check(runtime.Stats().aabbTests == 2,
               "moving an object invalidates its cached pair");
+        // A direct edit does not bump the transform stamp, so the cached pair
+        // is reused until the editor invalidates it explicitly.
+        const std::uint64_t aabbBefore = runtime.Stats().aabbTests;
+        scene.FindObject(second)->transform.position = {5.0F, 0.0F, 0.0F};
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == aabbBefore,
+              "a direct edit reuses the stale cached pair");
+        runtime.InvalidateTransforms();
+        tick(scene, runtime);
+        Check(runtime.Stats().aabbTests == aabbBefore + 1,
+              "InvalidateTransforms forces a recompute");
     }
     {
         // A self-separation is a no-op; it used to push the object every tick.

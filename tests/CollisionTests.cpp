@@ -534,6 +534,33 @@ void TestMeshQueries()
           "a singular transform never intersects");
 }
 
+void TestHoveringCapsule()
+{
+    eg::CollisionMesh capsule;
+    eg::BuildPrimitiveCollisionMesh(eg::ObjectType::Capsule, capsule);
+    eg::CollisionMesh platform;
+    eg::ModelData platformData = CubeModel();
+    for (eg::MeshVertex& vertex : platformData.vertices) {
+        vertex.px *= 10.0F;
+        vertex.pz *= 10.0F;
+    }
+    Check(eg::BuildCollisionMesh(platformData, platform), "the platform mesh builds");
+
+    eg::Affine capsuleWorld = eg::IdentityAffine();
+    capsuleWorld.translation = {0.0F, 6.13F, 0.0F};
+    const eg::Affine platformWorld = eg::IdentityAffine();
+    Check(!eg::MeshIntersectsMesh(capsule, capsuleWorld, platform, platformWorld),
+          "a capsule hovering above a platform does not intersect it");
+    Check(!eg::MeshContainsPoint(platform, platformWorld, {0.0F, 6.13F, 0.0F}),
+          "a point above the platform is not inside it");
+    Check(!eg::MeshContainsPoint(capsule, capsuleWorld, {0.0F, 0.0F, 0.0F}),
+          "the platform origin is not inside the hovering capsule");
+
+    capsuleWorld.translation = {0.0F, 0.0F, 0.0F};
+    Check(eg::MeshIntersectsMesh(capsule, capsuleWorld, platform, platformWorld),
+          "the capsule intersects the platform when it is at its surface");
+}
+
 } // namespace
 
 int main()
@@ -546,6 +573,7 @@ int main()
     TestRandomAgainstBruteForce();
     TestCollisionMeshes();
     TestMeshQueries();
+    TestHoveringCapsule();
     std::cout << "All collision math checks passed\n";
     return EXIT_SUCCESS;
 }

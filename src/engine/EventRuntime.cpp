@@ -134,6 +134,16 @@ void EventRuntime::SetDebugTrace(const bool enabled)
         m_firedEvents.clear();
 }
 
+void EventRuntime::InvalidateTransforms()
+{
+    m_derived.InvalidateAll();
+    for (CollisionCacheEntry& entry : m_pairCache)
+        entry = CollisionCacheEntry{};
+    // Edge conditions start a new history: no spurious "started".
+    for (CollisionEdgeState& edge : m_edgeStates)
+        edge.evaluated = false;
+}
+
 void EventRuntime::Compile(const Scene& scene)
 {
     m_sheet = CompiledSheet{};
