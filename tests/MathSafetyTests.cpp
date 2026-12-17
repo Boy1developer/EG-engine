@@ -888,6 +888,17 @@ void TestRowAnalysis()
                             eg::ModifyOp::Multiply, {"obj(1).X"})
               .size() == 1,
           "multiplying a scale by a value that can be zero warns");
+
+    eg::Condition selfCollision;
+    selfCollision.kind = eg::ConditionKind::ObjectCollision;
+    selfCollision.objectId = 3;
+    selfCollision.otherObjectId = 3;
+    Check(!eg::AnalyzeCondition(scene, selfCollision).empty(),
+          "an object colliding with itself is flagged");
+    eg::Condition pairCollision = selfCollision;
+    pairCollision.otherObjectId = 4;
+    Check(eg::AnalyzeCondition(scene, pairCollision).empty(),
+          "a normal collision pair is quiet");
 }
 
 // ---------------------------------------------------------------------------

@@ -840,6 +840,17 @@ void EventPickerDialog::DrawObjectItems(Scene&)
         m_conditionDraft.axis = kind == ConditionKind::ObjectFacingObject ? 2 : 0;
         OpenParameters(Page::ObjectItems);
     };
+    const auto collisionConditionItem = [this](const char* label, const ConditionKind kind) {
+        ImGui::PushID(4000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(EventIcon::Collision, label);
+        ImGui::PopID();
+        if (!clicked)
+            return;
+        m_conditionDraft = Condition{};
+        m_conditionDraft.kind = kind;
+        m_conditionDraft.objectId = m_objectId;
+        OpenParameters(Page::ObjectItems);
+    };
     const auto transparencyConditionItem = [this](const char* label, const ConditionKind kind) {
         ImGui::PushID(3000 + static_cast<int>(kind));
         const bool clicked = IconSelectable(EventIcon::Opacity, label);
@@ -916,6 +927,13 @@ void EventPickerDialog::DrawObjectItems(Scene&)
             conditionItem("Transmission", EventIcon::Opacity, ObjectProperty::Transmission);
             transparencyConditionItem("Surface type", ConditionKind::ObjectSurfaceType);
             transparencyConditionItem("Transparency state", ConditionKind::ObjectTransparencyState);
+        }
+        if (ImGui::CollapsingHeader("COLLISION", ImGuiTreeNodeFlags_DefaultOpen)) {
+            collisionConditionItem("Collides with another object",
+                                   ConditionKind::ObjectCollision);
+            collisionConditionItem("Started colliding", ConditionKind::ObjectCollisionStarted);
+            collisionConditionItem("Stopped colliding", ConditionKind::ObjectCollisionEnded);
+            collisionConditionItem("Is inside another object", ConditionKind::ObjectInside);
         }
         return;
     }
@@ -1095,6 +1113,12 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::ObjectSurfaceType:
         case ConditionKind::ObjectTransparencyState:
             return m_conditionDraft.objectId != 0;
+        case ConditionKind::ObjectCollision:
+        case ConditionKind::ObjectCollisionStarted:
+        case ConditionKind::ObjectCollisionEnded:
+        case ConditionKind::ObjectInside:
+            return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
+                m_conditionDraft.objectId != m_conditionDraft.otherObjectId;
         default: return false;
         }
     }
@@ -1223,6 +1247,36 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                         draft.mode = index;
                 }
                 ImGui::EndCombo();
+            }
+        } else if (draft.kind == ConditionKind::ObjectCollision ||
+                   draft.kind == ConditionKind::ObjectCollisionStarted ||
+                   draft.kind == ConditionKind::ObjectCollisionEnded ||
+                   draft.kind == ConditionKind::ObjectInside) {
+            ImGui::TextUnformatted("Other object");
+            ObjectCombo("##otherObject", scene, draft.otherObjectId);
+            ImGui::TextUnformatted("Shape");
+            static constexpr const char* shapes[] = {"Bounds (cheapest)",
+                                                     "Oriented box (exact for boxes)",
+                                                     "Mesh (exact, most expensive)"};
+            const bool inside = draft.kind == ConditionKind::ObjectInside;
+            const int shapeCount = inside ? 2 : 3;
+            const std::uint8_t safe =
+                draft.mode < static_cast<std::uint8_t>(shapeCount) ? draft.mode : 0;
+            ImGui::SetNextItemWidth(320.0F);
+            if (ImGui::BeginCombo("##shape", shapes[safe])) {
+                for (int index = 0; index < shapeCount; ++index) {
+                    if (ImGui::Selectable(shapes[index],
+                                          draft.mode == static_cast<std::uint8_t>(index)))
+                        draft.mode = static_cast<std::uint8_t>(index);
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "Bounds is the cheapest, Oriented box is exact for boxes, Mesh is exact "
+                    "for any shape and costs the most; prefer Bounds or Oriented box unless "
+                    "you need triangle accuracy, and put cheap conditions (keys, distance) "
+                    "before mesh collisions in the same event.");
             }
         }
     } else {

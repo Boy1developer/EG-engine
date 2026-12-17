@@ -3,6 +3,7 @@
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MathKernel.hpp>
+#include <eg/engine/Scene.hpp>
 #include <eg/engine/ValueRange.hpp>
 
 #include <cmath>
@@ -114,9 +115,25 @@ bool IsRotationProperty(const ObjectProperty property)
 
 } // namespace
 
-std::vector<RowDiagnostic> AnalyzeCondition(const Scene&, const Condition& condition)
+std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition& condition)
 {
     std::vector<RowDiagnostic> diagnostics;
+    if (condition.kind == ConditionKind::ObjectCollision ||
+        condition.kind == ConditionKind::ObjectCollisionStarted ||
+        condition.kind == ConditionKind::ObjectCollisionEnded ||
+        condition.kind == ConditionKind::ObjectInside) {
+        if (condition.objectId != 0 && condition.objectId == condition.otherObjectId)
+            Add(diagnostics, RowDiagnosticSeverity::Error,
+                "An object cannot collide with itself.");
+        if (condition.mode == 2) {
+            const SceneObject* first = scene.FindObject(condition.objectId);
+            const SceneObject* second = scene.FindObject(condition.otherObjectId);
+            if ((first != nullptr && first->type == ObjectType::DirectionalLight) ||
+                (second != nullptr && second->type == ObjectType::DirectionalLight))
+                Add(diagnostics, RowDiagnosticSeverity::Warning,
+                    "A light has no shape to collide with; this condition is never true.");
+        }
+    }
     if (condition.value.empty())
         return diagnostics;
     CompiledExpression expression;
