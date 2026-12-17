@@ -2392,6 +2392,44 @@ void TestCollisionConditions()
         Check(runtime.Stats().aabbTests == 2,
               "moving an object invalidates its cached pair");
     }
+    {
+        // A self-separation is a no-op; it used to push the object every tick.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SeparateObjects;
+        fixture.action->objectId = cubeId;
+        fixture.action->otherObjectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime, 10);
+        Check(scene.FindObject(cubeId)->transform.position == eg::Vec3{},
+              "separating an object from itself does nothing");
+    }
+    {
+        // Two overlapping objects are pushed apart, once they stop overlapping
+        // nothing moves them any more.
+        eg::Scene scene;
+        const std::uint64_t first = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t second = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(second)->transform.position = {0.5F, 0.0F, 0.0F};
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.event->conditions.clear();
+        fixture.action->kind = eg::ActionKind::SeparateObjects;
+        fixture.action->objectId = first;
+        fixture.action->otherObjectId = second;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        tick(scene, runtime, 10);
+        const eg::Vec3 firstPosition = scene.FindObject(first)->transform.position;
+        const eg::Vec3 secondPosition = scene.FindObject(second)->transform.position;
+        Check(std::abs(firstPosition.x - secondPosition.x) >= 1.0F,
+              "two overlapping objects are separated");
+        tick(scene, runtime, 5);
+        Check(scene.FindObject(first)->transform.position == firstPosition,
+              "separation stops once the objects no longer overlap");
+    }
 }
 
 eg::ModelData UnitCubeModel()
@@ -2411,6 +2449,7 @@ eg::ModelData UnitCubeModel()
     model.indices = {4, 5, 6, 4, 6, 7, 0, 2, 1, 0, 3, 2, 0, 4, 7, 0, 7, 3,
                      1, 2, 6, 1, 6, 5, 3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4};
     return model;
+
 }
 
 void TestMeshCollisionConditions()

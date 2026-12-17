@@ -195,6 +195,11 @@ std::vector<RowDiagnostic> AnalyzeAction(const Scene&, const Action& action)
     };
 
     switch (action.kind) {
+    case ActionKind::SeparateObjects:
+        if (action.objectId != 0 && action.objectId == action.otherObjectId)
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "An object cannot separate from itself.");
+        break;
     case ActionKind::ObjectNumber: {
         float value = 0.0F;
         if (action.modify == ModifyOp::Divide) {

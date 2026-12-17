@@ -899,6 +899,15 @@ void TestRowAnalysis()
     pairCollision.otherObjectId = 4;
     Check(eg::AnalyzeCondition(scene, pairCollision).empty(),
           "a normal collision pair is quiet");
+    eg::Action selfSeparate;
+    selfSeparate.kind = eg::ActionKind::SeparateObjects;
+    selfSeparate.objectId = 3;
+    selfSeparate.otherObjectId = 3;
+    Check(!eg::AnalyzeAction(scene, selfSeparate).empty(),
+          "separating an object from itself is flagged");
+    selfSeparate.otherObjectId = 4;
+    Check(eg::AnalyzeAction(scene, selfSeparate).empty(),
+          "separating two objects is quiet");
 }
 
 // ---------------------------------------------------------------------------

@@ -384,6 +384,9 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
         compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
         if (compiled.otherObject == kNoObjectIndex)
             return true;
+        // Separating an object from itself would never stop pushing it.
+        if (compiled.otherObject == compiled.object)
+            return true;
         argumentCount = 0;
         break;
     case ActionKind::MoveLocal:
