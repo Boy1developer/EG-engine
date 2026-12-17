@@ -1,5 +1,7 @@
 // Math-safety tests for the event system (see .codex/MATH_SAFETY_PLAN.md).
 #include <eg/engine/EventAnalysis.hpp>
+#include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MathKernel.hpp>
@@ -13,8 +15,29 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <string>
 #include <string_view>
+
+namespace {
+std::size_t g_allocationCount = 0;
+bool g_countAllocations = false;
+} // namespace
+
+// Counts heap allocations while the zero-allocation soak runs.
+void* operator new(const std::size_t size)
+{
+    if (g_countAllocations)
+        ++g_allocationCount;
+    if (void* pointer = std::malloc(size == 0 ? 1 : size))
+        return pointer;
+    throw std::bad_alloc();
+}
+void* operator new[](const std::size_t size) { return ::operator new(size); }
+void operator delete(void* pointer) noexcept { std::free(pointer); }
+void operator delete[](void* pointer) noexcept { std::free(pointer); }
+void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
 
 namespace {
 
@@ -861,6 +884,227 @@ void TestRowAnalysis()
           "multiplying a scale by a value that can be zero warns");
 }
 
+// ---------------------------------------------------------------------------
+// M7: fuzzing, soak, fast-math guard.
+// ---------------------------------------------------------------------------
+
+#ifndef NDEBUG
+constexpr int kFuzzExpressions = 20000;
+constexpr int kSoakTicks = 1000;
+#else
+constexpr int kFuzzExpressions = 200000;
+constexpr int kSoakTicks = 100000;
+#endif
+
+struct RecordingReaderState {
+    ExpressionGenerator* generator = nullptr;
+    std::vector<float>* recorded = nullptr;
+};
+
+float RecordingRangeReader(void* context, std::uint64_t, eg::ObjectProperty property)
+{
+    auto& state = *static_cast<RecordingReaderState*>(context);
+    const eg::ValueRange range = eg::PropertyRange(property);
+    float value = 0.5F;
+    switch (state.generator->Pick(8)) {
+    case 0: value = 0.0F; break;
+    case 1: value = 1.0F; break;
+    case 2: value = -1.0F; break;
+    case 3: value = 1.0e-13F; break;
+    case 4: value = -1.0e-13F; break;
+    case 5: value = 1.0e6F; break;
+    case 6: value = -1.0e6F; break;
+    default: value = 0.5F; break;
+    }
+    value = (std::max)(range.lo, (std::min)(range.hi, value));
+    if (state.recorded != nullptr)
+        state.recorded->push_back(value);
+    return value;
+}
+
+struct ReplayReaderState {
+    const std::vector<float>* values = nullptr;
+    std::size_t index = 0;
+    float scale = 1.0F;
+};
+
+float ReplayReader(void* context, std::uint64_t, eg::ObjectProperty)
+{
+    auto& state = *static_cast<ReplayReaderState*>(context);
+    const float value =
+        state.index < state.values->size() ? (*state.values)[state.index] : 0.0F;
+    ++state.index;
+    return value * state.scale;
+}
+
+void TestFuzz()
+{
+    ExpressionGenerator generator;
+    int checked = 0;
+    for (int sample = 0; sample < kFuzzExpressions; ++sample) {
+        const std::string text = GenerateExpression(generator, 4);
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        eg::ExpressionAnalysis analysis;
+        if (!eg::CompileExpression(text, {}, expression, &error, &analysis))
+            continue;
+        for (const eg::ExprOp& op : expression.code) {
+            if (op.opcode == eg::ExprOpCode::PushConstant)
+                Check(std::isfinite(op.constant), "every compiled constant is finite: " + text);
+        }
+        eg::ExpressionContext noFold;
+        noFold.foldConstants = false;
+        eg::CompiledExpression unfolded;
+        if (!eg::CompileExpression(text, noFold, unfolded, &error))
+            continue;
+        ++checked;
+        for (int environmentIndex = 0; environmentIndex < 20; ++environmentIndex) {
+            std::vector<float> recorded;
+            RecordingReaderState reader{&generator, &recorded};
+            eg::ExpressionEnvironment environment;
+            environment.timeDelta = 1.0F / 60.0F;
+            environment.readObject = RecordingRangeReader;
+            environment.objectContext = &reader;
+            const float value = eg::EvaluateExpression(expression, environment);
+            Check(!std::isinf(value), "evaluation never yields infinity: " + text);
+
+            ReplayReaderState replay{&recorded, 0, 1.0F};
+            environment.readObject = ReplayReader;
+            environment.objectContext = &replay;
+            const float unfoldedValue = eg::EvaluateExpression(unfolded, environment);
+            Check(value == unfoldedValue || (std::isnan(value) && std::isnan(unfoldedValue)),
+                  "folded and unfolded evaluation agree: " + text);
+
+            if (std::isnan(value) && !analysis.HasWarning()) {
+                // A NaN that disappears when the operands shrink was an
+                // overflow, not a domain violation.
+                ReplayReaderState scaled{&recorded, 0, 1.0e-3F};
+                environment.objectContext = &scaled;
+                const float scaledValue = eg::EvaluateExpression(expression, environment);
+                if (std::isnan(scaledValue)) {
+                    std::cerr << "unsound analysis: no diagnostics but NaN for " << text
+                              << '\n';
+                    Check(false, "the analysis never misses a domain violation");
+                }
+            }
+        }
+    }
+    Check(checked > 100, "the fuzz test checked a meaningful number of expressions");
+}
+
+std::string RandomCompilingExpression(ExpressionGenerator& generator, const int attempts)
+{
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        const std::string text = GenerateExpression(generator, 3);
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        if (eg::CompileExpression(text, {}, expression, &error))
+            return text;
+    }
+    return "1";
+}
+
+void TestSoak()
+{
+    ExpressionGenerator generator;
+    eg::Scene scene;
+    for (int index = 0; index < 50; ++index) {
+        scene.AddObject(index % 17 == 0 ? eg::ObjectType::Plane : eg::ObjectType::Cube);
+    }
+    scene.AddDirectionalLight();
+    std::vector<std::uint64_t> objectIds;
+    for (const eg::SceneObject& object : scene.Objects())
+        objectIds.push_back(object.id);
+    const auto pickObject = [&]() {
+        return objectIds[static_cast<std::size_t>(
+            generator.Pick(static_cast<int>(objectIds.size())))];
+    };
+
+    for (int eventIndex = 0; eventIndex < 500; ++eventIndex) {
+        eg::Event* event = scene.Events().AddEvent();
+        const int conditionCount = 1 + generator.Pick(2);
+        for (int index = 0; index < conditionCount; ++index) {
+            eg::Condition* condition = scene.Events().AddCondition(event->id);
+            condition->kind = static_cast<eg::ConditionKind>(
+                generator.Pick(static_cast<int>(eg::ConditionKind::Count)));
+            condition->objectId = pickObject();
+            if (condition->kind == eg::ConditionKind::ObjectDistance ||
+                condition->kind == eg::ConditionKind::ObjectFacingObject ||
+                condition->kind == eg::ConditionKind::ObjectAngleBetween)
+                condition->otherObjectId = pickObject();
+            condition->axis = static_cast<std::uint8_t>(generator.Pick(3));
+            condition->compare =
+                static_cast<eg::CompareOp>(generator.Pick(static_cast<int>(eg::CompareOp::Count)));
+            condition->negate = generator.Pick(2) == 0;
+            if (condition->kind == eg::ConditionKind::KeyJustPressed ||
+                condition->kind == eg::ConditionKind::KeyPressed ||
+                condition->kind == eg::ConditionKind::KeyReleased)
+                condition->key = static_cast<eg::KeyCode>(
+                    1 + generator.Pick(static_cast<int>(eg::KeyCode::Count) - 1));
+            condition->value = RandomCompilingExpression(generator, 20);
+        }
+        const int actionCount = 1 + generator.Pick(2);
+        for (int index = 0; index < actionCount; ++index) {
+            eg::Action* action = scene.Events().AddAction(event->id);
+            action->kind = static_cast<eg::ActionKind>(
+                generator.Pick(static_cast<int>(eg::ActionKind::Count)));
+            action->objectId = pickObject();
+            if (eg::ActionNeedsOtherObject(action->kind))
+                action->otherObjectId = pickObject();
+            action->localAxis = static_cast<std::uint8_t>(generator.Pick(3));
+            action->property = static_cast<eg::ObjectProperty>(
+                generator.Pick(static_cast<int>(eg::ObjectProperty::Count)));
+            action->modify = static_cast<eg::ModifyOp>(
+                generator.Pick(static_cast<int>(eg::ModifyOp::Count)));
+            const std::size_t argumentCount = eg::ActionArgumentCount(action->kind);
+            for (std::size_t argument = 0; argument < argumentCount; ++argument)
+                action->args.push_back(RandomCompilingExpression(generator, 20));
+        }
+    }
+
+    eg::EventRuntime runtime;
+    runtime.Start(scene, {});
+    eg::InputSnapshot input;
+    input.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+    input.anyDown = true;
+    g_allocationCount = 0;
+    g_countAllocations = true;
+    for (int tick = 0; tick < kSoakTicks; ++tick) {
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        for (const eg::SceneObject& object : scene.Objects()) {
+            const eg::Vec3& position = object.transform.position;
+            const eg::Vec3& scale = object.transform.scale;
+            const eg::Vec3& rotation = object.transform.rotation;
+            Check(std::isfinite(position.x) && std::isfinite(position.y) &&
+                      std::isfinite(position.z),
+                  "the soak keeps positions finite");
+            Check(std::abs(position.x) <= eg::kMaximumTransformValue &&
+                      std::abs(position.y) <= eg::kMaximumTransformValue &&
+                      std::abs(position.z) <= eg::kMaximumTransformValue,
+                  "the soak keeps positions bounded");
+            Check(std::abs(scale.x) >= eg::kMinimumScale &&
+                      std::abs(scale.y) >= eg::kMinimumScale &&
+                      std::abs(scale.z) >= eg::kMinimumScale,
+                  "the soak keeps scales non-degenerate");
+            Check(std::isfinite(rotation.x) && std::isfinite(rotation.y) &&
+                      std::isfinite(rotation.z),
+                  "the soak keeps rotations finite");
+        }
+    }
+    g_countAllocations = false;
+    Check(g_allocationCount == 0, "the soak allocates nothing per tick");
+}
+
+void TestNoFastMath()
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    volatile float factor = 2.0F;
+    volatile float huge = 1.0e38F;
+    Check(nan != nan, "NaN never equals itself: the build is not fast-math");
+    Check(!std::isfinite(huge * factor * huge),
+          "overflow is not finite: the build is not fast-math");
+}
+
 } // namespace
 
 int main()
@@ -880,6 +1124,9 @@ int main()
     TestDroppedRowIsReported();
     TestObjectWriteDomains();
     TestRuntimeWriteDomains();
+    TestNoFastMath();
+    TestFuzz();
+    TestSoak();
     BenchmarkExpressions();
     std::cout << "All math safety checks passed\n";
     return EXIT_SUCCESS;

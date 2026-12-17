@@ -275,6 +275,22 @@ bool RangeTouchesTanPole(const ValueRange& range)
     return first <= range.hi;
 }
 
+// Conservative overflow estimate for base ^ exponent: the largest
+// log10 magnitude over the corners of both ranges. 38.2 is just above
+// log10(FLT_MAX).
+bool PowerCanOverflow(const ValueRange& base, const ValueRange& exponent)
+{
+    const float magnitudes[2] = {(std::max)(std::abs(base.lo), 1.0e-30F),
+                                 (std::max)(std::abs(base.hi), 1.0e-30F)};
+    float worst = 0.0F;
+    for (const float magnitude : magnitudes) {
+        const float logarithm = std::log10(magnitude);
+        worst = (std::max)(worst, exponent.hi * logarithm);
+        worst = (std::max)(worst, exponent.lo * logarithm);
+    }
+    return worst > 38.2F;
+}
+
 namespace analysis_text {
 
 constexpr std::string_view kDivisionByZero = "Division by zero.";
@@ -530,7 +546,9 @@ private:
                      (left.lo < 0.0F && right.lo != std::floor(right.lo)) ||
                      (left.ContainsZero() && right.lo < 0.0F))
                 Report(DiagnosticSeverity::Warning, analysis_text::kPowerMayBeInvalid);
-            else if (left.hi > 1.0F && right.hi > 88.7F)
+            else if ((left.hi > 1.0F && right.hi > 88.7F) ||
+                     (left.lo < 1.0F && right.lo < -88.7F) ||
+                     PowerCanOverflow(left, right))
                 Report(DiagnosticSeverity::Warning, analysis_text::kExpMayBeTooLarge);
             break;
         default: break;
@@ -580,7 +598,9 @@ private:
                      (args[0].lo < 0.0F && args[1].lo != std::floor(args[1].lo)) ||
                      (args[0].ContainsZero() && args[1].lo < 0.0F))
                 Report(DiagnosticSeverity::Warning, analysis_text::kPowerMayBeInvalid);
-            else if (args[0].hi > 1.0F && args[1].hi > 88.7F)
+            else if ((args[0].hi > 1.0F && args[1].hi > 88.7F) ||
+                     (args[0].lo < 1.0F && args[1].lo < -88.7F) ||
+                     PowerCanOverflow(args[0], args[1]))
                 Report(DiagnosticSeverity::Warning, analysis_text::kExpMayBeTooLarge);
             break;
         case ExprFunction::Mod:

@@ -62,6 +62,8 @@ inline float ReduceDegrees(const float degrees)
 {
     if (!std::isfinite(degrees))
         return QuietNaN();
+    if (degrees >= -180.0F && degrees <= 180.0F)
+        return degrees; // the common case: already reduced, exactly
     float reduced = 0.0F;
     if (std::abs(degrees) < 1.0e5F) {
         reduced = degrees - 360.0F * std::floor((degrees + 180.0F) / 360.0F);
