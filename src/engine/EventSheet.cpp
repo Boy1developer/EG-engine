@@ -188,6 +188,23 @@ Action* EventSheet::DuplicateAction(const std::uint64_t eventId, const std::uint
     return DuplicateRow(event->actions, actionId, *this);
 }
 
+namespace {
+
+int ConditionModeLimit(const ConditionKind kind)
+{
+    switch (kind) {
+    case ConditionKind::ObjectCollision:
+    case ConditionKind::ObjectCollisionStarted:
+    case ConditionKind::ObjectCollisionEnded: return 2;
+    case ConditionKind::ObjectInside: return 1;
+    case ConditionKind::ObjectSurfaceType:
+    case ConditionKind::ObjectTransparencyState: return 3;
+    default: return 0;
+    }
+}
+
+} // namespace
+
 bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
 {
     const auto fail = [error](std::string message) {
@@ -241,6 +258,8 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 return fail("Event sheet condition has an invalid type or value.");
             if (condition.axis > 2)
                 return fail("Event sheet condition has an invalid axis.");
+            if (condition.mode > ConditionModeLimit(condition.kind))
+                return fail("Event sheet condition has an invalid mode.");
             if (condition.value.size() > EventSheet::MaxExpressionLength)
                 return fail("Event sheet expression exceeds the length limit.");
         }

@@ -1957,6 +1957,95 @@ void TestAngleConditions()
     }
 }
 
+void TestCollisionAndTransparencyModel()
+{
+    const std::pair<eg::ConditionKind, std::uint8_t> kinds[] = {
+        {eg::ConditionKind::ObjectCollision, 2},
+        {eg::ConditionKind::ObjectCollisionStarted, 1},
+        {eg::ConditionKind::ObjectCollisionEnded, 0},
+        {eg::ConditionKind::ObjectInside, 1},
+        {eg::ConditionKind::ObjectSurfaceType, 3},
+        {eg::ConditionKind::ObjectTransparencyState, 2},
+    };
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    for (const auto& [kind, mode] : kinds) {
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = kind;
+        condition->objectId = 1;
+        condition->otherObjectId = 2;
+        condition->mode = mode;
+    }
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error),
+          "a scene with the new conditions serializes: " + error);
+    Check(document.find("\"mode\": 2") != std::string::npos, "the condition mode is written");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "the document loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "the new condition kinds and modes round trip");
+
+    eg::Scene plain;
+    eg::Event* plainEvent = plain.Events().AddEvent();
+    eg::Condition* plainCondition = plain.Events().AddCondition(plainEvent->id);
+    plainCondition->kind = eg::ConditionKind::ObjectCollision;
+    Check(eg::SerializeScene(plain, document, &error), "a zero mode serializes");
+    Check(document.find("\"mode\"") == std::string::npos, "a zero mode is not written");
+    eg::Scene plainLoaded;
+    Check(eg::DeserializeScene(document, plainLoaded, &error) &&
+              plainLoaded.Events() == plain.Events(),
+          "a document without a mode loads with the default");
+
+    const auto withMode = [](const std::string& text, const std::string& mode) {
+        std::string result = text;
+        const std::string from = "\"type\": \"object_collision\"";
+        const auto position = result.find(from);
+        Check(position != std::string::npos, "the test document has a collision condition");
+        result.replace(position, from.size(), from + ", " + mode);
+        return result;
+    };
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(withMode(document, "\"mode\": 9"), rejected, &error),
+              "a mode above the format range is rejected");
+    }
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(withMode(document, "\"mode\": 3"), rejected, &error),
+              "a mode above the kind's range is rejected");
+    }
+
+    Check(eg::ToString(eg::ConditionKind::ObjectCollision) == "object_collision" &&
+              eg::ToString(eg::ConditionKind::ObjectTransparencyState) ==
+                  "object_transparency_state" &&
+              eg::ToString(eg::ObjectProperty::Opacity) == "opacity" &&
+              eg::ToString(eg::ObjectProperty::AlphaCutoff) == "alpha_cutoff" &&
+              eg::ToString(eg::ObjectProperty::Transmission) == "transmission",
+          "the new stable names are spelled as documented");
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ConditionKind::Count);
+         ++index) {
+        for (std::size_t other = index + 1;
+             other < static_cast<std::size_t>(eg::ConditionKind::Count); ++other)
+            Check(eg::ToString(static_cast<eg::ConditionKind>(index)) !=
+                      eg::ToString(static_cast<eg::ConditionKind>(other)),
+                  "condition kind names are unique");
+    }
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::ObjectProperty::Count);
+         ++index) {
+        for (std::size_t other = index + 1;
+             other < static_cast<std::size_t>(eg::ObjectProperty::Count); ++other)
+            Check(eg::ToString(static_cast<eg::ObjectProperty>(index)) !=
+                      eg::ToString(static_cast<eg::ObjectProperty>(other)),
+                  "object property names are unique");
+    }
+
+    const std::string collisionSentence =
+        eg::DescribeCondition(scene, scene.Events().events[0].conditions[0]);
+    Check(collisionSentence.find("colliding") != std::string::npos &&
+              collisionSentence.find("mesh") != std::string::npos,
+          "the collision sentence names the objects and the shape");
+}
+
 void TestActionArgumentCounts()
 {
     using eg::ActionKind;
@@ -2049,6 +2138,7 @@ int main()
     TestNumericPolicy();
     TestDistanceConditionWithInvalidConstant();
     TestObjectIdsAreNotReused();
+    TestCollisionAndTransparencyModel();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";

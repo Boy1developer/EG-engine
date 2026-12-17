@@ -192,6 +192,7 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     compiled.compare = condition.compare;
     compiled.key = condition.key;
     compiled.axis = condition.axis;
+    compiled.mode = condition.mode;
     compiled.rowId = condition.id;
     switch (condition.kind) {
     case ConditionKind::AnyKeyPressed: compiled.opcode = ConditionOp::AnyKeyPressed; break;
@@ -259,6 +260,15 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.constant = m_sheet.values[compiled.value].constant;
         break;
     }
+    case ConditionKind::ObjectCollision:
+    case ConditionKind::ObjectCollisionStarted:
+    case ConditionKind::ObjectCollisionEnded:
+    case ConditionKind::ObjectInside:
+    case ConditionKind::ObjectSurfaceType:
+    case ConditionKind::ObjectTransparencyState:
+        // Accepted by the model and the file format, not wired yet.
+        compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);

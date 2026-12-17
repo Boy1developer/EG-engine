@@ -36,11 +36,14 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ObjectProperty::
         "bounds_left", "bounds_right", "bounds_bottom", "bounds_top", "bounds_back",
         "bounds_front", "bounds_center_x", "bounds_center_y", "bounds_center_z",
         "width", "height", "depth", "scale", "scale_x", "scale_y", "scale_z",
-        "rotation_x", "rotation_y", "rotation_z"};
+        "rotation_x", "rotation_y", "rotation_z", "opacity", "alpha_cutoff", "transmission"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::Count)>
     kConditionKindNames{"any_key_pressed", "any_key_released", "key_just_pressed",
                         "key_pressed", "key_released", "object_number", "object_distance",
-                        "object_angle", "object_facing_object", "object_angle_between"};
+                        "object_angle", "object_facing_object", "object_angle_between",
+                        "object_collision", "object_collision_started",
+                        "object_collision_ended", "object_inside", "object_surface_type",
+                        "object_transparency_state"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -160,6 +163,7 @@ std::string_view ObjectPropertyLabel(const ObjectProperty property)
         "Scale on Z axis",
         "Rotation on X axis (pitch)", "Rotation on Y axis (yaw)",
         "Rotation on Z axis (roll)",
+        "Opacity", "Alpha cutoff", "Transmission",
     });
     static_assert(labels.size() == static_cast<std::size_t>(ObjectProperty::Count));
     return NameOf(property, labels);
@@ -202,6 +206,31 @@ std::string_view LocalAxisName(const std::uint8_t axis)
 std::string_view RotationAxisName(const std::uint8_t axis)
 {
     return axis == 1 ? "Y (yaw)" : axis == 2 ? "Z (roll)" : "X (pitch)";
+}
+
+std::string_view CollisionShapeName(const std::uint8_t mode)
+{
+    return mode == 1 ? "oriented box" : mode == 2 ? "mesh" : "bounds";
+}
+
+std::string_view SurfaceTypeName(const std::uint8_t mode)
+{
+    switch (mode) {
+    case 1: return "Cutout";
+    case 2: return "Fade";
+    case 3: return "Transparent";
+    default: return "Opaque";
+    }
+}
+
+std::string_view TransparencyStateName(const std::uint8_t mode)
+{
+    switch (mode) {
+    case 1: return "partially transparent";
+    case 2: return "fully invisible";
+    case 3: return "using blending";
+    default: return "fully opaque";
+    }
 }
 
 } // namespace
@@ -251,6 +280,34 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
             " and " + ObjectName(scene, condition.otherObjectId) + " " +
             std::string(CompareOpWords(condition.compare)) + " " +
             (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::ObjectCollision:
+        sentence += ObjectName(scene, condition.objectId) + " is colliding with " +
+            ObjectName(scene, condition.otherObjectId) + " (" +
+            std::string(CollisionShapeName(condition.mode)) + ")";
+        break;
+    case ConditionKind::ObjectCollisionStarted:
+        sentence += ObjectName(scene, condition.objectId) + " started colliding with " +
+            ObjectName(scene, condition.otherObjectId) + " (" +
+            std::string(CollisionShapeName(condition.mode)) + ")";
+        break;
+    case ConditionKind::ObjectCollisionEnded:
+        sentence += ObjectName(scene, condition.objectId) + " stopped colliding with " +
+            ObjectName(scene, condition.otherObjectId) + " (" +
+            std::string(CollisionShapeName(condition.mode)) + ")";
+        break;
+    case ConditionKind::ObjectInside:
+        sentence += ObjectName(scene, condition.objectId) + " is inside " +
+            ObjectName(scene, condition.otherObjectId) + " (" +
+            std::string(CollisionShapeName(condition.mode)) + ")";
+        break;
+    case ConditionKind::ObjectSurfaceType:
+        sentence += "Surface type of " + ObjectName(scene, condition.objectId) + " is " +
+            std::string(SurfaceTypeName(condition.mode));
+        break;
+    case ConditionKind::ObjectTransparencyState:
+        sentence += "Transparency state of " + ObjectName(scene, condition.objectId) + " is " +
+            std::string(TransparencyStateName(condition.mode));
         break;
     default: sentence += "Unknown condition"; break;
     }

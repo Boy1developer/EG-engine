@@ -45,6 +45,12 @@ enum class ConditionOp : std::uint8_t {
     ObjectAngle,
     ObjectFacingObject,
     ObjectAngleBetween,
+    ObjectCollision,
+    ObjectCollisionStarted,
+    ObjectCollisionEnded,
+    ObjectInside,
+    ObjectSurfaceType,
+    ObjectTransparencyState,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -91,6 +97,7 @@ struct CompiledCondition {
     CompareOp compare = CompareOp::Equal;
     KeyCode key = KeyCode::None;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z
+    std::uint8_t mode = 0; // shape / surface type / transparency state
 };
 
 struct CompiledAction {

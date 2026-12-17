@@ -785,6 +785,12 @@ bool ReadCondition(const JsonValue& value, Condition& result, std::string* error
         return false;
     }
     result.axis = static_cast<std::uint8_t>(axis);
+    int mode = result.mode;
+    if (!ReadOptionalInt(*object, "mode", mode, 0, 3)) {
+        SetError(error, "Event sheet condition has an invalid mode.");
+        return false;
+    }
+    result.mode = static_cast<std::uint8_t>(mode);
     if (Find(*object, "value") != nullptr && !ReadString(*object, "value", result.value)) {
         SetError(error, "Event sheet condition value must be a string.");
         return false;
@@ -1185,6 +1191,8 @@ void WriteCondition(std::ostringstream& stream, const Condition& condition)
         stream << ", \"key\": \"" << ToString(condition.key) << '"';
     if (condition.axis != 0)
         stream << ", \"axis\": " << static_cast<unsigned>(condition.axis);
+    if (condition.mode != 0)
+        stream << ", \"mode\": " << static_cast<unsigned>(condition.mode);
     stream << ", \"op\": \"" << ToString(condition.compare) << '"';
     if (!condition.value.empty()) {
         stream << ", \"value\": ";

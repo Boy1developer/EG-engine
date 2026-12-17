@@ -60,6 +60,9 @@ enum class ObjectProperty : std::uint8_t {
     RotationX, // Euler pitch, degrees, wrapped to [-180, 180)
     RotationY, // Euler yaw
     RotationZ, // Euler roll
+    Opacity,      // effective opacity, 0..1 (read only)
+    AlphaCutoff,  // material alpha cutoff, 0..1 (read only)
+    Transmission, // material transmission, 0..1 (read only)
     Count,
 };
 
@@ -74,6 +77,12 @@ enum class ConditionKind : std::uint8_t {
     ObjectAngle,
     ObjectFacingObject,
     ObjectAngleBetween,
+    ObjectCollision,
+    ObjectCollisionStarted,
+    ObjectCollisionEnded,
+    ObjectInside,
+    ObjectSurfaceType,
+    ObjectTransparencyState,
     Count,
 };
 
@@ -107,6 +116,7 @@ struct Condition {
     KeyCode key = KeyCode::None;
     CompareOp compare = CompareOp::Equal;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z for the angle conditions
+    std::uint8_t mode = 0; // shape / surface type / transparency state, per kind
     std::string value; // expression source
     bool operator==(const Condition&) const = default;
 };
