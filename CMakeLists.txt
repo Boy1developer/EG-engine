@@ -76,6 +76,7 @@ add_library(eg_engine_core
     src/engine/EventSheet.cpp
     src/engine/EventCatalog.cpp
     src/engine/EventAnalysis.cpp
+    src/engine/CollisionMath.cpp
     src/engine/Expression.cpp
     src/engine/ObjectMetrics.cpp
     src/engine/KeyCode.cpp
@@ -130,6 +131,14 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_math_safety_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_math_safety_tests)
     add_test(NAME eg_engine_math_safety_tests COMMAND eg_engine_math_safety_tests)
+
+    add_executable(eg_engine_collision_tests
+        tests/CollisionTests.cpp
+    )
+    target_link_libraries(eg_engine_collision_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_collision_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_collision_tests)
+    add_test(NAME eg_engine_collision_tests COMMAND eg_engine_collision_tests)
 endif()
 
 include(FetchContent)
