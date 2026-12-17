@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/EventSheet.hpp>
+#include <eg/engine/MathKernel.hpp>
 #include <eg/engine/Vec3.hpp>
 
 #include <algorithm>
@@ -66,7 +67,7 @@ inline bool Compare(const float left, const CompareOp op, const float right)
 // the action and reports it.
 inline bool SafeDivide(const float numerator, const float denominator, float& result)
 {
-    if (std::abs(denominator) < 1.0e-12F)
+    if (!(std::abs(denominator) >= kDivisionEpsilon))
         return false;
     const float quotient = numerator / denominator;
     if (!std::isfinite(quotient))

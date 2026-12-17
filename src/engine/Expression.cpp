@@ -3,6 +3,7 @@
 #include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
+#include <eg/engine/MathKernel.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <algorithm>
@@ -162,12 +163,12 @@ std::optional<ObjectProperty> PropertyFromName(const std::string_view name)
 float ApplyBinary(const ExprOpCode opcode, const float left, const float right)
 {
     switch (opcode) {
-    case ExprOpCode::Add: return left + right;
-    case ExprOpCode::Subtract: return left - right;
-    case ExprOpCode::Multiply: return left * right;
-    case ExprOpCode::Divide: return left / right;
-    case ExprOpCode::Modulo: return std::fmod(left, right);
-    case ExprOpCode::Power: return std::pow(left, right);
+    case ExprOpCode::Add: return AddStrict(left, right);
+    case ExprOpCode::Subtract: return SubStrict(left, right);
+    case ExprOpCode::Multiply: return MulStrict(left, right);
+    case ExprOpCode::Divide: return DivStrict(left, right);
+    case ExprOpCode::Modulo: return ModStrict(left, right);
+    case ExprOpCode::Power: return PowStrict(left, right);
     default: return 0.0F;
     }
 }
@@ -175,40 +176,42 @@ float ApplyBinary(const ExprOpCode opcode, const float left, const float right)
 float ApplyFunction(const ExprFunction function, const float* args)
 {
     switch (function) {
-    case ExprFunction::Abs: return std::abs(args[0]);
-    case ExprFunction::Sign: return static_cast<float>((args[0] > 0.0F) - (args[0] < 0.0F));
-    case ExprFunction::Sqrt: return std::sqrt(args[0]);
-    case ExprFunction::Pow: return std::pow(args[0], args[1]);
-    case ExprFunction::Exp: return std::exp(args[0]);
-    case ExprFunction::Ln: return std::log(args[0]);
-    case ExprFunction::Log10: return std::log10(args[0]);
-    case ExprFunction::Sin: return std::sin(args[0] * kDegreesToRadians);
-    case ExprFunction::Cos: return std::cos(args[0] * kDegreesToRadians);
-    case ExprFunction::Tan: return std::tan(args[0] * kDegreesToRadians);
-    case ExprFunction::Asin: return std::asin(SafeClamp(args[0], -1.0F, 1.0F)) * kRadiansToDegrees;
-    case ExprFunction::Acos: return std::acos(SafeClamp(args[0], -1.0F, 1.0F)) * kRadiansToDegrees;
-    case ExprFunction::Atan: return std::atan(args[0]) * kRadiansToDegrees;
-    case ExprFunction::Atan2: return std::atan2(args[0], args[1]) * kRadiansToDegrees;
-    case ExprFunction::Floor: return std::floor(args[0]);
-    case ExprFunction::Ceil: return std::ceil(args[0]);
-    case ExprFunction::Round: return std::round(args[0]);
-    case ExprFunction::Trunc: return std::trunc(args[0]);
-    case ExprFunction::Frac: return args[0] - std::trunc(args[0]);
-    case ExprFunction::Min: return (std::min)(args[0], args[1]);
-    case ExprFunction::Max: return (std::max)(args[0], args[1]);
+    case ExprFunction::Abs: return Finite(std::abs(args[0]));
+    case ExprFunction::Sign: return SignNaN(args[0]);
+    case ExprFunction::Sqrt: return SqrtStrict(args[0]);
+    case ExprFunction::Pow: return PowStrict(args[0], args[1]);
+    case ExprFunction::Exp: return ExpStrict(args[0]);
+    case ExprFunction::Ln: return LnStrict(args[0]);
+    case ExprFunction::Log10: return Log10Strict(args[0]);
+    case ExprFunction::Sin: return SinDeg(args[0]);
+    case ExprFunction::Cos: return CosDeg(args[0]);
+    case ExprFunction::Tan: return TanDeg(args[0]);
+    case ExprFunction::Asin: return AsinDeg(args[0]);
+    case ExprFunction::Acos: return AcosDeg(args[0]);
+    case ExprFunction::Atan: return AtanDeg(args[0]);
+    case ExprFunction::Atan2: return Atan2Deg(args[0], args[1]);
+    case ExprFunction::Floor: return Finite(std::floor(args[0]));
+    case ExprFunction::Ceil: return Finite(std::ceil(args[0]));
+    case ExprFunction::Round: return Finite(std::round(args[0]));
+    case ExprFunction::Trunc: return Finite(std::trunc(args[0]));
+    case ExprFunction::Frac: return Finite(args[0] - std::trunc(args[0]));
+    case ExprFunction::Min: return MinNaN(args[0], args[1]);
+    case ExprFunction::Max: return MaxNaN(args[0], args[1]);
     case ExprFunction::Clamp: return SafeClamp(args[0], args[1], args[2]);
-    case ExprFunction::Lerp: return args[0] + (args[1] - args[0]) * args[2];
-    case ExprFunction::Mod: return std::fmod(args[0], args[1]);
-    case ExprFunction::Deg: return args[0] * kRadiansToDegrees;
-    case ExprFunction::Rad: return args[0] * kDegreesToRadians;
-    case ExprFunction::Wrap180: return WrapDegrees180(args[0]);
-    case ExprFunction::Wrap360: return WrapDegrees360(args[0]);
-    case ExprFunction::AngleDiff: return ShortestAngleDelta(args[0], args[1]);
+    case ExprFunction::Lerp: return Finite(args[0] + (args[1] - args[0]) * args[2]);
+    case ExprFunction::Mod: return ModStrict(args[0], args[1]);
+    case ExprFunction::Deg: return Finite(args[0] * detail::kRadiansToDegrees);
+    case ExprFunction::Rad: return Finite(args[0] * detail::kDegreesToRadians);
+    case ExprFunction::Wrap180: return Finite(WrapDegrees180(args[0]));
+    case ExprFunction::Wrap360: return Finite(WrapDegrees360(args[0]));
+    case ExprFunction::AngleDiff: return Finite(ShortestAngleDelta(args[0], args[1]));
     case ExprFunction::AngleLerp:
-        return WrapDegrees180(args[0] + ShortestAngleDelta(args[0], args[1]) * args[2]);
-    case ExprFunction::Azimuth: return std::atan2(args[1], args[0]) * kRadiansToDegrees;
+        return Finite(WrapDegrees180(args[0] + ShortestAngleDelta(args[0], args[1]) * args[2]));
+    case ExprFunction::Azimuth: return Atan2Deg(args[1], args[0]);
     case ExprFunction::Elevation:
-        return std::atan2(args[1], std::hypot(args[0], args[2])) * kRadiansToDegrees;
+        if (!std::isfinite(args[0]) || !std::isfinite(args[1]) || !std::isfinite(args[2]))
+            return QuietNaN();
+        return Atan2Deg(args[1], std::hypot(args[0], args[2]));
     default: return 0.0F;
     }
 }
@@ -321,7 +324,7 @@ private:
             const float left = code.back().constant;
             code.pop_back();
             if ((opcode == ExprOpCode::Divide || opcode == ExprOpCode::Modulo) &&
-                std::abs(right) < 1.0e-12F) {
+                std::abs(right) < kDivisionEpsilon) {
                 SetError("Division by zero");
                 return;
             }
@@ -356,7 +359,7 @@ private:
         for (std::size_t index = 0; allConstant && index < argumentCount; ++index)
             allConstant = code[code.size() - 1 - index].opcode == ExprOpCode::PushConstant;
         if (allConstant && function == ExprFunction::Mod &&
-            std::abs(code.back().constant) < 1.0e-12F) {
+            std::abs(code.back().constant) < kDivisionEpsilon) {
             SetError("Division by zero");
             return;
         }
@@ -864,26 +867,28 @@ float EvaluateExpression(const ExprOp* const code, const std::size_t length,
                 ? environment.readObject(environment.objectContext, op.object, op.property)
                 : 0.0F;
             break;
-        case ExprOpCode::Add: --depth; stack[depth - 1] += stack[depth]; break;
-        case ExprOpCode::Subtract: --depth; stack[depth - 1] -= stack[depth]; break;
-        case ExprOpCode::Multiply: --depth; stack[depth - 1] *= stack[depth]; break;
-        case ExprOpCode::Divide: {
+        case ExprOpCode::Add: --depth; stack[depth - 1] = AddStrict(stack[depth - 1], stack[depth]); break;
+        case ExprOpCode::Subtract:
             --depth;
-            float quotient = 0.0F;
-            stack[depth - 1] = SafeDivide(stack[depth - 1], stack[depth], quotient)
-                ? quotient
-                : std::numeric_limits<float>::quiet_NaN();
+            stack[depth - 1] = SubStrict(stack[depth - 1], stack[depth]);
             break;
-        }
+        case ExprOpCode::Multiply:
+            --depth;
+            stack[depth - 1] = MulStrict(stack[depth - 1], stack[depth]);
+            break;
+        case ExprOpCode::Divide:
+            --depth;
+            stack[depth - 1] = DivStrict(stack[depth - 1], stack[depth]);
+            break;
         case ExprOpCode::Modulo:
             --depth;
-            stack[depth - 1] = std::fmod(stack[depth - 1], stack[depth]);
+            stack[depth - 1] = ModStrict(stack[depth - 1], stack[depth]);
             break;
         case ExprOpCode::Power:
             --depth;
-            stack[depth - 1] = std::pow(stack[depth - 1], stack[depth]);
+            stack[depth - 1] = PowStrict(stack[depth - 1], stack[depth]);
             break;
-        case ExprOpCode::Negate: stack[depth - 1] = -stack[depth - 1]; break;
+        case ExprOpCode::Negate: stack[depth - 1] = Finite(-stack[depth - 1]); break;
         case ExprOpCode::Call: {
             const auto argumentCount = static_cast<std::size_t>(op.operandCount);
             const float value = ApplyFunction(static_cast<ExprFunction>(op.function),

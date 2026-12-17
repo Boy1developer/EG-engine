@@ -79,8 +79,11 @@ float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectPro
 {
     auto& tick = *static_cast<TickContext*>(context);
     float result = 0.0F;
-    ReadObjectValue(tick, static_cast<std::uint32_t>(object), property, result);
-    return result;
+    // An undefined property reads as NaN, never as 0: a condition on it must
+    // not accidentally pass and an action must skip it.
+    return ReadObjectValue(tick, static_cast<std::uint32_t>(object), property, result)
+        ? result
+        : QuietNaN();
 }
 
 bool CompareValues(const float left, const float right, const CompareOp op)
@@ -541,7 +544,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         }
         if (!WriteObjectProperty(object, action.property, action.modify, value,
                                  context.bounds)) {
-            skip(action.modify == ModifyOp::Divide && std::abs(value) <= 1.0e-12F
+            skip(action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon)
                      ? EventLogKind::DivideByZero
                      : EventLogKind::UnsupportedWrite);
             return;

@@ -658,7 +658,11 @@ void TestExpressions()
         Check(true, "garbage input returns without crashing");
     }
 
-    const float notANumber = EvaluateText("sqrt(-1)");
+    eg::ExpressionEnvironment nanEnvironment;
+    nanEnvironment.readObject = [](void*, std::uint64_t, eg::ObjectProperty) {
+        return std::numeric_limits<float>::quiet_NaN();
+    };
+    const float notANumber = EvaluateText("sqrt(obj(1).X)", nanEnvironment);
     Check(std::isnan(notANumber), "an invalid function result is NaN instead of crashing");
 }
 
@@ -1470,23 +1474,41 @@ void TestNumericPolicy()
           "an oversized write is refused");
     Check(eg::CheckedWrite(target, 5.0F) && target == 5.0F, "a valid write is applied");
 
-    Check(std::isnan(EvaluateText("sqrt(-1)")), "sqrt of a negative is NaN, not a crash");
-    Check(std::isinf(EvaluateText("ln(0)")), "ln(0) is infinite, not a crash");
-    Check(NearlyEqual(EvaluateText("asin(2)"), 90.0F), "asin clamps its argument");
-    Check(std::isinf(EvaluateText("pow(0, -1)")), "pow overflow is infinite, not a crash");
+    // Invalid values are injected at run time through a reader: constant
+    // forms such as sqrt(-1) are compile errors after the math-safety work.
+    const auto readerFromContext = [](void* context, std::uint64_t, eg::ObjectProperty) {
+        return *static_cast<const float*>(context);
+    };
+    const auto evaluateWith = [readerFromContext](const char* text, const float value) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        Check(eg::CompileExpression(text, {}, expression, &error),
+              std::string("expression compiles: ") + text);
+        eg::ExpressionEnvironment environment;
+        environment.readObject = readerFromContext;
+        environment.objectContext = const_cast<float*>(&value);
+        return eg::EvaluateExpression(expression, environment);
+    };
+    Check(std::isnan(evaluateWith("sqrt(obj(1).X)", -1.0F)),
+          "sqrt of a negative is NaN, not a crash");
+    Check(std::isnan(evaluateWith("ln(obj(1).X)", 0.0F)), "ln(0) is undefined, not infinite");
+    Check(std::isnan(evaluateWith("asin(obj(1).X)", 2.0F)),
+          "asin outside [-1, 1] is undefined");
+    Check(std::isnan(evaluateWith("pow(obj(1).X, -1)", 0.0F)),
+          "pow overflow is undefined, not infinite");
     Check(NearlyEqual(EvaluateText("clamp(5, 10, 0)"), 5.0F),
           "expression clamp swaps reversed bounds");
-    Check(std::isnan(EvaluateText("clamp(1, 0, sqrt(-1))")),
+    Check(std::isnan(evaluateWith("clamp(1, 0, obj(1).X)", nan)),
           "expression clamp with a NaN bound stays NaN");
-    Check(std::isnan(EvaluateText("sqrt(-1) / 2")), "a NaN propagates through arithmetic");
+    Check(std::isnan(evaluateWith("sqrt(obj(1).X) / 2", -1.0F)),
+          "a NaN propagates through arithmetic");
 
     // Every modification against hostile operands either writes a finite,
     // bounded transform or leaves it bit-identical.
     for (std::size_t opIndex = 0; opIndex < static_cast<std::size_t>(eg::ModifyOp::Count);
          ++opIndex) {
         const auto modify = static_cast<eg::ModifyOp>(opIndex);
-        for (const char* operand : {"0", "-0", "1e-20", "1", "sqrt(-1)", "1e30 * 1e30"}) {
-            const float value = EvaluateText(operand);
+        for (const float value : {0.0F, -0.0F, 1.0e-20F, 1.0F, nan, 1.0e30F * 1.0e30F}) {
             for (std::size_t propertyIndex = 0;
                  propertyIndex < static_cast<std::size_t>(eg::ObjectProperty::Count);
                  ++propertyIndex) {
@@ -1806,7 +1828,7 @@ void TestAngleActions()
         fixture.event->conditions.clear();
         fixture.action->kind = eg::ActionKind::SetRotation;
         fixture.action->objectId = cubeId;
-        fixture.action->args = {"sqrt(-1)", "0", "0"};
+        fixture.action->args = {"sqrt(obj(" + std::to_string(cubeId) + ").X - 100)", "0", "0"};
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         runtime.Tick(scene, 0.016F, eg::InputSnapshot{});
