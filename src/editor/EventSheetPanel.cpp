@@ -1,5 +1,6 @@
 #include <eg/editor/EventSheetPanel.hpp>
 
+#include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/Scene.hpp>
@@ -58,6 +59,25 @@ bool Compiles(const std::string& text)
     eg::CompiledExpression expression;
     eg::ExpressionError error;
     return CompileExpression(text, {}, expression, &error);
+}
+
+// First expression error for a stored value, plus the first warning.
+std::string FirstExpressionError(const std::string& text, std::string& warning)
+{
+    if (text.empty())
+        return {};
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    eg::ExpressionAnalysis analysis;
+    if (!CompileExpression(text, {}, expression, &error, &analysis))
+        return error.message;
+    for (const eg::ExpressionDiagnostic& diagnostic : analysis.diagnostics) {
+        if (diagnostic.severity == eg::DiagnosticSeverity::Error)
+            return diagnostic.message;
+        if (warning.empty())
+            warning = diagnostic.message;
+    }
+    return {};
 }
 
 std::string ConditionIncompleteReason(const Condition& condition, const Scene& scene)
@@ -213,9 +233,21 @@ const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::
     const auto found = m_rows.find(id);
     if (found != m_rows.end())
         return found->second;
-    return m_rows.emplace(id, CachedRow{DescribeCondition(scene, condition),
-                                       ConditionIncompleteReason(condition, scene)})
-        .first->second;
+    CachedRow row;
+    row.sentence = DescribeCondition(scene, condition);
+    row.reason = ConditionIncompleteReason(condition, scene);
+    const std::string expressionError = FirstExpressionError(condition.value, row.warning);
+    if (row.reason.empty() && !expressionError.empty())
+        row.reason = expressionError;
+    for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, condition)) {
+        if (diagnostic.severity == RowDiagnosticSeverity::Error) {
+            if (row.reason.empty())
+                row.reason = diagnostic.message;
+        } else if (row.warning.empty()) {
+            row.warning = diagnostic.message;
+        }
+    }
+    return m_rows.emplace(id, std::move(row)).first->second;
 }
 
 const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::uint64_t id,
@@ -224,10 +256,23 @@ const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::
     const auto found = m_rows.find(id);
     if (found != m_rows.end())
         return found->second;
-    return m_rows
-        .emplace(id, CachedRow{DescribeAction(scene, action),
-                               ActionIncompleteReason(action, scene)})
-        .first->second;
+    CachedRow row;
+    row.sentence = DescribeAction(scene, action);
+    row.reason = ActionIncompleteReason(action, scene);
+    for (const std::string& argument : action.args) {
+        const std::string expressionError = FirstExpressionError(argument, row.warning);
+        if (row.reason.empty() && !expressionError.empty())
+            row.reason = expressionError;
+    }
+    for (const RowDiagnostic& diagnostic : AnalyzeAction(scene, action)) {
+        if (diagnostic.severity == RowDiagnosticSeverity::Error) {
+            if (row.reason.empty())
+                row.reason = diagnostic.message;
+        } else if (row.warning.empty()) {
+            row.warning = diagnostic.message;
+        }
+    }
+    return m_rows.emplace(id, std::move(row)).first->second;
 }
 
 void EventSheetPanel::RequestEdit(const EditKind kind, const std::uint64_t eventId,
@@ -329,6 +374,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     const ImU32 dimTextColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     const ImU32 accentColor = ImGui::GetColorU32(ImGuiCol_ButtonActive);
     const ImU32 badgeColor = ImGui::GetColorU32(ImGuiCol_CheckMark);
+    const ImU32 warningColor = IM_COL32(255, 190, 60, 255);
     const ImU32 background = ImGui::GetColorU32(ImGuiCol_FrameBg, 0.35F);
     const ImU32 disabledBackground = ImGui::GetColorU32(ImGuiCol_FrameBg, 0.15F);
     const ImU32 rowHover = ImGui::GetColorU32(ImGuiCol_HeaderHovered, 0.4F);
@@ -396,6 +442,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 if (cached.Incomplete())
                     drawList->AddCircleFilled({leftX + columnWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              badgeColor);
+                else if (!cached.warning.empty())
+                    drawList->AddCircleFilled({leftX + columnWidth - 6.0F, rowY + 7.0F}, 3.5F,
+                                             warningColor);
                 ImGui::PushID(ImGuiId(condition.id));
                 ImGui::SetCursorScreenPos({leftX, rowY});
                 // The row only claims the width of its text: the rest of the
@@ -416,6 +465,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                   {leftX + columnWidth, rowY + rowBlockHeight}, accentColor);
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
+                else if (hovered && !cached.warning.empty())
+                    ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > conditionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##conditionMenu")) {
@@ -448,6 +499,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 if (cached.Incomplete())
                     drawList->AddCircleFilled({rightX + rightWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              badgeColor);
+                else if (!cached.warning.empty())
+                    drawList->AddCircleFilled({rightX + rightWidth - 6.0F, rowY + 7.0F}, 3.5F,
+                                             warningColor);
                 ImGui::PushID(ImGuiId(action.id));
                 ImGui::SetCursorScreenPos({rightX, rowY});
                 const float actionWidth =
@@ -466,6 +520,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                   {rightX + rightWidth, rowY + rowBlockHeight}, accentColor);
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
+                else if (hovered && !cached.warning.empty())
+                    ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > actionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {

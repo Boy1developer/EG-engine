@@ -2,6 +2,7 @@
 
 #include <eg/editor/EventIcons.hpp>
 #include <eg/editor/EventInputMap.hpp>
+#include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/Scene.hpp>
@@ -360,22 +361,38 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
     return inserted;
 }
 
-// Plain-language reason the field is not valid yet (empty when it is).
-std::string ExpressionHint(const std::string& text, const Scene& scene)
+// Plain-language feedback for a value field: an error blocks the row, a
+// warning only informs.
+struct ExpressionFeedback {
+    std::string error;
+    std::string warning;
+};
+
+ExpressionFeedback ExpressionCheck(const std::string& text, const Scene& scene)
 {
     if (text.empty())
-        return "Enter a number or an expression";
+        return {"Enter a number or an expression", {}};
     ExpressionContext context;
     context.resolveObject = ResolveSceneObjectName;
     context.objectContext = const_cast<Scene*>(&scene);
     eg::CompiledExpression expression;
     eg::ExpressionError error;
-    if (CompileExpression(text, context, expression, &error))
-        return {};
-    std::string hint = error.message.empty() ? "Invalid expression" : error.message;
-    if (error.column > 0)
-        hint += " (column " + std::to_string(error.column) + ")";
-    return hint;
+    eg::ExpressionAnalysis analysis;
+    if (!CompileExpression(text, context, expression, &error, &analysis)) {
+        std::string hint = error.message.empty() ? "Invalid expression" : error.message;
+        if (error.column > 0)
+            hint += " (column " + std::to_string(error.column) + ")";
+        return {hint, {}};
+    }
+    ExpressionFeedback feedback;
+    for (const eg::ExpressionDiagnostic& diagnostic : analysis.diagnostics) {
+        if (diagnostic.severity != eg::DiagnosticSeverity::Warning || !feedback.warning.empty())
+            continue;
+        feedback.warning = diagnostic.message;
+        if (diagnostic.column > 0)
+            feedback.warning += " (column " + std::to_string(diagnostic.column) + ")";
+    }
+    return feedback;
 }
 
 // Value input with validation, autocomplete and the fx palette. The text is
@@ -389,8 +406,8 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value,
     ImGui::TextUnformatted(label);
     char buffer[EventSheet::MaxExpressionLength + 1];
     std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
-    const std::string hint = ExpressionHint(value, scene);
-    const bool valid = hint.empty();
+    const ExpressionFeedback feedback = ExpressionCheck(value, scene);
+    const bool valid = feedback.error.empty();
     AutoCompleteContext& autoComplete = AutoCompleteStateFor(ImGui::GetID("##text"));
     autoComplete.target = &value;
     autoComplete.scene = &scene;
@@ -453,7 +470,9 @@ bool ExpressionField(const Scene& scene, const char* label, std::string& value,
     else if (overlay == &autoComplete)
         overlay = nullptr;
     if (!valid)
-        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", hint.c_str());
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", feedback.error.c_str());
+    else if (!feedback.warning.empty())
+        ImGui::TextColored(ImVec4(1.0F, 0.75F, 0.25F, 1.0F), "%s", feedback.warning.c_str());
     ImGui::PopID();
     return changed;
 }
@@ -962,7 +981,7 @@ void EventPickerDialog::StartKeyCondition(const ConditionKind kind)
     m_conditionDraft.key = KeyCode::None;
 }
 
-std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene&)
+std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene)
 {
     ImGui::InputTextWithHint("##globalSearch", "Search", m_search, sizeof(m_search));
     if (!m_condition) {
@@ -994,7 +1013,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene&)
             StartKeyCondition(item.kind);
             if (item.kind == ConditionKind::AnyKeyPressed ||
                 item.kind == ConditionKind::AnyKeyReleased)
-                return Confirm();
+                return Confirm(scene);
             OpenParameters(Page::GlobalItems);
         }
         ImGui::TreePop();
@@ -1037,7 +1056,7 @@ void EventPickerDialog::DrawKeyPicker()
     }
 }
 
-bool EventPickerDialog::DraftValid() const
+bool EventPickerDialog::DraftValid(const Scene& scene) const
 {
     if (m_condition) {
         switch (m_conditionDraft.kind) {
@@ -1048,12 +1067,13 @@ bool EventPickerDialog::DraftValid() const
         case ConditionKind::KeyReleased: return m_conditionDraft.key != KeyCode::None;
         case ConditionKind::ObjectNumber:
         case ConditionKind::ObjectAngle:
-            return m_conditionDraft.objectId != 0 && !m_conditionDraft.value.empty();
+            return m_conditionDraft.objectId != 0 &&
+                ExpressionCheck(m_conditionDraft.value, scene).error.empty();
         case ConditionKind::ObjectDistance:
         case ConditionKind::ObjectFacingObject:
         case ConditionKind::ObjectAngleBetween:
             return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
-                !m_conditionDraft.value.empty();
+                ExpressionCheck(m_conditionDraft.value, scene).error.empty();
         default: return false;
         }
     }
@@ -1061,13 +1081,16 @@ bool EventPickerDialog::DraftValid() const
         return false;
     if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
         return false;
-    return std::all_of(m_actionDraft.args.begin(), m_actionDraft.args.end(),
-                       [](const std::string& argument) { return !argument.empty(); });
+    for (const std::string& argument : m_actionDraft.args) {
+        if (!ExpressionCheck(argument, scene).error.empty())
+            return false;
+    }
+    return true;
 }
 
-std::optional<EventPickerResult> EventPickerDialog::Confirm()
+std::optional<EventPickerResult> EventPickerDialog::Confirm(const Scene& scene)
 {
-    if (!DraftValid())
+    if (!DraftValid(scene))
         return std::nullopt;
     EventPickerResult result;
     result.eventId = m_eventId;
@@ -1095,12 +1118,24 @@ bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
         if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
             return false;
         m_conditionDraft.value = std::move(stored);
+        for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, m_conditionDraft)) {
+            if (diagnostic.severity == RowDiagnosticSeverity::Error) {
+                error = diagnostic.message;
+                return false;
+            }
+        }
     } else {
         for (std::string& argument : m_actionDraft.args) {
             std::string stored;
             if (!ToStorageForm(argument, scene, stored, &error))
                 return false;
             argument = std::move(stored);
+        }
+        for (const RowDiagnostic& diagnostic : AnalyzeAction(scene, m_actionDraft)) {
+            if (diagnostic.severity == RowDiagnosticSeverity::Error) {
+                error = diagnostic.message;
+                return false;
+            }
         }
     }
     return true;
@@ -1192,12 +1227,12 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
     ImGui::TextWrapped("%s", preview.c_str());
     if (!m_parameterError.empty())
         ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", m_parameterError.c_str());
-    ImGui::BeginDisabled(!DraftValid());
+    ImGui::BeginDisabled(!DraftValid(scene));
     if (ImGui::Button(m_editingRowId == 0 ? "Add" : "Apply")) {
         std::string error;
         if (NormalizeDraft(scene, error)) {
             m_parameterError.clear();
-            result = Confirm();
+            result = Confirm(scene);
         } else {
             m_parameterError = std::move(error);
         }

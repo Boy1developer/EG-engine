@@ -50,9 +50,9 @@ private:
     void StartObjectItemAction(ObjectProperty property, ActionKind kind);
     void StartKeyCondition(ConditionKind kind);
     std::string PageLabel(Page page) const;
-    bool DraftValid() const;
+    bool DraftValid(const Scene& scene) const;
     bool NormalizeDraft(Scene& scene, std::string& error);
-    std::optional<EventPickerResult> Confirm();
+    std::optional<EventPickerResult> Confirm(const Scene& scene);
 
     void DrawBreadcrumb();
     void DrawSourceChoice(Scene& scene);

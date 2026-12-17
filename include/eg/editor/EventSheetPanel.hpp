@@ -41,7 +41,8 @@ public:
 private:
     struct CachedRow {
         std::string sentence;
-        std::string reason; // empty when the row is complete
+        std::string reason;  // empty when the row is complete
+        std::string warning; // first non-blocking diagnostic
         bool Incomplete() const { return !reason.empty(); }
     };    enum class EditKind {
         None,

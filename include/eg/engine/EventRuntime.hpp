@@ -148,6 +148,8 @@ public:
 
     bool IsRunning() const { return m_running; }
     const CompiledSheet& Sheet() const { return m_sheet; }
+    // Rows dropped by the last Compile (invalid expressions).
+    std::size_t DroppedRowCount() const { return m_droppedRows; }
 
 private:
     void Compile(const Scene& scene);
@@ -173,6 +175,7 @@ private:
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
+    std::size_t m_droppedRows = 0;
     bool m_running = false;
 };
 

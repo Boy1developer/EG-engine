@@ -131,6 +131,7 @@ void EventRuntime::Compile(const Scene& scene)
 {
     m_sheet = CompiledSheet{};
     m_sheet.sceneRevision = scene.StructureRevision();
+    m_droppedRows = 0;
     m_derived.Reset(scene.Objects().size());
 
     for (const Event& event : scene.Events().events) {
@@ -164,6 +165,7 @@ void EventRuntime::Compile(const Scene& scene)
             if (m_settings.logSink != nullptr)
                 m_settings.logSink(m_settings.logContext,
                                    EventLogEntry{EventLogKind::DroppedRow, droppedRowId});
+            ++m_droppedRows;
             continue;
         }
         CompiledEvent compiled;

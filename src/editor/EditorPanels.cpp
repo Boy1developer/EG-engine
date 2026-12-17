@@ -1570,6 +1570,11 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             runtimeSettings.logSink = RuntimeLogSink;
             runtimeSettings.logContext = &m_consoleMessages;
             m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
+            if (m_eventRuntime.DroppedRowCount() > 0) {
+                m_consoleMessages.push_back(
+                    std::to_string(m_eventRuntime.DroppedRowCount()) +
+                    " rows will not run because of invalid expressions");
+            }
             SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
