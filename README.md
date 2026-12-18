@@ -189,7 +189,11 @@ discards them.
   angle between two rotations), transparency conditions (opacity, alpha
   cutoff, transmission, surface type, transparency state), collision
   conditions (colliding, started, stopped, inside - as bounds, oriented box
-  or mesh) and actions (set/rotate local or world/
+  or mesh), material conditions and actions (every PBR value from the
+  registry: numbers, colors, enum/bool/channel values and the 14 texture
+  slots, for the single material or every slot of a model, with instant
+  writes that clamp to the property range, timed tweens with four easings,
+  and reset to the Play-start value) and actions (set/rotate local or world/
   match/look-at rotation, rotate toward an angle, put around, separate,
   move), and every value is a number or an expression (`TimeDelta`,
   `sin()`, `wrap180()`, `angleDiff()`, object values such as
@@ -366,8 +370,11 @@ The smoke tests cover scene serialization (including light round trips),
 hierarchy, templates, undo/redo, camera input guards, image loading, and the
 light/shadow math. A second test binary guards renderer backend naming. The
 event tests cover the event sheet data model, expressions, object metrics,
-input latching, the compiled runtime (including zero allocations per tick)
-and sheet history/dirty detection. A separate angle test binary covers the
+input latching, the compiled runtime (including zero allocations per tick),
+material control (conditions, clamped writes, reset, tweens, texture swaps,
+a 600-tick soak) and sheet history/dirty detection. A material property
+binary covers the PBR registry, the allocation-free binding keys and the
+binding LRU. A separate angle test binary covers the
 shared rotation math (wrapping, Euler extraction, look-at, azimuth and
 elevation), and the math safety binary covers the strict numeric kernel,
 value-range analysis, invalid-condition and invalid-write semantics, plus a
@@ -449,7 +456,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
-- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events
 
 **Next**
 
