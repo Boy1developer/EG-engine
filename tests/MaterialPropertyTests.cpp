@@ -225,7 +225,7 @@ void TestAccessorsRoundTrip()
             material.*property.boolean = true;
             Check(material.*property.boolean, "bool accessor round trip");
             material.*property.boolean = false;
-            Check(!material.*property.boolean, "bool accessor round trip");
+            Check(!(material.*property.boolean), "bool accessor round trip");
             break;
         case eg::MaterialPropertyType::Texture:
             material.*property.texture = "textures/albedo.png";
@@ -321,7 +321,7 @@ void TestObjectProperties()
         object.*property.objectBoolean = true;
         Check(object.*property.objectBoolean, "object accessor reads back true");
         object.*property.objectBoolean = false;
-        Check(!object.*property.objectBoolean, "object accessor reads back false");
+        Check(!(object.*property.objectBoolean), "object accessor reads back false");
     }
     Check(count == 2, "castShadow and receiveShadow are the object properties");
     const eg::MaterialPropertyInfo* cast = eg::FindMaterialProperty("castShadow");
