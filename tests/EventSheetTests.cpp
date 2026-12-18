@@ -2201,6 +2201,11 @@ void TestCursorLock()
         flying.cameraFlying = true;
         check(flying, eg::CursorMode::Normal, eg::CursorMode::Locked, false, true,
               "a flying camera locks the cursor, but not for the game");
+        eg::CursorLockInputs editFly = inputs;
+        editFly.playing = false;
+        editFly.cameraFlying = true;
+        check(editFly, eg::CursorMode::Normal, eg::CursorMode::Locked, false, true,
+              "the camera fly locks in edit mode too");
         eg::CursorLockInputs hidden = inputs;
         hidden.requested = eg::CursorMode::Hidden;
         check(hidden, eg::CursorMode::Normal, eg::CursorMode::Hidden, false, true,

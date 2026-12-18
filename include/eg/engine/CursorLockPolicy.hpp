@@ -24,8 +24,9 @@ struct CursorLockDecision {
 
 // Pure policy: the game may only lock the cursor while Play runs, focused and
 // unobstructed; Alt and the UI always win. A flying camera locks the cursor
-// too, but not on the game's behalf. discardNextDelta drops the jump the
-// cursor makes when the mode changes.
+// too (in any mode, it is the editor's own capture), but not on the game's
+// behalf. discardNextDelta drops the jump the cursor makes when the mode
+// changes.
 CursorLockDecision ResolveCursorLock(const CursorLockInputs& inputs,
                                      CursorMode previousEffective);
 
