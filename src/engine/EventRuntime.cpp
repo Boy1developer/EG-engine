@@ -133,7 +133,7 @@ bool RestoreMaterialProperty(Material& material, const MaterialPropertyInfo& pro
     case MaterialPropertyType::Texture:
         if (material.*property.texture == snapshot.*property.texture)
             return false;
-        material.*property.texture.assign(snapshot.*property.texture);
+        (material.*property.texture).assign(snapshot.*property.texture);
         return true;
     }
     return false;
