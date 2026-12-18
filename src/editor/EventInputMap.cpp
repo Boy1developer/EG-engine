@@ -176,12 +176,21 @@ MouseSnapshot SampleMouse(const MouseSampleContext& context)
         if (ImGui::IsMouseReleased(button))
             snapshot.releasedEdge |= mask;
     }
-    if (snapshot.inViewport) {
+    if (context.locked && context.viewportWidth > 1.0F && context.viewportHeight > 1.0F) {
+        // The cursor is clipped at its lock point, so this stays constant.
+        snapshot.inViewport = true;
+        snapshot.x = io.MousePos.x - context.viewportX;
+        snapshot.y = io.MousePos.y - context.viewportY;
+        snapshot.nx = snapshot.x / context.viewportWidth;
+        snapshot.ny = snapshot.y / context.viewportHeight;
+    } else if (snapshot.inViewport) {
         snapshot.x = io.MousePos.x - context.viewportX;
         snapshot.y = io.MousePos.y - context.viewportY;
         snapshot.nx = snapshot.x / context.viewportWidth;
         snapshot.ny = snapshot.y / context.viewportHeight;
     }
+    snapshot.locked = context.locked;
+    snapshot.rayFromCenter = context.rayFromCenter;
     snapshot.deltaX = io.MouseDelta.x;
     snapshot.deltaY = io.MouseDelta.y;
     snapshot.wheel = io.MouseWheel;

@@ -1340,9 +1340,21 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
 {
     ImGui::InputTextWithHint("##globalSearch", "Search", m_search, sizeof(m_search));
     if (!m_condition) {
-        // Global actions are empty for now; keyboard items are conditions
-        // only and must never show on this page.
-        ImGui::TextDisabled("No global actions yet");
+        // Global actions: cursor mode (the rest are object actions).
+        IconItem(EventIcon::Mouse);
+        if (ImGui::TreeNodeEx("Mouse", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (MatchesSearch("Set cursor mode", m_search)) {
+                ImGui::PushID(9000);
+                const bool clicked = IconSelectable(EventIcon::Mouse, "Set cursor mode");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::SetCursorMode;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
+            ImGui::TreePop();
+        }
         return std::nullopt;
     }
     IconItem(EventIcon::Keyboard);
@@ -1389,6 +1401,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
             {"Mouse moved", ConditionKind::MouseMoved},
             {"Mouse in viewport", ConditionKind::MouseInViewport},
             {"Mouse on ground", ConditionKind::MouseOnGround},
+            {"Cursor is locked", ConditionKind::CursorLocked},
         };
         constexpr struct {
             const char* label;
@@ -1543,7 +1556,8 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::MouseWheel:
         case ConditionKind::MouseMoved:
         case ConditionKind::MouseInViewport:
-        case ConditionKind::MouseOnGround: return true;
+        case ConditionKind::MouseOnGround:
+        case ConditionKind::CursorLocked: return true;
         case ConditionKind::MouseButtonJustPressed:
         case ConditionKind::MouseButtonPressed:
         case ConditionKind::MouseButtonReleased:
@@ -1558,7 +1572,7 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         default: return false;
         }
     }
-    if (m_actionDraft.objectId == 0)
+    if (m_actionDraft.kind != ActionKind::SetCursorMode && m_actionDraft.objectId == 0)
         return false;
     if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
         return false;
@@ -1831,6 +1845,23 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         }
     } else {
         Action& draft = m_actionDraft;
+        if (draft.kind == ActionKind::SetCursorMode) {
+            ImGui::TextUnformatted("Cursor mode");
+            static constexpr const char* modes[] = {"Normal", "Hidden", "Locked"};
+            const std::uint8_t safe =
+                draft.mode < static_cast<std::uint8_t>(CursorMode::Count) ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##cursorMode", modes[safe])) {
+                for (std::uint8_t index = 0;
+                     index < static_cast<std::uint8_t>(CursorMode::Count); ++index) {
+                    if (ImGui::Selectable(modes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::TextDisabled(
+                "Alt, Pause, Stop and focus loss always release the cursor.");
+        }
         if (draft.kind == ActionKind::ObjectNumber ||
             draft.kind == ActionKind::SetMaterialNumber ||
             draft.kind == ActionKind::SetMaterialColor) {

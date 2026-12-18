@@ -1,6 +1,7 @@
 #include <eg/editor/EditorHistory.hpp>
 
 #include <eg/engine/AngleMath.hpp>
+#include <eg/engine/CursorLockPolicy.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/EventRuntime.hpp>
@@ -889,6 +890,12 @@ void TestInputLatch()
     Check(eg::ToString(eg::MouseButton::Left) == "Left" &&
               eg::ToString(eg::MouseButton::X2) == "X2",
           "mouse button names are stable");
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::CursorMode::Count); ++index) {
+        const auto mode = static_cast<eg::CursorMode>(index);
+        Check(eg::CursorModeFromString(eg::ToString(mode)) == mode,
+              "every cursor mode round trips through its stable name");
+    }
+    Check(eg::ToString(eg::CursorMode::Locked) == "Locked", "cursor mode names are stable");
     Check(eg::MouseButtonMask(eg::MouseButton::None) == 0 &&
               eg::MouseButtonMask(eg::MouseButton::Left) == 1 &&
               eg::MouseButtonMask(eg::MouseButton::X2) == 16,
@@ -2029,6 +2036,175 @@ void TestMousePicking()
         const auto second = run();
         Check(NearlyEqual(first.first, second.first) && first.second == second.second,
               "the same snapshot sequence gives the same result");
+    }
+}
+
+void TestCursorLock()
+{
+    std::string error;
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Condition* condition = scene.Events().AddCondition(event->id);
+    condition->kind = eg::ConditionKind::CursorLocked;
+    condition->negate = true;
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::SetCursorMode;
+    action->mode = static_cast<std::uint8_t>(eg::CursorMode::Locked);
+    Check(eg::ValidateEventSheet(scene.Events(), &error),
+          "the cursor sheet validates: " + error);
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error),
+          "a scene with cursor rows serializes: " + error);
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error),
+          "the cursor sheet loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "cursor rows round trip identically");
+    {
+        eg::EventSheet invalid;
+        eg::Event* invalidEvent = invalid.AddEvent();
+        eg::Action* row = invalid.AddAction(invalidEvent->id);
+        row->kind = eg::ActionKind::SetCursorMode;
+        row->mode = static_cast<std::uint8_t>(eg::CursorMode::Count);
+        Check(!eg::ValidateEventSheet(invalid, &error),
+              "a cursor mode past the enum is rejected");
+        row->mode = static_cast<std::uint8_t>(eg::CursorMode::Hidden);
+        Check(eg::ValidateEventSheet(invalid, &error), "a real cursor mode validates");
+    }
+
+    {
+        // Start/Stop reset and the last write of the frame wins.
+        eg::Scene runtimeScene;
+        const EventFixture fixture = AddEventFixture(runtimeScene);
+        fixture.condition->kind = eg::ConditionKind::AnyMouseButtonPressed;
+        fixture.action->kind = eg::ActionKind::SetCursorMode;
+        fixture.action->mode = static_cast<std::uint8_t>(eg::CursorMode::Hidden);
+        eg::Action* second = runtimeScene.Events().AddAction(fixture.event->id);
+        second->kind = eg::ActionKind::SetCursorMode;
+        second->mode = static_cast<std::uint8_t>(eg::CursorMode::Locked);
+        eg::EventRuntime runtime;
+        runtime.Start(runtimeScene, {});
+        Check(runtime.RequestedCursorMode() == eg::CursorMode::Normal,
+              "a new run starts with the normal cursor");
+        eg::InputSnapshot input;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        Check(runtime.RequestedCursorMode() == eg::CursorMode::Locked,
+              "the last cursor write of the frame wins");
+        runtime.Stop();
+        Check(runtime.RequestedCursorMode() == eg::CursorMode::Normal,
+              "stopping the runtime resets the requested cursor");
+    }
+    {
+        // The CursorLocked condition reads the snapshot.
+        eg::Scene runtimeScene;
+        const std::uint64_t cubeId = runtimeScene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(runtimeScene);
+        fixture.condition->kind = eg::ConditionKind::CursorLocked;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(runtimeScene, {});
+        eg::InputSnapshot input;
+        runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(runtimeScene.FindObject(cubeId)->transform.position.y, 0.0F),
+              "the locked condition is false when the mouse is free");
+        input.mouse.locked = true;
+        runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(runtimeScene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "the locked condition reads the snapshot");
+
+        eg::Scene negatedScene;
+        const std::uint64_t negatedCube = negatedScene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture negated = AddEventFixture(negatedScene);
+        negated.condition->kind = eg::ConditionKind::CursorLocked;
+        negated.condition->negate = true;
+        negated.action->kind = eg::ActionKind::ObjectNumber;
+        negated.action->objectId = negatedCube;
+        negated.action->property = eg::ObjectProperty::PositionY;
+        negated.action->modify = eg::ModifyOp::Add;
+        negated.action->args = {"1"};
+        eg::EventRuntime negatedRuntime;
+        negatedRuntime.Start(negatedScene, {});
+        eg::InputSnapshot lockedInput;
+        lockedInput.mouse.locked = true;
+        negatedRuntime.Tick(negatedScene, 1.0F / 60.0F, lockedInput);
+        Check(NearlyEqual(negatedScene.FindObject(negatedCube)->transform.position.y, 0.0F),
+              "the negated locked condition is false while locked");
+        negatedRuntime.Tick(negatedScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(negatedScene.FindObject(negatedCube)->transform.position.y, 1.0F),
+              "the negated locked condition runs when the cursor is free");
+    }
+    {
+        // A lock-only sheet is the cheap path: mouse used, no ray or pick.
+        eg::Scene runtimeScene;
+        const EventFixture fixture = AddEventFixture(runtimeScene);
+        fixture.condition->kind = eg::ConditionKind::CursorLocked;
+        eg::EventRuntime runtime;
+        runtime.Start(runtimeScene, {});
+        Check(runtime.Sheet().usesMouse() && !runtime.Sheet().mouse.objectPick &&
+                  !runtime.Sheet().mouse.ground,
+              "a lock-only sheet uses the mouse but needs no ray or pick");
+    }
+    {
+        eg::Scene keyboardScene;
+        const EventFixture fixture = AddEventFixture(keyboardScene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        eg::EventRuntime runtime;
+        runtime.Start(keyboardScene, {});
+        Check(!runtime.Sheet().usesMouse(),
+              "a keyboard-only sheet still does not use the mouse");
+    }
+
+    // The pure policy table.
+    {
+        const auto check = [](const eg::CursorLockInputs& inputs,
+                              const eg::CursorMode previous, const eg::CursorMode effective,
+                              const bool lockedByGame, const bool discard,
+                              const char* message) {
+            const eg::CursorLockDecision decision = eg::ResolveCursorLock(inputs, previous);
+            Check(decision.effective == effective && decision.lockedByGame == lockedByGame &&
+                      decision.discardNextDelta == discard, message);
+        };
+        eg::CursorLockInputs inputs;
+        inputs.requested = eg::CursorMode::Locked;
+        inputs.playing = true;
+        check(inputs, eg::CursorMode::Normal, eg::CursorMode::Locked, true, true,
+              "a focused playing lock request locks the cursor");
+        check(inputs, eg::CursorMode::Locked, eg::CursorMode::Locked, true, false,
+              "staying locked does not discard the delta");
+        eg::CursorLockInputs stopped = inputs;
+        stopped.playing = false;
+        check(stopped, eg::CursorMode::Locked, eg::CursorMode::Normal, false, true,
+              "Stop releases the cursor");
+        eg::CursorLockInputs paused = inputs;
+        paused.paused = true;
+        check(paused, eg::CursorMode::Locked, eg::CursorMode::Normal, false, true,
+              "Pause releases the cursor");
+        eg::CursorLockInputs unfocused = inputs;
+        unfocused.windowFocused = false;
+        check(unfocused, eg::CursorMode::Locked, eg::CursorMode::Normal, false, true,
+              "losing focus releases the cursor");
+        eg::CursorLockInputs alt = inputs;
+        alt.altHeld = true;
+        check(alt, eg::CursorMode::Locked, eg::CursorMode::Normal, false, true,
+              "Alt releases the cursor");
+        check(inputs, eg::CursorMode::Normal, eg::CursorMode::Locked, true, true,
+              "letting go of Alt locks the cursor again");
+        eg::CursorLockInputs popup = inputs;
+        popup.blockedByUi = true;
+        check(popup, eg::CursorMode::Locked, eg::CursorMode::Normal, false, true,
+              "an open popup releases the cursor");
+        eg::CursorLockInputs flying = inputs;
+        flying.cameraFlying = true;
+        check(flying, eg::CursorMode::Normal, eg::CursorMode::Locked, false, true,
+              "a flying camera locks the cursor, but not for the game");
+        eg::CursorLockInputs hidden = inputs;
+        hidden.requested = eg::CursorMode::Hidden;
+        check(hidden, eg::CursorMode::Normal, eg::CursorMode::Hidden, false, true,
+              "a hidden request hides without locking");
     }
 }
 
@@ -4671,6 +4847,7 @@ int main()
     TestEventRuntime();
     TestMouseConditions();
     TestMousePicking();
+    TestCursorLock();
     TestAngleActions();
     TestAngleConditions();
     TestEventHistory();

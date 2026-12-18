@@ -369,6 +369,10 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 if (action.mode > 3)
                     return fail("Event sheet fade has an invalid easing.");
                 break;
+            case ActionKind::SetCursorMode:
+                if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
+                    return fail("Event sheet cursor action has an invalid mode.");
+                break;
             default: break;
             }
             if (action.text.size() > EventSheet::MaxMaterialTextLength)
