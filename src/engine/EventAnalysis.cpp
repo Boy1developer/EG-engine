@@ -151,6 +151,23 @@ std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition&
                     "A light has no shape to collide with; this condition is never true.");
         }
     }
+    if (condition.kind == ConditionKind::MouseOverObject ||
+        condition.kind == ConditionKind::MouseOverStarted ||
+        condition.kind == ConditionKind::MouseOverEnded ||
+        condition.kind == ConditionKind::ObjectClicked ||
+        condition.kind == ConditionKind::ObjectDragging) {
+        if (condition.objectId == 0)
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "No object is selected; this condition is never true.");
+        else if (scene.FindObject(condition.objectId) == nullptr)
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "The object does not exist in this scene; this condition is never true.");
+        if ((condition.kind == ConditionKind::ObjectClicked ||
+             condition.kind == ConditionKind::ObjectDragging) &&
+            condition.button == MouseButton::None)
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "No mouse button is selected; this condition is never true.");
+    }
     if (condition.kind == ConditionKind::MaterialNumber ||
         condition.kind == ConditionKind::MaterialColor ||
         condition.kind == ConditionKind::MaterialChoice ||

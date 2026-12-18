@@ -61,6 +61,7 @@ private:
     std::optional<EventPickerResult> DrawGlobalItems(Scene& scene);
     std::optional<EventPickerResult> DrawParameters(Scene& scene);
     void DrawKeyPicker();
+    void DrawMouseButtonPicker();
 
     bool m_open = false;
     bool m_justOpened = false;
@@ -79,6 +80,7 @@ private:
     bool m_distance = false;
     ActionKind m_actionKind = ActionKind::ObjectNumber;
     bool m_keyListening = false;
+    bool m_mouseListening = false;
     bool m_needsDisplayConversion = true;
     std::string m_parameterError;
 };

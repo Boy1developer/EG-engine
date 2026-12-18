@@ -178,6 +178,11 @@ std::vector<AutoCompleteSuggestion> SuggestionsFor(const Scene& scene,
             if (StartsWithIgnoreCase(value, prefix))
                 suggestions.push_back({value, EventIcon::Clock});
         }
+        for (const char* value : {"MouseX", "MouseY", "MouseNX", "MouseNY", "MouseDX",
+                                  "MouseDY", "MouseWheel", "MouseGroundX", "MouseGroundZ"}) {
+            if (StartsWithIgnoreCase(value, prefix))
+                suggestions.push_back({value, EventIcon::Mouse});
+        }
     }
     if (suggestions.size() > 8)
         suggestions.resize(8);
@@ -306,6 +311,13 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
     lineWidth = 0.0F;
     ImGui::TextDisabled("Context values");
     for (const char* item : {"TimeDelta", "TimeElapsed", "TickCount"}) {
+        if (wrappedButton(item)) {
+            insertion = item;
+            inserted = true;
+        }
+    }
+    for (const char* item : {"MouseX", "MouseY", "MouseNX", "MouseNY", "MouseDX", "MouseDY",
+                             "MouseWheel", "MouseGroundX", "MouseGroundZ"}) {
         if (wrappedButton(item)) {
             insertion = item;
             inserted = true;
@@ -802,6 +814,7 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_search[0] = '\0';
     m_keySearch[0] = '\0';
     m_keyListening = false;
+    m_mouseListening = false;
     m_needsDisplayConversion = true;
     m_parameterError.clear();
     m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
@@ -1360,6 +1373,61 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
         }
         ImGui::TreePop();
     }
+    IconItem(EventIcon::Mouse);
+    std::optional<EventPickerResult> confirmed;
+    if (ImGui::TreeNodeEx("Mouse", ImGuiTreeNodeFlags_DefaultOpen)) {
+        constexpr struct {
+            const char* label;
+            ConditionKind kind;
+        } items[] = {
+            {"Any mouse button pressed", ConditionKind::AnyMouseButtonPressed},
+            {"Any mouse button released", ConditionKind::AnyMouseButtonReleased},
+            {"Mouse button just pressed", ConditionKind::MouseButtonJustPressed},
+            {"Mouse button pressed", ConditionKind::MouseButtonPressed},
+            {"Mouse button released", ConditionKind::MouseButtonReleased},
+            {"Mouse wheel", ConditionKind::MouseWheel},
+            {"Mouse moved", ConditionKind::MouseMoved},
+            {"Mouse in viewport", ConditionKind::MouseInViewport},
+            {"Mouse on ground", ConditionKind::MouseOnGround},
+        };
+        constexpr struct {
+            const char* label;
+            ConditionKind kind;
+        } objectItems[] = {
+            {"Over object", ConditionKind::MouseOverObject},
+            {"Over started", ConditionKind::MouseOverStarted},
+            {"Over ended", ConditionKind::MouseOverEnded},
+            {"Clicked", ConditionKind::ObjectClicked},
+            {"Dragging", ConditionKind::ObjectDragging},
+        };
+        const auto mouseItem = [&](const char* label, const ConditionKind kind) {
+            if (!MatchesSearch(label, m_search))
+                return;
+            ImGui::PushID(static_cast<int>(kind));
+            const bool clicked = IconSelectable(EventIcon::Mouse, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_conditionDraft = Condition{};
+            m_conditionDraft.kind = kind;
+            if (kind == ConditionKind::AnyMouseButtonPressed ||
+                kind == ConditionKind::AnyMouseButtonReleased) {
+                confirmed = Confirm(scene);
+                return;
+            }
+            OpenParameters(Page::GlobalItems);
+        };
+        for (const auto& item : items)
+            mouseItem(item.label, item.kind);
+        if (ImGui::TreeNodeEx("Objects", ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (const auto& item : objectItems)
+                mouseItem(item.label, item.kind);
+            ImGui::TreePop();
+        }
+        ImGui::TreePop();
+    }
+    if (confirmed)
+        return confirmed;
     return std::nullopt;
 }
 
@@ -1395,6 +1463,39 @@ void EventPickerDialog::DrawKeyPicker()
         }
     } else if (ImGui::Button("Listen")) {
         m_keyListening = true;
+    }
+}
+
+void EventPickerDialog::DrawMouseButtonPicker()
+{
+    ImGui::SetNextItemWidth(220.0F);
+    if (ImGui::BeginCombo("##mouseButtonCombo", ToString(m_conditionDraft.button).data())) {
+        for (std::size_t index = 1; index < static_cast<std::size_t>(MouseButton::Count);
+             ++index) {
+            const auto button = static_cast<MouseButton>(index);
+            if (ImGui::Selectable(ToString(button).data(), m_conditionDraft.button == button))
+                m_conditionDraft.button = button;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (m_mouseListening) {
+        ImGui::Button("Press any mouse button (Esc cancels)");
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            m_mouseListening = false;
+        } else if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+            for (std::size_t index = 1; index < static_cast<std::size_t>(MouseButton::Count);
+                 ++index) {
+                // ImGui button ids match MouseButton - 1 (Left = 0).
+                if (ImGui::IsMouseClicked(static_cast<int>(index) - 1, false)) {
+                    m_conditionDraft.button = static_cast<MouseButton>(index);
+                    m_mouseListening = false;
+                    break;
+                }
+            }
+        }
+    } else if (ImGui::Button("Listen")) {
+        m_mouseListening = true;
     }
 }
 
@@ -1437,6 +1538,23 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
                  IsValidMaterialTexturePath(m_conditionDraft.text));
         case ConditionKind::MaterialTweening:
             return true;
+        case ConditionKind::AnyMouseButtonPressed:
+        case ConditionKind::AnyMouseButtonReleased:
+        case ConditionKind::MouseWheel:
+        case ConditionKind::MouseMoved:
+        case ConditionKind::MouseInViewport:
+        case ConditionKind::MouseOnGround: return true;
+        case ConditionKind::MouseButtonJustPressed:
+        case ConditionKind::MouseButtonPressed:
+        case ConditionKind::MouseButtonReleased:
+            return m_conditionDraft.button != MouseButton::None;
+        case ConditionKind::MouseOverObject:
+        case ConditionKind::MouseOverStarted:
+        case ConditionKind::MouseOverEnded: return m_conditionDraft.objectId != 0;
+        case ConditionKind::ObjectClicked:
+        case ConditionKind::ObjectDragging:
+            return m_conditionDraft.objectId != 0 &&
+                m_conditionDraft.button != MouseButton::None;
         default: return false;
         }
     }
@@ -1555,6 +1673,50 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             draft.kind == ConditionKind::KeyReleased) {
             ImGui::TextUnformatted("Key");
             DrawKeyPicker();
+        } else if (draft.kind == ConditionKind::MouseButtonJustPressed ||
+                   draft.kind == ConditionKind::MouseButtonPressed ||
+                   draft.kind == ConditionKind::MouseButtonReleased ||
+                   draft.kind == ConditionKind::ObjectClicked ||
+                   draft.kind == ConditionKind::ObjectDragging) {
+            if (draft.kind == ConditionKind::ObjectClicked ||
+                draft.kind == ConditionKind::ObjectDragging) {
+                ImGui::TextUnformatted("Object");
+                ObjectCombo("##mouseObject", scene, draft.objectId);
+            }
+            ImGui::TextUnformatted("Mouse button");
+            DrawMouseButtonPicker();
+        } else if (draft.kind == ConditionKind::MouseWheel) {
+            ImGui::TextUnformatted("Direction");
+            static constexpr const char* directions[] = {"Up", "Down"};
+            const std::uint8_t safe = draft.mode < 2 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##wheelDirection", directions[safe])) {
+                for (std::uint8_t index = 0; index < 2; ++index) {
+                    if (ImGui::Selectable(directions[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+        } else if (draft.kind == ConditionKind::MouseOverObject ||
+                   draft.kind == ConditionKind::MouseOverStarted ||
+                   draft.kind == ConditionKind::MouseOverEnded) {
+            ImGui::TextUnformatted("Object");
+            ObjectCombo("##mouseObject", scene, draft.objectId);
+            ImGui::TextUnformatted("Test");
+            static constexpr const char* hoverModes[] = {"Topmost object",
+                                                         "Ignore occlusion"};
+            const std::uint8_t safe = draft.mode < 2 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##hoverMode", hoverModes[safe])) {
+                for (std::uint8_t index = 0; index < 2; ++index) {
+                    if (ImGui::Selectable(hoverModes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Topmost hits only the nearest object under the cursor.\n"
+                                  "Ignore occlusion hits any object under the ray (cheaper).");
         } else if (draft.kind == ConditionKind::ObjectNumber ||
                    draft.kind == ConditionKind::ObjectDistance ||
                    draft.kind == ConditionKind::ObjectAngle ||

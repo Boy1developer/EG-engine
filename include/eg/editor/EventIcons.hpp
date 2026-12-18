@@ -8,6 +8,7 @@ namespace eg::editor {
 // (no image assets), scaled from a 16 px logical grid.
 enum class EventIcon {
     Keyboard,
+    Mouse,
     Position,
     Cube3D,
     BoundingBox,

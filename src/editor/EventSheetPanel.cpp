@@ -153,6 +153,33 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
             return "The texture path is not a project image path.";
         return {};
     }
+    if (condition.kind == ConditionKind::MouseButtonJustPressed ||
+        condition.kind == ConditionKind::MouseButtonPressed ||
+        condition.kind == ConditionKind::MouseButtonReleased ||
+        condition.kind == ConditionKind::ObjectClicked ||
+        condition.kind == ConditionKind::ObjectDragging) {
+        if ((condition.kind == ConditionKind::ObjectClicked ||
+             condition.kind == ConditionKind::ObjectDragging) &&
+            condition.objectId == 0)
+            return "No object is selected.";
+        if (condition.button == MouseButton::None)
+            return "No mouse button is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::MouseOverObject ||
+        condition.kind == ConditionKind::MouseOverStarted ||
+        condition.kind == ConditionKind::MouseOverEnded) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::AnyMouseButtonPressed ||
+        condition.kind == ConditionKind::AnyMouseButtonReleased ||
+        condition.kind == ConditionKind::MouseWheel ||
+        condition.kind == ConditionKind::MouseMoved ||
+        condition.kind == ConditionKind::MouseInViewport ||
+        condition.kind == ConditionKind::MouseOnGround)
+        return {};
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
         condition.key == KeyCode::None)
