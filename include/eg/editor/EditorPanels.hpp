@@ -73,7 +73,7 @@ public:
     bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
 
 private:
-    void DrawSceneToolbar(Scene& scene);
+    void DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer);
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);

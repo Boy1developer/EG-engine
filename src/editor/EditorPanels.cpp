@@ -1309,7 +1309,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
 
     m_frameDirty = IsSceneDirty(scene);
     UpdateWindowTitle(m_ownerWindow, m_frameDirty);
-    DrawSceneToolbar(scene);
+    DrawSceneToolbar(scene, renderer);
     DrawUnsavedChangesPrompt();
     const ImGuiIO& inputIo = ImGui::GetIO();
     const bool anyPopupOpen = ImGui::IsPopupOpen(
@@ -1404,7 +1404,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         ApplyModelImport(scene);
 }
 
-void EditorPanels::DrawSceneToolbar(Scene& scene)
+void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer)
 {
     ImGuiIO& io = ImGui::GetIO();
     EnsureRecentProjectsLoaded();
