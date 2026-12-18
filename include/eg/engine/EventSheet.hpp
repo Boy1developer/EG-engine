@@ -99,6 +99,11 @@ enum class ConditionKind : std::uint8_t {
     MouseMoved,
     MouseInViewport,
     MouseOnGround, // the ray hits the ground plane (so ground values are real)
+    MouseOverObject, // mode: 0 = TopMost, 1 = IgnoreOcclusion
+    MouseOverStarted,
+    MouseOverEnded,
+    ObjectClicked,  // button pressed while hovering the object
+    ObjectDragging, // the press started on the object and the button is held
     Count,
 };
 

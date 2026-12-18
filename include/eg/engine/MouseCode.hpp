@@ -47,6 +47,9 @@ struct MouseSnapshot {
     float wheel = 0.0F;      // +up / -down (consumed once)
     float rayOrigin[3]{};
     float rayDir[3]{};       // world space, normalized
+    // Frame counter from InputLatch::BeginFrame: ticks of one frame share it,
+    // so the runtime can cache per-frame work (mouse picking).
+    std::uint32_t frame = 0;
 };
 
 static_assert(std::is_trivially_copyable_v<MouseSnapshot>,

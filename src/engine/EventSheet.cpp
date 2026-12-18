@@ -204,6 +204,7 @@ int ConditionModeLimit(const ConditionKind kind)
     case ConditionKind::MaterialChoice: return 3;
     case ConditionKind::MaterialTexture: return 1;
     case ConditionKind::MouseWheel: return 1;
+    case ConditionKind::MouseOverObject: return 1;
     default: return 0;
     }
 }
@@ -264,7 +265,9 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 return fail("Event sheet condition has an invalid type or value.");
             if ((condition.kind == ConditionKind::MouseButtonJustPressed ||
                  condition.kind == ConditionKind::MouseButtonPressed ||
-                 condition.kind == ConditionKind::MouseButtonReleased) &&
+                 condition.kind == ConditionKind::MouseButtonReleased ||
+                 condition.kind == ConditionKind::ObjectClicked ||
+                 condition.kind == ConditionKind::ObjectDragging) &&
                 condition.button == MouseButton::None)
                 return fail("Event sheet mouse button condition needs a button.");
             if (condition.axis > 2)

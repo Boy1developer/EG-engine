@@ -156,6 +156,7 @@ private:
     InputSnapshot m_pending;
     InputSnapshot::KeyStates m_suppressed;
     std::uint8_t m_suppressedMouse = 0;
+    std::uint32_t m_mouseFrame = 0;
 };
 
 } // namespace eg

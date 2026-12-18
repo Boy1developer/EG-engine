@@ -5,6 +5,7 @@
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/RayMath.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -149,6 +150,11 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_tickCount = 0;
     m_randomState = settings.randomSeed;
     m_running = true;
+    // A new run starts with no hover history and no drag.
+    m_hoverFrame = 0xffffffffU;
+    m_dragObject = kNoObjectIndex;
+    m_dragObjectId = 0;
+    m_dragButton = MouseButton::None;
     Compile(scene);
 }
 
@@ -178,6 +184,15 @@ void EventRuntime::Stop()
     m_pairCacheMask = 0;
     m_stats = EventRuntimeStats{};
     m_firedEvents.clear();
+    m_hoverObjects.clear();
+    m_hoverHits.clear();
+    m_hoverDistances.clear();
+    m_hoverFrame = 0xffffffffU;
+    m_topmostObject = kNoObjectIndex;
+    m_topmostDistance = 0.0F;
+    m_dragObject = kNoObjectIndex;
+    m_dragObjectId = 0;
+    m_dragButton = MouseButton::None;
     m_elapsed = 0.0;
     m_tickCount = 0;
 }
@@ -197,6 +212,8 @@ void EventRuntime::InvalidateTransforms()
     // Edge conditions start a new history: no spurious "started".
     for (CollisionEdgeState& edge : m_edgeStates)
         edge.evaluated = false;
+    // The hover cache was computed from the old transforms.
+    m_hoverFrame = 0xffffffffU;
 }
 
 void EventRuntime::Compile(Scene& scene)
@@ -263,12 +280,54 @@ void EventRuntime::Compile(Scene& scene)
     for (std::size_t index = 0; index < m_sheet.conditions.size(); ++index) {
         CompiledCondition& condition = m_sheet.conditions[index];
         if (condition.opcode != ConditionOp::ObjectCollisionStarted &&
-            condition.opcode != ConditionOp::ObjectCollisionEnded)
+            condition.opcode != ConditionOp::ObjectCollisionEnded &&
+            condition.opcode != ConditionOp::MouseOverStarted &&
+            condition.opcode != ConditionOp::MouseOverEnded)
             continue;
         condition.edge = static_cast<std::uint32_t>(m_edgeStates.size());
         CollisionEdgeState state;
         state.condition = static_cast<std::uint32_t>(index);
         m_edgeStates.push_back(state);
+    }
+    // Unique objects referenced by hover rows; the per-frame hover results
+    // are sized here so Tick never allocates.
+    m_hoverObjects.clear();
+    for (CompiledCondition& condition : m_sheet.conditions) {
+        if (condition.opcode != ConditionOp::MouseOverObject &&
+            condition.opcode != ConditionOp::MouseOverStarted &&
+            condition.opcode != ConditionOp::MouseOverEnded &&
+            condition.opcode != ConditionOp::ObjectClicked &&
+            condition.opcode != ConditionOp::ObjectDragging)
+            continue;
+        std::uint32_t slot = kNoObjectIndex;
+        for (std::size_t existing = 0; existing < m_hoverObjects.size(); ++existing) {
+            if (m_hoverObjects[existing] == condition.object) {
+                slot = static_cast<std::uint32_t>(existing);
+                break;
+            }
+        }
+        if (slot == kNoObjectIndex) {
+            slot = static_cast<std::uint32_t>(m_hoverObjects.size());
+            m_hoverObjects.push_back(condition.object);
+        }
+        condition.hoverSlot = slot;
+    }
+    m_hoverHits.assign(m_hoverObjects.size(), 0);
+    m_hoverDistances.assign(m_hoverObjects.size(), 0.0F);
+    m_hoverFrame = 0xffffffffU; // force a pick on the first tick
+    // A drag keeps its object across recompiles by id; a deleted one is dropped.
+    if (m_dragObjectId != 0) {
+        m_dragObject = kNoObjectIndex;
+        for (std::uint32_t index = 0; index < scene.Objects().size(); ++index) {
+            if (scene.Objects()[index].id == m_dragObjectId) {
+                m_dragObject = index;
+                break;
+            }
+        }
+        if (m_dragObject == kNoObjectIndex) {
+            m_dragObjectId = 0;
+            m_dragButton = MouseButton::None;
+        }
     }
     std::size_t pairCount = 0;
     for (const CompiledCondition& condition : m_sheet.conditions) {
@@ -938,6 +997,42 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.opcode = ConditionOp::MouseOnGround;
         m_sheet.mouse.ground = true;
         break;
+    case ConditionKind::MouseOverObject:
+        compiled.opcode = ConditionOp::MouseOverObject;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        m_sheet.mouse.objectPick = true;
+        if (condition.mode == 0)
+            m_sheet.mouse.topMost = true;
+        break;
+    case ConditionKind::MouseOverStarted:
+    case ConditionKind::MouseOverEnded:
+        compiled.opcode = condition.kind == ConditionKind::MouseOverStarted
+            ? ConditionOp::MouseOverStarted
+            : ConditionOp::MouseOverEnded;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        m_sheet.mouse.objectPick = true;
+        if (condition.mode == 0)
+            m_sheet.mouse.topMost = true;
+        break;
+    case ConditionKind::ObjectClicked:
+    case ConditionKind::ObjectDragging:
+        compiled.opcode = condition.kind == ConditionKind::ObjectClicked
+            ? ConditionOp::ObjectClicked
+            : ConditionOp::ObjectDragging;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        m_sheet.mouse.objectPick = true;
+        if (condition.kind == ConditionKind::ObjectDragging) {
+            m_sheet.mouse.drag = true;
+        } else if (condition.mode == 0) {
+            m_sheet.mouse.topMost = true;
+        }
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1273,6 +1368,27 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         result = MouseGroundPosition(context.input->mouse, groundX, groundZ);
         break;
     }
+    case ConditionOp::MouseOverObject:
+        result = HoveredObject(condition.object, condition.mode);
+        break;
+    case ConditionOp::MouseOverStarted:
+    case ConditionOp::MouseOverEnded: {
+        if (condition.edge >= m_edgeStates.size())
+            return false;
+        const CollisionEdgeState& edge = m_edgeStates[condition.edge];
+        result = condition.opcode == ConditionOp::MouseOverStarted
+            ? (edge.current != 0 && edge.previous == 0)
+            : (edge.current == 0 && edge.previous != 0);
+        break;
+    }
+    case ConditionOp::ObjectClicked:
+        result = HoveredObject(condition.object, condition.mode) &&
+            (context.input->mouse.pressedEdge & MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::ObjectDragging:
+        result = m_dragObject != kNoObjectIndex && m_dragObject == condition.object &&
+            m_dragButton == condition.button;
+        break;
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
@@ -1716,10 +1832,185 @@ bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t sec
                        inner.halfExtents, inner.rotation);
 }
 
+namespace {
+
+// Row-vector inverse rotation: value * rotation^T (rotation is orthonormal).
+Vec3 InverseRotate(const Mat3& rotation, const Vec3& value)
+{
+    return {
+        value.x * rotation.m[0][0] + value.y * rotation.m[0][1] + value.z * rotation.m[0][2],
+        value.x * rotation.m[1][0] + value.y * rotation.m[1][1] + value.z * rotation.m[1][2],
+        value.x * rotation.m[2][0] + value.y * rotation.m[2][1] + value.z * rotation.m[2][2],
+    };
+}
+
+} // namespace
+
+bool EventRuntime::TestHoverObject(const std::uint32_t objectIndex, TickContext& context,
+                                   float& distance)
+{
+    distance = 0.0F;
+    const MouseSnapshot& mouse = context.input->mouse;
+    if (objectIndex == kNoObjectIndex || !mouse.hasRay)
+        return false;
+    Scene& scene = *context.scene;
+    if (objectIndex >= scene.Objects().size())
+        return false;
+    const SceneObject& object = scene.Objects()[objectIndex];
+    const DerivedObject& derived = context.derived->Get(objectIndex, object, context.bounds);
+    if (!derived.valid)
+        return false;
+    const Vec3 origin{mouse.rayOrigin[0], mouse.rayOrigin[1], mouse.rayOrigin[2]};
+    const Vec3 direction{mouse.rayDir[0], mouse.rayDir[1], mouse.rayDir[2]};
+    ++m_stats.mousePickTests;
+    // Broad phase: the world axis-aligned box rejects before any local math.
+    float broadHit = 0.0F;
+    if (!RayBox(origin, direction, derived.minimum, derived.maximum, broadHit)) {
+        ++m_stats.mousePickBroadReject;
+        return false;
+    }
+    // Narrow phase: the ray in the object's local shape space.
+    const Transform& transform = object.transform;
+    if (std::abs(transform.scale.x) < 1.0e-6F || std::abs(transform.scale.y) < 1.0e-6F ||
+        std::abs(transform.scale.z) < 1.0e-6F)
+        return false;
+    Vec3 localOrigin = InverseRotate(
+        derived.rotation, {origin.x - transform.position.x, origin.y - transform.position.y,
+                           origin.z - transform.position.z});
+    Vec3 localDirection = InverseRotate(derived.rotation, direction);
+    localOrigin.x /= transform.scale.x;
+    localOrigin.y /= transform.scale.y;
+    localOrigin.z /= transform.scale.z;
+    localDirection.x /= transform.scale.x;
+    localDirection.y /= transform.scale.y;
+    localDirection.z /= transform.scale.z;
+    float localHit = 0.0F;
+    Vec3 minimum{};
+    Vec3 maximum{};
+    bool hit = false;
+    switch (object.type) {
+    case ObjectType::Cube:
+    case ObjectType::Plane:
+    case ObjectType::Model:
+        hit = LocalBounds(object, context.bounds, minimum, maximum) &&
+            RayBox(localOrigin, localDirection, minimum, maximum, localHit);
+        break;
+    case ObjectType::Sphere:
+        hit = RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F, localHit);
+        break;
+    case ObjectType::Cylinder:
+        hit = RayCylinder(localOrigin, localDirection, localHit);
+        break;
+    case ObjectType::Capsule:
+        hit = RayCapsule(localOrigin, localDirection, localHit);
+        break;
+    case ObjectType::DirectionalLight:
+    case ObjectType::Count:
+        return false;
+    }
+    if (!hit)
+        return false;
+    // Hit point back in world space; the distance is its projection on the
+    // world direction (the local ray was denormalized by the scale).
+    const Vec3 localPoint{localOrigin.x + localDirection.x * localHit,
+                          localOrigin.y + localDirection.y * localHit,
+                          localOrigin.z + localDirection.z * localHit};
+    const Vec3 worldPoint =
+        RotateVector(derived.rotation, {localPoint.x * transform.scale.x,
+                                       localPoint.y * transform.scale.y,
+                                       localPoint.z * transform.scale.z});
+    const Vec3 offset{worldPoint.x + transform.position.x - origin.x,
+                      worldPoint.y + transform.position.y - origin.y,
+                      worldPoint.z + transform.position.z - origin.z};
+    distance = offset.x * direction.x + offset.y * direction.y + offset.z * direction.z;
+    return distance >= 0.0F;
+}
+
+std::uint32_t EventRuntime::HoverSlotFor(const std::uint32_t objectIndex) const
+{
+    for (std::size_t slot = 0; slot < m_hoverObjects.size(); ++slot) {
+        if (m_hoverObjects[slot] == objectIndex)
+            return static_cast<std::uint32_t>(slot);
+    }
+    return kNoObjectIndex;
+}
+
+bool EventRuntime::HoveredObject(const std::uint32_t objectIndex, const std::uint8_t mode) const
+{
+    if (objectIndex == kNoObjectIndex)
+        return false;
+    if (mode == 0)
+        return m_topmostObject == objectIndex;
+    const std::uint32_t slot = HoverSlotFor(objectIndex);
+    return slot != kNoObjectIndex && m_hoverHits[slot] != 0;
+}
+
+void EventRuntime::UpdateMouseHover(TickContext& context)
+{
+    const MouseSnapshot& mouse = context.input->mouse;
+    if (m_hoverFrame == mouse.frame)
+        return; // once per frame: all ticks share the frame counter
+    m_hoverFrame = mouse.frame;
+    ++m_stats.mousePickFrames;
+    const bool valid = mouse.inViewport && mouse.hasRay;
+    for (std::size_t slot = 0; slot < m_hoverObjects.size(); ++slot) {
+        float distance = 0.0F;
+        const bool hit = valid && TestHoverObject(m_hoverObjects[slot], context, distance);
+        m_hoverHits[slot] = hit ? 1 : 0;
+        m_hoverDistances[slot] = distance;
+    }
+    m_topmostObject = kNoObjectIndex;
+    m_topmostDistance = 0.0F;
+    if (valid && (m_sheet.mouse.topMost || m_sheet.mouse.drag)) {
+        for (std::uint32_t index = 0; index < context.scene->Objects().size(); ++index) {
+            float distance = 0.0F;
+            if (!TestHoverObject(index, context, distance))
+                continue;
+            if (m_topmostObject == kNoObjectIndex || distance < m_topmostDistance) {
+                m_topmostObject = index;
+                m_topmostDistance = distance;
+            }
+        }
+    }
+    if (!m_sheet.mouse.drag)
+        return;
+    const auto pressMask = mouse.pressedEdge;
+    if (pressMask != 0 && m_topmostObject != kNoObjectIndex) {
+        for (std::uint8_t bit = 0; bit < kMouseButtonCount; ++bit) {
+            if ((pressMask & (1U << bit)) == 0)
+                continue;
+            m_dragObject = m_topmostObject;
+            m_dragObjectId = context.scene->Objects()[m_topmostObject].id;
+            m_dragButton = static_cast<MouseButton>(bit + 1);
+            break;
+        }
+    }
+    if (m_dragObject != kNoObjectIndex) {
+        const bool buttonDown = (mouse.down & MouseButtonMask(m_dragButton)) != 0;
+        const bool objectGone = m_dragObject >= context.scene->Objects().size() ||
+            context.scene->Objects()[m_dragObject].id != m_dragObjectId;
+        if (!buttonDown || objectGone) {
+            m_dragObject = kNoObjectIndex;
+            m_dragObjectId = 0;
+            m_dragButton = MouseButton::None;
+        }
+    }
+}
+
 void EventRuntime::RollEdgeStates(TickContext& context)
 {
     for (CollisionEdgeState& edge : m_edgeStates) {
         const CompiledCondition& condition = m_sheet.conditions[edge.condition];
+        if (condition.opcode == ConditionOp::MouseOverStarted ||
+            condition.opcode == ConditionOp::MouseOverEnded) {
+            const std::uint8_t current = HoveredObject(condition.object, condition.mode) ? 1 : 0;
+            edge.invalid = 0;
+            // The first tick after Compile has no history: no spurious "started".
+            edge.previous = edge.evaluated ? edge.current : current;
+            edge.current = current;
+            edge.evaluated = true;
+            continue;
+        }
         const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
                                                 condition.mode, context);
         const std::uint8_t current = outcome == PairOutcome::Overlapping ? 1 : 0;
@@ -2527,6 +2818,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
     m_meshPairsThisTick = 0;
+    if (m_sheet.mouse.objectPick)
+        UpdateMouseHover(context);
     if (!m_edgeStates.empty())
         RollEdgeStates(context);
     UpdateMaterialTweens(scene, fixedDelta);

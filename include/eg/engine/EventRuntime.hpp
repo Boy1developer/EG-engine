@@ -70,6 +70,11 @@ enum class ConditionOp : std::uint8_t {
     MouseMoved,
     MouseInViewport,
     MouseOnGround,
+    MouseOverObject, // mode: 0 TopMost, 1 IgnoreOcclusion
+    MouseOverStarted,
+    MouseOverEnded,
+    ObjectClicked,  // button pressed while hovering the object
+    ObjectDragging, // the press started on the object and the button is held
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -131,6 +136,9 @@ struct CompiledCondition {
     std::uint16_t materialProperty = 0; // 1-based registry index
     std::uint8_t slot = 0; // 0 = all slots
     std::uint64_t textHash = 0; // hash of Condition::text ("is exactly")
+    // Mouse hover rows: index into the per-frame hover results (sized at
+    // Compile), 0xffffffff when the row does not use one.
+    std::uint32_t hoverSlot = 0xffffffffU;
 };
 
 struct CompiledAction {
@@ -167,9 +175,10 @@ struct CompiledEvent {
 // keyboard-only sheet costs nothing (no sampling, no ray, no picking).
 struct MouseUsage {
     bool buttons = false;    // button conditions
-    bool motion = false;     // moved / wheel / in viewport
+    bool motion = false;     // moved / wheel / in viewport / mouse values
     bool objectPick = false; // hover / click / drag on objects
     bool ground = false;     // ground position values
+    bool drag = false;       // drag capture needs the topmost object
     bool any() const { return buttons || motion || objectPick || ground; }
 };
 
@@ -208,6 +217,10 @@ struct EventRuntimeStats {
     std::uint64_t resets = 0;
     std::uint64_t tweenUpdates = 0;
     std::uint64_t textureSwaps = 0;
+    // Mouse picking (plain increments, no timing).
+    std::uint64_t mousePickTests = 0;
+    std::uint64_t mousePickBroadReject = 0;
+    std::uint64_t mousePickFrames = 0;
 };
 
 // One slot of the flat pair cache (open addressing, sized at Compile).
@@ -382,6 +395,12 @@ private:
                     TickContext& context, bool& invalid);
     const CollisionMesh* CollisionMeshFor(const SceneObject& object);
     void RollEdgeStates(TickContext& context);
+    // Hover/pick state for the mouse object conditions, refreshed once per
+    // frame (the snapshot carries the latch's frame counter).
+    bool TestHoverObject(std::uint32_t objectIndex, TickContext& context, float& distance);
+    void UpdateMouseHover(TickContext& context);
+    std::uint32_t HoverSlotFor(std::uint32_t objectIndex) const;
+    bool HoveredObject(std::uint32_t objectIndex, std::uint8_t mode) const;
     std::array<CollisionMesh, 3> m_primitiveMeshes; // sphere, capsule, cylinder
     std::uint32_t m_meshPairsThisTick = 0; // per-tick budget counter
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
@@ -415,6 +434,19 @@ private:
     std::uint32_t m_pairCacheMask = 0;
     std::vector<std::uint64_t> m_firedEvents;
     bool m_debugTrace = false;
+    // Mouse picking, sized at Compile: unique objects referenced by hover
+    // rows, their per-frame hit results, and the topmost hit.
+    std::vector<std::uint32_t> m_hoverObjects;
+    std::vector<std::uint8_t> m_hoverHits;
+    std::vector<float> m_hoverDistances;
+    std::uint32_t m_hoverFrame = 0xffffffffU;
+    std::uint32_t m_topmostObject = kNoObjectIndex;
+    float m_topmostDistance = 0.0F;
+    // Drag capture: the object index and id (remapped by id after a
+    // recompile) and the button that started the drag.
+    std::uint32_t m_dragObject = kNoObjectIndex;
+    std::uint64_t m_dragObjectId = 0;
+    MouseButton m_dragButton = MouseButton::None;
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;

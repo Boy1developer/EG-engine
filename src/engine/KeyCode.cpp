@@ -78,6 +78,7 @@ void InputLatch::BeginFrame(const InputSnapshot& sampled)
     for (float& value : mouse.rayDir)
         value = FiniteMouseValue(value);
     m_sampled.mouse = mouse;
+    m_sampled.mouse.frame = ++m_mouseFrame;
 
     m_sampled.down = current.down;
 }

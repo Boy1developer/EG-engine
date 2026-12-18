@@ -10,6 +10,7 @@
 #include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/RayMath.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
@@ -1777,6 +1778,239 @@ void TestMouseExpressions()
         runtime.Tick(scene, 1.0F / 60.0F, noGround);
         Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
               "the ground condition is false for a parallel ray");
+    }
+}
+
+void TestMousePicking()
+{
+    // The ray math now lives in the engine.
+    {
+        float distance = 0.0F;
+        Check(eg::RayBox({0, 0, 10}, {0, 0, -1}, {-0.5F, -0.5F, -0.5F},
+                         {0.5F, 0.5F, 0.5F}, distance) && NearlyEqual(distance, 9.5F),
+              "the engine ray hits the unit box");
+        Check(!eg::RayBox({2, 2, 10}, {0, 0, -1}, {-0.5F, -0.5F, -0.5F},
+                          {0.5F, 0.5F, 0.5F}, distance),
+              "a ray beside the box misses");
+        Check(eg::RaySphere({0, 0, 10}, {0, 0, -1}, {0, 0, 0}, 0.5F, distance) &&
+                  NearlyEqual(distance, 9.5F),
+              "the engine ray hits the unit sphere");
+        Check(eg::RayCylinder({0, 0, 10}, {0, 0, -1}, distance) &&
+                  NearlyEqual(distance, 9.5F),
+              "the engine ray hits the unit cylinder");
+        Check(eg::RayCapsule({0, 0, 10}, {0, 0, -1}, distance) &&
+                  NearlyEqual(distance, 9.5F),
+              "the engine ray hits the unit capsule");
+    }
+
+    const auto hoverTick = [](const bool inViewport) {
+        eg::InputSnapshot input;
+        input.mouse.inViewport = inViewport;
+        input.mouse.hasRay = true;
+        input.mouse.rayOrigin[2] = 10.0F;
+        input.mouse.rayDir[2] = -1.0F;
+        return input;
+    };
+    const auto addHoverRow = [](eg::Scene& scene, const std::uint64_t objectId,
+                                const std::uint8_t mode) {
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::MouseOverObject;
+        fixture.condition->objectId = objectId;
+        fixture.condition->mode = mode;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = objectId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+    };
+    const auto makePairScene = [&](eg::Scene& scene, const std::uint8_t mode,
+                                   std::uint64_t& nearId, std::uint64_t& farId) {
+        nearId = scene.AddObject(eg::ObjectType::Cube).id;
+        farId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(farId)->transform.position = {0.0F, 0.0F, -5.0F};
+        addHoverRow(scene, nearId, mode);
+        addHoverRow(scene, farId, mode);
+    };
+    {
+        eg::Scene scene;
+        std::uint64_t nearId = 0;
+        std::uint64_t farId = 0;
+        makePairScene(scene, 0, nearId, farId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 1.0F) &&
+                  NearlyEqual(scene.FindObject(farId)->transform.position.y, 0.0F),
+              "topmost hover only matches the nearest object");
+    }
+    {
+        eg::Scene scene;
+        std::uint64_t nearId = 0;
+        std::uint64_t farId = 0;
+        makePairScene(scene, 1, nearId, farId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 1.0F) &&
+                  NearlyEqual(scene.FindObject(farId)->transform.position.y, 1.0F),
+              "ignore-occlusion hover matches both objects");
+    }
+    {
+        // Started/Ended edge states roll once per tick even when an earlier
+        // event short-circuits.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture blocker = AddEventFixture(scene);
+        blocker.condition->kind = eg::ConditionKind::KeyPressed;
+        blocker.condition->key = eg::KeyCode::W;
+        blocker.action->kind = eg::ActionKind::ObjectNumber;
+        blocker.action->objectId = cubeId;
+        blocker.action->property = eg::ObjectProperty::PositionX;
+        blocker.action->modify = eg::ModifyOp::Add;
+        blocker.action->args = {"100"};
+        const EventFixture started = AddEventFixture(scene);
+        started.condition->kind = eg::ConditionKind::MouseOverStarted;
+        started.condition->objectId = cubeId;
+        started.action->kind = eg::ActionKind::ObjectNumber;
+        started.action->objectId = cubeId;
+        started.action->property = eg::ObjectProperty::PositionY;
+        started.action->modify = eg::ModifyOp::Add;
+        started.action->args = {"1"};
+        const EventFixture ended = AddEventFixture(scene);
+        ended.condition->kind = eg::ConditionKind::MouseOverEnded;
+        ended.condition->objectId = cubeId;
+        ended.action->kind = eg::ActionKind::ObjectNumber;
+        ended.action->objectId = cubeId;
+        ended.action->property = eg::ObjectProperty::PositionZ;
+        ended.action->modify = eg::ModifyOp::Add;
+        ended.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 0.0F),
+              "the first tick has no hover history");
+        input = hoverTick(false);
+        input.mouse.frame = 2;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "leaving the object ends the hover even after a blocking event");
+        input = hoverTick(true);
+        input.mouse.frame = 3;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "hovering again starts it");
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "the blocking event never ran");
+    }
+    {
+        // Drag: capture survives leaving the object and clears on release;
+        // deleting the object mid-drag is safe.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture drag = AddEventFixture(scene);
+        drag.condition->kind = eg::ConditionKind::ObjectDragging;
+        drag.condition->objectId = cubeId;
+        drag.condition->button = eg::MouseButton::Left;
+        drag.action->kind = eg::ActionKind::ObjectNumber;
+        drag.action->objectId = cubeId;
+        drag.action->property = eg::ObjectProperty::PositionZ;
+        drag.action->modify = eg::ModifyOp::Add;
+        drag.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 1.0F),
+              "a press on the object starts the drag");
+        input = hoverTick(false); // the cursor left the object
+        input.mouse.frame = 2;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 2.0F),
+              "the drag keeps going after leaving the object");
+        input = eg::InputSnapshot{};
+        input.mouse.frame = 3;
+        input.mouse.releasedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.z, 2.0F),
+              "releasing the button ends the drag");
+        input = hoverTick(true);
+        input.mouse.frame = 4;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        scene.RemoveObject(cubeId);
+        input = eg::InputSnapshot{};
+        input.mouse.frame = 5;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.Sheet().conditions[0].opcode == eg::ConditionOp::AlwaysFalse,
+              "the row of a deleted dragged object becomes always false");
+    }
+    {
+        // One frame with eight ticks runs one pick.
+        eg::Scene scene;
+        std::uint64_t nearId = 0;
+        std::uint64_t farId = 0;
+        makePairScene(scene, 0, nearId, farId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 7;
+        for (int tick = 0; tick < 8; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.Stats().mousePickFrames == 1,
+              "eight ticks of one frame run one pick");
+    }
+    {
+        // A sheet without mouse rows does no picking.
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(runtime.Stats().mousePickTests == 0,
+              "a sheet without mouse rows does no picking");
+    }
+    {
+        // The same snapshot sequence gives the same result twice.
+        const auto run = [&]() {
+            eg::Scene scene;
+            std::uint64_t nearId = 0;
+            std::uint64_t farId = 0;
+            makePairScene(scene, 0, nearId, farId);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            for (std::uint32_t frame = 1; frame <= 5; ++frame) {
+                eg::InputSnapshot input = hoverTick(frame % 2 == 1);
+                input.mouse.frame = frame;
+                runtime.Tick(scene, 1.0F / 60.0F, input);
+            }
+            return std::pair{scene.FindObject(nearId)->transform.position.y,
+                             runtime.Stats().mousePickTests};
+        };
+        const auto first = run();
+        const auto second = run();
+        Check(NearlyEqual(first.first, second.first) && first.second == second.second,
+              "the same snapshot sequence gives the same result");
     }
 }
 
@@ -4418,6 +4652,7 @@ int main()
     TestMouseLatch();
     TestEventRuntime();
     TestMouseConditions();
+    TestMousePicking();
     TestAngleActions();
     TestAngleConditions();
     TestEventHistory();

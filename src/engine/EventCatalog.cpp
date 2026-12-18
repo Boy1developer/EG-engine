@@ -49,7 +49,9 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "object_opacity_fading", "any_mouse_button_pressed",
                         "any_mouse_button_released", "mouse_button_just_pressed",
                         "mouse_button_pressed", "mouse_button_released", "mouse_wheel",
-                        "mouse_moved", "mouse_in_viewport", "mouse_on_ground"};
+                        "mouse_moved", "mouse_in_viewport", "mouse_on_ground",
+                        "mouse_over_object", "mouse_over_started", "mouse_over_ended",
+                        "object_clicked", "object_dragging"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -445,6 +447,24 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
     case ConditionKind::MouseMoved: sentence += "Mouse moved"; break;
     case ConditionKind::MouseInViewport: sentence += "Mouse is in the viewport"; break;
     case ConditionKind::MouseOnGround: sentence += "Mouse is over the ground plane"; break;
+    case ConditionKind::MouseOverObject:
+        sentence += "Mouse is over " + ObjectName(scene, condition.objectId) +
+            (condition.mode == 0 ? " (topmost)" : " (ignoring occlusion)");
+        break;
+    case ConditionKind::MouseOverStarted:
+        sentence += "Mouse started hovering " + ObjectName(scene, condition.objectId);
+        break;
+    case ConditionKind::MouseOverEnded:
+        sentence += "Mouse stopped hovering " + ObjectName(scene, condition.objectId);
+        break;
+    case ConditionKind::ObjectClicked:
+        sentence += ObjectName(scene, condition.objectId) + " was clicked with the " +
+            std::string(ToString(condition.button)) + " mouse button";
+        break;
+    case ConditionKind::ObjectDragging:
+        sentence += ObjectName(scene, condition.objectId) + " is dragged with the " +
+            std::string(ToString(condition.button)) + " mouse button";
+        break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;
