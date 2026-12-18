@@ -290,4 +290,56 @@ inline bool ReadMaterialTexture(const MaterialPropertyInfo& property,
     return true;
 }
 
+// Calls visit(actualSlot) for every slot a row targets: 0 is the single
+// material of a primitive or slot-less model, k is model slot k-1.
+template <typename Visit>
+inline bool ForEachTargetSlot(const SceneObject& object, const std::uint8_t slot, Visit visit)
+{
+    if (object.type == ObjectType::DirectionalLight)
+        return false;
+    if (object.type != ObjectType::Model || object.materialSlots.empty()) {
+        if (slot > 1)
+            return false;
+        visit(std::uint8_t{0});
+        return true;
+    }
+    if (slot == 0) {
+        for (std::size_t index = 0; index < object.materialSlots.size(); ++index)
+            visit(static_cast<std::uint8_t>(index + 1));
+        return true;
+    }
+    if (slot - 1 >= object.materialSlots.size())
+        return false;
+    visit(slot);
+    return true;
+}
+
+inline Material* MaterialForSlot(SceneObject& object, const std::uint8_t actualSlot)
+{
+    if (object.type != ObjectType::Model || object.materialSlots.empty())
+        return actualSlot == 0 ? &object.material : nullptr;
+    return actualSlot >= 1 && actualSlot - 1 < object.materialSlots.size()
+        ? &object.materialSlots[actualSlot - 1]
+        : nullptr;
+}
+
+inline const Material* MaterialForSlot(const SceneObject& object, const std::uint8_t actualSlot)
+{
+    if (object.type != ObjectType::Model || object.materialSlots.empty())
+        return actualSlot == 0 ? &object.material : nullptr;
+    return actualSlot >= 1 && actualSlot - 1 < object.materialSlots.size()
+        ? &object.materialSlots[actualSlot - 1]
+        : nullptr;
+}
+
+// Applies write(material, actualSlot) to every targeted slot independently.
+template <typename Write>
+inline bool ForEachMaterialSlot(SceneObject& object, const std::uint8_t slot, Write write)
+{
+    return ForEachTargetSlot(object, slot, [&object, &write](const std::uint8_t actualSlot) {
+        if (Material* material = MaterialForSlot(object, actualSlot))
+            write(*material, actualSlot);
+    });
+}
+
 } // namespace eg

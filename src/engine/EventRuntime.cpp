@@ -99,6 +99,46 @@ bool FiniteVec3(const Vec3& value)
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
+// Restores one registry property from a Compile-time snapshot. Returns true
+// when the value actually changed. Texture assigns stay inside the capacity
+// the field already has, so no allocation happens in Tick.
+bool RestoreMaterialProperty(Material& material, const MaterialPropertyInfo& property,
+                             const Material& snapshot)
+{
+    switch (property.type) {
+    case MaterialPropertyType::Number:
+        if (material.*property.number == snapshot.*property.number)
+            return false;
+        material.*property.number = snapshot.*property.number;
+        return true;
+    case MaterialPropertyType::Color: {
+        const Vec3 current = material.*property.color;
+        const Vec3 saved = snapshot.*property.color;
+        if (current.x == saved.x && current.y == saved.y && current.z == saved.z)
+            return false;
+        material.*property.color = saved;
+        return true;
+    }
+    case MaterialPropertyType::Choice:
+    case MaterialPropertyType::Channel:
+        if (property.intGetter(material) == property.intGetter(snapshot))
+            return false;
+        property.intSetter(material, property.intGetter(snapshot));
+        return true;
+    case MaterialPropertyType::Bool:
+        if (material.*property.boolean == snapshot.*property.boolean)
+            return false;
+        material.*property.boolean = snapshot.*property.boolean;
+        return true;
+    case MaterialPropertyType::Texture:
+        if (material.*property.texture == snapshot.*property.texture)
+            return false;
+        material.*property.texture.assign(snapshot.*property.texture);
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void EventRuntime::Start(const Scene& scene, const EventRuntimeSettings& settings)
@@ -120,6 +160,10 @@ void EventRuntime::Stop()
     m_conditionLogged.clear();
     m_pairCache.clear();
     m_edgeStates.clear();
+    m_promotions.clear();
+    m_pendingPromotions.clear();
+    m_resetSnapshots.clear();
+    m_promotionMask = 0;
     m_pairCacheMask = 0;
     m_stats = EventRuntimeStats{};
     m_firedEvents.clear();
@@ -149,6 +193,8 @@ void EventRuntime::Compile(const Scene& scene)
     m_sheet = CompiledSheet{};
     m_sheet.sceneRevision = scene.StructureRevision();
     m_droppedRows = 0;
+    m_resetSnapshots.clear();
+    m_pendingPromotions.clear();
     m_derived.Reset(scene.Objects().size());
 
     for (const Event& event : scene.Events().events) {
@@ -229,6 +275,87 @@ void EventRuntime::Compile(const Scene& scene)
     }
     m_firedEvents.clear();
     m_firedEvents.reserve(m_sheet.events.size());
+    CompileMaterialPromotions();
+}
+
+void EventRuntime::CompileMaterialPromotions()
+{
+    std::size_t size = 4;
+    while (size < m_pendingPromotions.size() * 2)
+        size *= 2;
+    m_promotions.assign(size, MaterialPromotion{});
+    m_promotionMask = static_cast<std::uint32_t>(size - 1);
+    for (const auto& [object, slot] : m_pendingPromotions)
+        InsertPromotion(object, slot);
+    m_pendingPromotions.clear();
+}
+
+void EventRuntime::InsertPromotion(const std::uint32_t object, const std::uint8_t slot)
+{
+    if (m_promotions.empty())
+        return;
+    std::uint32_t index =
+        ((object * 0x9e3779b1U) ^ (static_cast<std::uint32_t>(slot) * 0x85ebca77U)) &
+        m_promotionMask;
+    for (std::size_t probe = 0; probe < m_promotions.size(); ++probe) {
+        MaterialPromotion& entry = m_promotions[index];
+        if (entry.object == kNoObjectIndex) {
+            entry.object = object;
+            entry.slot = slot;
+            return;
+        }
+        if (entry.object == object && entry.slot == slot)
+            return;
+        index = (index + 1) & m_promotionMask;
+    }
+}
+
+EventRuntime::MaterialPromotion* EventRuntime::FindPromotion(const std::uint32_t object,
+                                                             const std::uint8_t slot)
+{
+    if (m_promotions.empty())
+        return nullptr;
+    std::uint32_t index =
+        ((object * 0x9e3779b1U) ^ (static_cast<std::uint32_t>(slot) * 0x85ebca77U)) &
+        m_promotionMask;
+    for (std::size_t probe = 0; probe < m_promotions.size(); ++probe) {
+        MaterialPromotion& entry = m_promotions[index];
+        if (entry.object == kNoObjectIndex)
+            return nullptr;
+        if (entry.object == object && entry.slot == slot)
+            return &entry;
+        index = (index + 1) & m_promotionMask;
+    }
+    return nullptr;
+}
+
+void EventRuntime::PromoteOpacity(const std::uint32_t object, const std::uint8_t slot,
+                                  Material& material)
+{
+    MaterialPromotion* promotion = FindPromotion(object, slot);
+    if (promotion == nullptr || promotion->promoted)
+        return;
+    if (material.surfaceType != SurfaceType::Opaque)
+        return;
+    promotion->originalSurface = static_cast<std::uint8_t>(material.surfaceType);
+    promotion->promoted = true;
+    material.surfaceType = SurfaceType::Fade;
+}
+
+void EventRuntime::ClearPromotion(const std::uint32_t object, const std::uint8_t slot)
+{
+    if (MaterialPromotion* promotion = FindPromotion(object, slot))
+        promotion->promoted = false;
+}
+
+void EventRuntime::RestorePromotion(const std::uint32_t object, const std::uint8_t slot,
+                                    Material& material)
+{
+    MaterialPromotion* promotion = FindPromotion(object, slot);
+    if (promotion == nullptr || !promotion->promoted)
+        return;
+    material.surfaceType = static_cast<SurfaceType>(promotion->originalSurface);
+    promotion->promoted = false;
 }
 
 bool EventRuntime::CompileCondition(const Condition& condition, const Scene& scene)
@@ -485,12 +612,68 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
         break;
     case ActionKind::SetMaterialNumber:
     case ActionKind::SetMaterialColor:
-    case ActionKind::SetMaterialChoice:
+    case ActionKind::SetMaterialChoice: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr)
+            return true; // invalid row: the runtime skips it
+        compiled.opcode = action.kind == ActionKind::SetMaterialNumber
+            ? ActionOp::SetMaterialNumber
+            : action.kind == ActionKind::SetMaterialColor ? ActionOp::SetMaterialColor
+                                                          : ActionOp::SetMaterialChoice;
+        compiled.materialProperty = action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.mode = action.mode;
+        argumentCount = action.kind == ActionKind::SetMaterialColor
+            ? 3
+            : action.kind == ActionKind::SetMaterialNumber ? 1 : 0;
+        // Rows that can change the surface reserve their promotion entries.
+        if (property->target == MaterialTarget::Material &&
+            (property->id == "opacity" || property->id == "surfaceType")) {
+            ForEachTargetSlot(scene.Objects()[compiled.object],
+                              action.slot, [this, &compiled](const std::uint8_t actualSlot) {
+                                  m_pendingPromotions.emplace_back(compiled.object, actualSlot);
+                              });
+        }
+        break;
+    }
+    case ActionKind::ResetMaterialProperty: {
+        compiled.opcode = ActionOp::ResetMaterialProperty;
+        compiled.materialProperty = action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.resetBegin = static_cast<std::uint32_t>(m_resetSnapshots.size());
+        const SceneObject& target = scene.Objects()[compiled.object];
+        // One object-level snapshot (shadow flags) per reset row.
+        MaterialResetSnapshot objectSnapshot;
+        objectSnapshot.slot = 0;
+        objectSnapshot.castShadow = target.castShadow;
+        objectSnapshot.receiveShadow = target.receiveShadow;
+        m_resetSnapshots.push_back(std::move(objectSnapshot));
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->target == MaterialTarget::Material) {
+            const bool touchesSurface = property == nullptr || property->id == "opacity" ||
+                property->id == "surfaceType";
+            ForEachTargetSlot(target, action.slot, [this, &compiled, &target,
+                                                    touchesSurface](
+                                                       const std::uint8_t actualSlot) {
+                if (touchesSurface)
+                    m_pendingPromotions.emplace_back(compiled.object, actualSlot);
+                const Material* material = MaterialForSlot(target, actualSlot);
+                if (material == nullptr)
+                    return;
+                MaterialResetSnapshot snapshot;
+                snapshot.material = *material;
+                snapshot.slot = actualSlot;
+                m_resetSnapshots.push_back(std::move(snapshot));
+            });
+        }
+        compiled.resetCount =
+            static_cast<std::uint32_t>(m_resetSnapshots.size()) - compiled.resetBegin;
+        break;
+    }
     case ActionKind::SetMaterialTexture:
     case ActionKind::TweenMaterialNumber:
     case ActionKind::TweenMaterialColor:
-    case ActionKind::ResetMaterialProperty:
-        // The material runtime steps compile these for real.
+        // Texture swaps and the tween table arrive in their own steps.
         return true;
     default: return false;
     }
@@ -1365,6 +1548,236 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         }
         invalidate();
         break;
+    }
+    case ActionOp::SetMaterialNumber: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->number == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const float value = argument(0);
+        if (!std::isfinite(value)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon)) {
+            skip(EventLogKind::DivideByZero);
+            return;
+        }
+        const bool separateMapScalar =
+            property->id == "roughness" || property->id == "metallic";
+        const bool opacity = property->id == "opacity";
+        bool wrote = false;
+        bool clamped = false;
+        bool mapBlocked = false;
+        bool nonFinite = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                if (separateMapScalar && (!material.roughnessMap.empty() ||
+                                          !material.metallicMap.empty() ||
+                                          !material.aoMap.empty())) {
+                    mapBlocked = true;
+                    return;
+                }
+                const float current = material.*property->number;
+                float result = ApplyModify(current, action.modify, value);
+                if (!std::isfinite(result)) {
+                    nonFinite = true;
+                    return;
+                }
+                if (result < property->minimum || result > property->maximum) {
+                    result = SafeClamp(result, property->minimum, property->maximum);
+                    clamped = true;
+                }
+                if (result == current)
+                    return; // no-op write
+                material.*property->number = result;
+                if (opacity)
+                    PromoteOpacity(action.object, actualSlot, material);
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (mapBlocked) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (nonFinite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        if (clamped) {
+            ++m_stats.clampedWrites;
+            skip(EventLogKind::OutOfRange);
+        }
+        return;
+    }
+    case ActionOp::SetMaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->color == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 value{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(value)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (action.modify == ModifyOp::Divide &&
+            (!(std::abs(value.x) >= kDivisionEpsilon) ||
+             !(std::abs(value.y) >= kDivisionEpsilon) ||
+             !(std::abs(value.z) >= kDivisionEpsilon))) {
+            skip(EventLogKind::DivideByZero);
+            return;
+        }
+        bool wrote = false;
+        bool clamped = false;
+        bool nonFinite = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t) {
+                const Vec3 current = material.*property->color;
+                const Vec3 result{ApplyModify(current.x, action.modify, value.x),
+                                  ApplyModify(current.y, action.modify, value.y),
+                                  ApplyModify(current.z, action.modify, value.z)};
+                if (!FiniteVec3(result)) {
+                    nonFinite = true;
+                    return;
+                }
+                const Vec3 bounded{SafeClamp(result.x, property->minimum, property->maximum),
+                                   SafeClamp(result.y, property->minimum, property->maximum),
+                                   SafeClamp(result.z, property->minimum, property->maximum)};
+                if (bounded.x != result.x || bounded.y != result.y || bounded.z != result.z)
+                    clamped = true;
+                if (bounded.x == current.x && bounded.y == current.y &&
+                    bounded.z == current.z)
+                    return;
+                material.*property->color = bounded;
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (nonFinite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        if (clamped) {
+            ++m_stats.clampedWrites;
+            skip(EventLogKind::OutOfRange);
+        }
+        return;
+    }
+    case ActionOp::SetMaterialChoice: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (property->target == MaterialTarget::Object) {
+            bool& flag = object.*property->objectBoolean;
+            const bool target = action.mode != 0;
+            if (flag == target) {
+                ++m_stats.skippedWrites;
+                return;
+            }
+            flag = target;
+            ++m_stats.materialWrites;
+            return;
+        }
+        // A row from a hand-edited file may hold an impossible mode: never
+        // write a material value the serializer would reject.
+        if (!MaterialChoiceModeValid(*property, action.mode)) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const int value = MaterialChoiceValue(*property, action.mode);
+        bool wrote = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                if (property->type == MaterialPropertyType::Bool) {
+                    bool& flag = material.*property->boolean;
+                    const bool target = value != 0;
+                    if (flag == target)
+                        return;
+                    flag = target;
+                } else {
+                    if (property->intGetter(material) == value)
+                        return;
+                    property->intSetter(material, value);
+                }
+                if (property->id == "surfaceType")
+                    ClearPromotion(action.object, actualSlot);
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        return;
+    }
+    case ActionOp::ResetMaterialProperty: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (action.materialProperty != 0 && property == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        bool changed = false;
+        for (std::uint32_t index = action.resetBegin;
+             index < action.resetBegin + action.resetCount; ++index) {
+            const MaterialResetSnapshot& snapshot = m_resetSnapshots[index];
+            if (snapshot.slot == 0) {
+                if (property == nullptr || property->id == "castShadow") {
+                    if (object.castShadow != snapshot.castShadow) {
+                        object.castShadow = snapshot.castShadow;
+                        changed = true;
+                    }
+                }
+                if (property == nullptr || property->id == "receiveShadow") {
+                    if (object.receiveShadow != snapshot.receiveShadow) {
+                        object.receiveShadow = snapshot.receiveShadow;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            Material* material = MaterialForSlot(object, snapshot.slot);
+            if (material == nullptr)
+                continue;
+            if (property == nullptr) {
+                for (const MaterialPropertyInfo& info : MaterialProperties()) {
+                    if (info.target != MaterialTarget::Material)
+                        continue;
+                    changed = RestoreMaterialProperty(*material, info, snapshot.material) ||
+                        changed;
+                }
+                RestorePromotion(action.object, snapshot.slot, *material);
+            } else if (property->target == MaterialTarget::Material) {
+                changed =
+                    RestoreMaterialProperty(*material, *property, snapshot.material) || changed;
+                if (property->id == "opacity" || property->id == "surfaceType")
+                    RestorePromotion(action.object, snapshot.slot, *material);
+            }
+        }
+        if (changed)
+            ++m_stats.resets;
+        else
+            ++m_stats.skippedWrites;
+        return;
     }
     default: break;
     }

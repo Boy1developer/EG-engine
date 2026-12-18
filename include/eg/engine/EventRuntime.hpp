@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace eg {
@@ -79,6 +80,10 @@ enum class ActionOp : std::uint8_t {
     LookAtObject,
     LookAtPosition,
     RotateTowardAngle,
+    SetMaterialNumber,
+    SetMaterialColor,
+    SetMaterialChoice,
+    ResetMaterialProperty,
     Count,
 };
 
@@ -125,6 +130,13 @@ struct CompiledAction {
     ObjectProperty property = ObjectProperty::PositionX;
     ModifyOp modify = ModifyOp::Set;
     std::uint8_t localAxis = 0;
+    // Material rows: resolved registry entry, slot and mode; reset actions own
+    // a range of snapshots taken at Compile.
+    std::uint16_t materialProperty = 0; // 1-based registry index
+    std::uint8_t slot = 0; // 0 = all slots
+    std::uint8_t mode = 0; // choice value / tween easing
+    std::uint32_t resetBegin = 0;
+    std::uint32_t resetCount = 0;
 };
 
 struct CompiledEvent {
@@ -161,6 +173,11 @@ struct EventRuntimeStats {
     std::uint64_t triangleTests = 0;
     std::uint64_t cacheHits = 0;
     std::uint64_t budgetSkips = 0;
+    // Material activity counters (plain increments, no timing).
+    std::uint64_t materialWrites = 0;
+    std::uint64_t clampedWrites = 0;
+    std::uint64_t skippedWrites = 0;
+    std::uint64_t resets = 0;
 };
 
 // One slot of the flat pair cache (open addressing, sized at Compile).
@@ -221,6 +238,32 @@ public:
 private:
     enum class PairOutcome : std::uint8_t { Invalid, Separated, Overlapping };
 
+    // Promotion: a slot whose Opaque surface switched to Fade because opacity
+    // was written. Open addressing, sized at Compile; empty entries have
+    // object == kNoObjectIndex.
+    struct MaterialPromotion {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint8_t slot = 0;
+        std::uint8_t originalSurface = 0;
+        bool promoted = false;
+    };
+
+    // One snapshot for reset actions: slot 0 holds the object shadow flags,
+    // slot k holds material slot k-1 (slot 0 for a single material).
+    struct MaterialResetSnapshot {
+        Material material;
+        std::uint8_t slot = 0;
+        bool castShadow = false;
+        bool receiveShadow = false;
+    };
+
+    void CompileMaterialPromotions();
+    void InsertPromotion(std::uint32_t object, std::uint8_t slot);
+    MaterialPromotion* FindPromotion(std::uint32_t object, std::uint8_t slot);
+    void PromoteOpacity(std::uint32_t object, std::uint8_t slot, Material& material);
+    void ClearPromotion(std::uint32_t object, std::uint8_t slot);
+    void RestorePromotion(std::uint32_t object, std::uint8_t slot, Material& material);
+
     void Compile(const Scene& scene);
     bool CompileCondition(const Condition& condition, const Scene& scene);
     bool CompileAction(const Action& action, const Scene& scene);
@@ -250,6 +293,10 @@ private:
     std::vector<bool> m_conditionLogged;
     std::vector<CollisionCacheEntry> m_pairCache;
     std::vector<CollisionEdgeState> m_edgeStates;
+    std::vector<MaterialPromotion> m_promotions;
+    std::uint32_t m_promotionMask = 0;
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> m_pendingPromotions;
+    std::vector<MaterialResetSnapshot> m_resetSnapshots;
     EventRuntimeStats m_stats;
     std::uint32_t m_pairCacheMask = 0;
     std::vector<std::uint64_t> m_firedEvents;

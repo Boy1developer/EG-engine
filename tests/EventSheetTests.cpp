@@ -3031,6 +3031,385 @@ void TestMaterialConditions()
     }
 }
 
+// Adds one event with a single material action, runs it for the given number
+// of fixed ticks and returns the runtime stats.
+eg::EventRuntimeStats RunMaterialAction(eg::Scene& scene, const eg::ActionKind kind,
+                                        const std::string_view property,
+                                        const eg::ModifyOp modify, const std::uint8_t mode,
+                                        const std::string& text, const std::uint64_t objectId,
+                                        const std::uint8_t slot, std::vector<std::string> args,
+                                        std::vector<eg::EventLogEntry>& logs,
+                                        const int ticks = 1)
+{
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = kind;
+    action->materialProperty = eg::MaterialPropertyIndex(property);
+    action->modify = modify;
+    action->mode = mode;
+    action->text = text;
+    action->objectId = objectId;
+    action->slot = slot;
+    action->args = std::move(args);
+    eg::EventRuntimeSettings settings;
+    settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+        static_cast<std::vector<eg::EventLogEntry>*>(context)->push_back(entry);
+    };
+    settings.logContext = &logs;
+    eg::EventRuntime runtime;
+    runtime.Start(scene, settings);
+    for (int tick = 0; tick < ticks; ++tick)
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    return runtime.Stats();
+}
+
+void TestMaterialWrites()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        std::vector<eg::EventLogEntry> logs;
+        const eg::EventRuntimeStats stats =
+            RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                              eg::ModifyOp::Set, 0, "", cubeId, 0, {"0.25"}, logs);
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.25F),
+              "a set action writes the material number");
+        Check(stats.materialWrites == 1 && logs.empty(), "the write is counted and quiet");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        std::vector<eg::EventLogEntry> logs;
+        // 0.5 + 0.75 clamps to 1; on the second tick it clamps to the same
+        // value, so it is a no-op write but still an out-of-range request.
+        const eg::EventRuntimeStats stats =
+            RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                              eg::ModifyOp::Add, 0, "", cubeId, 0, {"0.75"}, logs, 2);
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 1.0F),
+              "an out-of-range result is clamped");
+        Check(stats.clampedWrites == 2 && stats.materialWrites == 1 &&
+                  stats.skippedWrites == 1 && logs.size() == 1 &&
+                  logs[0].kind == eg::EventLogKind::OutOfRange,
+              "the clamp is counted and logged once per row");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                          eg::ModifyOp::Divide, 0, "", cubeId, 0, {"0"}, logs);
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.5F) &&
+                  logs.size() == 1 && logs[0].kind == eg::EventLogKind::DivideByZero,
+              "dividing a material value by zero is skipped and logged");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                          eg::ModifyOp::Set, 0, "", cubeId, 0,
+                          {"obj(" + std::to_string(lightId) + ").Width"}, logs);
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.5F) &&
+                  logs.size() == 1 && logs[0].kind == eg::EventLogKind::NonFiniteResult,
+              "a non-finite material write is skipped and logged");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        std::vector<eg::EventLogEntry> logs;
+        const eg::EventRuntimeStats stats =
+            RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                              eg::ModifyOp::Set, 0, "", cubeId, 0, {"0.5"}, logs);
+        Check(stats.skippedWrites == 1 && stats.materialWrites == 0 && logs.empty(),
+              "writing the current value is a counted no-op");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t modelId = scene.AddObject(eg::ObjectType::Model).id;
+        eg::SceneObject* model = scene.FindObject(modelId);
+        model->materialSlots = {eg::Material{}, eg::Material{}};
+        model->materialSlots[0].roughness = 0.2F;
+        model->materialSlots[1].roughness = 0.8F;
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                          eg::ModifyOp::Add, 0, "", modelId, 0, {"0.1"}, logs);
+        Check(NearlyEqual(model->materialSlots[0].roughness, 0.3F) &&
+                  NearlyEqual(model->materialSlots[1].roughness, 0.9F),
+              "an all-slots write applies to each slot independently");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t modelId = scene.AddObject(eg::ObjectType::Model).id;
+        eg::SceneObject* model = scene.FindObject(modelId);
+        model->materialSlots = {eg::Material{}, eg::Material{}};
+        model->materialSlots[0].roughness = 0.2F;
+        model->materialSlots[1].roughness = 0.8F;
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                          eg::ModifyOp::Set, 0, "", modelId, 2, {"0.4"}, logs);
+        Check(NearlyEqual(model->materialSlots[0].roughness, 0.2F) &&
+                  NearlyEqual(model->materialSlots[1].roughness, 0.4F),
+              "a slot-specific write touches one slot only");
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                          eg::ModifyOp::Set, 0, "", modelId, 5, {"0.4"}, logs);
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::UnsupportedWrite,
+              "a slot past the slot count is skipped and logged");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.roughnessMap = "textures/roughness.png";
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialNumber, "roughness",
+                          eg::ModifyOp::Set, 0, "", cubeId, 0, {"0.1"}, logs);
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.5F) &&
+                  logs.size() == 1 && logs[0].kind == eg::EventLogKind::UnsupportedWrite,
+              "a roughness write is refused while a separate map bakes it");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialChoice, "surfaceType",
+                          eg::ModifyOp::Set, 2, "", cubeId, 0, {}, logs);
+        Check(scene.FindObject(cubeId)->material.surfaceType == eg::SurfaceType::Fade,
+              "a choice action writes the enum value");
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialChoice, "triplanar",
+                          eg::ModifyOp::Set, 1, "", cubeId, 0, {}, logs);
+        Check(scene.FindObject(cubeId)->material.triplanar,
+              "a choice action writes a bool property");
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialChoice, "aoChannel",
+                          eg::ModifyOp::Set, 3, "", cubeId, 0, {}, logs);
+        Check(scene.FindObject(cubeId)->material.aoChannel == 2,
+              "a channel mode is the stored value plus one");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        std::vector<eg::EventLogEntry> logs;
+        RunMaterialAction(scene, eg::ActionKind::SetMaterialChoice, "castShadow",
+                          eg::ModifyOp::Set, 0, "", lightId, 0, {}, logs);
+        Check(!scene.FindObject(lightId)->castShadow,
+              "cast shadow is written on the object, not the material");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.roughness = 0.9F;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* set = scene.Events().AddAction(event->id);
+        set->kind = eg::ActionKind::SetMaterialNumber;
+        set->materialProperty = eg::MaterialPropertyIndex("roughness");
+        set->objectId = cubeId;
+        set->args = {"0.2"};
+        eg::Action* reset = scene.Events().AddAction(event->id);
+        reset->kind = eg::ActionKind::ResetMaterialProperty;
+        reset->materialProperty = eg::MaterialPropertyIndex("roughness");
+        reset->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.9F),
+              "reset restores the value taken at Compile");
+        Check(runtime.Stats().resets == 1, "the reset is counted");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        cube->material.baseColor = {0.1F, 0.2F, 0.3F};
+        cube->material.metallic = 0.7F;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* set = scene.Events().AddAction(event->id);
+        set->kind = eg::ActionKind::SetMaterialColor;
+        set->materialProperty = eg::MaterialPropertyIndex("baseColor");
+        set->objectId = cubeId;
+        set->args = {"1", "1", "1"};
+        eg::Action* setNumber = scene.Events().AddAction(event->id);
+        setNumber->kind = eg::ActionKind::SetMaterialNumber;
+        setNumber->materialProperty = eg::MaterialPropertyIndex("metallic");
+        setNumber->objectId = cubeId;
+        setNumber->args = {"0.1"};
+        eg::Action* reset = scene.Events().AddAction(event->id);
+        reset->kind = eg::ActionKind::ResetMaterialProperty;
+        reset->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(cube->material.baseColor.x == 0.1F && cube->material.baseColor.y == 0.2F &&
+                  cube->material.baseColor.z == 0.3F &&
+                  NearlyEqual(cube->material.metallic, 0.7F),
+              "reset with no property restores every value");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* setOpacity = scene.Events().AddAction(event->id);
+        setOpacity->kind = eg::ActionKind::SetMaterialNumber;
+        setOpacity->materialProperty = eg::MaterialPropertyIndex("opacity");
+        setOpacity->objectId = cubeId;
+        setOpacity->args = {"0.5"};
+        eg::Action* reset = scene.Events().AddAction(event->id);
+        reset->kind = eg::ActionKind::ResetMaterialProperty;
+        reset->materialProperty = eg::MaterialPropertyIndex("opacity");
+        reset->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(cube->material.surfaceType == eg::SurfaceType::Opaque &&
+                  NearlyEqual(cube->material.opacity, 1.0F),
+              "resetting opacity demotes the promoted surface back to opaque");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* setOpacity = scene.Events().AddAction(event->id);
+        setOpacity->kind = eg::ActionKind::SetMaterialNumber;
+        setOpacity->materialProperty = eg::MaterialPropertyIndex("opacity");
+        setOpacity->objectId = cubeId;
+        setOpacity->args = {"0.5"};
+        eg::Action* setSurface = scene.Events().AddAction(event->id);
+        setSurface->kind = eg::ActionKind::SetMaterialChoice;
+        setSurface->materialProperty = eg::MaterialPropertyIndex("surfaceType");
+        setSurface->objectId = cubeId;
+        setSurface->mode = 3;
+        eg::Action* reset = scene.Events().AddAction(event->id);
+        reset->kind = eg::ActionKind::ResetMaterialProperty;
+        reset->materialProperty = eg::MaterialPropertyIndex("opacity");
+        reset->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(cube->material.surfaceType == eg::SurfaceType::Transparent,
+              "an explicit surface type survives an opacity reset");
+    }
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* action = edit.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetMaterialNumber;
+        action->materialProperty = eg::MaterialPropertyIndex("roughness");
+        action->objectId = cubeId;
+        action->args = {"0.1"};
+        const eg::Material before = edit.FindObject(cubeId)->material;
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(NearlyEqual(session.RuntimeScene()->FindObject(cubeId)->material.roughness, 0.1F),
+              "the runtime writes its scene copy");
+        session.Stop();
+        Check(edit.FindObject(cubeId)->material == before,
+              "Stop leaves the edit material untouched");
+    }
+    {
+        // Every registry type goes through random writes; the result must
+        // always be a material the serializer would accept.
+        eg::Scene scene;
+        std::vector<std::uint64_t> ids;
+        for (int index = 0; index < 12; ++index) {
+            eg::SceneObject& object = scene.AddObject(
+                index % 3 == 0 ? eg::ObjectType::Model : eg::ObjectType::Cube);
+            if (object.type == eg::ObjectType::Model)
+                object.materialSlots = {eg::Material{}, eg::Material{}};
+            ids.push_back(object.id);
+        }
+        std::uint32_t state = 0x12345678U;
+        const auto next = [&state]() {
+            state = state * 1664525U + 1013904223U;
+            return state >> 8U;
+        };
+        const std::span<const eg::MaterialPropertyInfo> properties =
+            eg::MaterialProperties();
+        eg::Event* event = scene.Events().AddEvent();
+        for (int index = 0; index < 200; ++index) {
+            const std::size_t propertyIndex =
+                static_cast<std::size_t>(next()) % properties.size();
+            const eg::MaterialPropertyInfo& property = properties[propertyIndex];
+            if (property.type == eg::MaterialPropertyType::Texture)
+                continue;
+            eg::Action* action = scene.Events().AddAction(event->id);
+            action->objectId = ids[static_cast<std::size_t>(next()) % ids.size()];
+            action->materialProperty = static_cast<std::uint16_t>(propertyIndex + 1);
+            action->slot = static_cast<std::uint8_t>(next() % 4U);
+            const std::string value = (next() % 2U) == 0 ? "0.5" : "-2";
+            switch (property.type) {
+            case eg::MaterialPropertyType::Number:
+            case eg::MaterialPropertyType::Color:
+                action->kind = property.type == eg::MaterialPropertyType::Number
+                    ? eg::ActionKind::SetMaterialNumber
+                    : eg::ActionKind::SetMaterialColor;
+                action->modify = static_cast<eg::ModifyOp>(next() % 5U);
+                action->args = property.type == eg::MaterialPropertyType::Number
+                    ? std::vector<std::string>{value}
+                    : std::vector<std::string>{value, value, value};
+                break;
+            case eg::MaterialPropertyType::Choice:
+            case eg::MaterialPropertyType::Bool:
+            case eg::MaterialPropertyType::Channel:
+                action->kind = eg::ActionKind::SetMaterialChoice;
+                action->mode = static_cast<std::uint8_t>(next() % 4U);
+                break;
+            case eg::MaterialPropertyType::Texture:
+                break;
+            }
+        }
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 50; ++tick) {
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            for (const eg::SceneObject& object : scene.Objects()) {
+                Check(eg::IsValidMaterial(object.material),
+                      "a material write keeps the single material valid");
+                for (const eg::Material& slot : object.materialSlots)
+                    Check(eg::IsValidMaterial(slot),
+                          "a material write keeps every slot valid");
+            }
+        }
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* number = scene.Events().AddAction(event->id);
+        number->kind = eg::ActionKind::SetMaterialNumber;
+        number->materialProperty = eg::MaterialPropertyIndex("roughness");
+        number->objectId = cubeId;
+        number->args = {"0.1"};
+        eg::Action* color = scene.Events().AddAction(event->id);
+        color->kind = eg::ActionKind::SetMaterialColor;
+        color->materialProperty = eg::MaterialPropertyIndex("baseColor");
+        color->objectId = cubeId;
+        color->args = {"0.5", "0.5", "0.5"};
+        eg::Action* choice = scene.Events().AddAction(event->id);
+        choice->kind = eg::ActionKind::SetMaterialChoice;
+        choice->materialProperty = eg::MaterialPropertyIndex("surfaceType");
+        choice->mode = 2;
+        choice->objectId = cubeId;
+        eg::Action* reset = scene.Events().AddAction(event->id);
+        reset->kind = eg::ActionKind::ResetMaterialProperty;
+        reset->materialProperty = eg::MaterialPropertyIndex("baseColor");
+        reset->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand material write ticks allocate nothing");
+    }
+}
+
 } // namespace
 
 int main()
@@ -3064,6 +3443,7 @@ int main()
     TestMeshCollisionConditions();
     TestMaterialEventModel();
     TestMaterialConditions();
+    TestMaterialWrites();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";

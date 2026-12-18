@@ -97,4 +97,23 @@ inline bool CheckedWrite(Vec3& target, const Vec3& value)
     return true;
 }
 
+// Applies a modify operator to one value. A divide by zero (or a non-finite
+// quotient) yields NaN so the caller rejects the write instead of storing it.
+inline float ApplyModify(const float current, const ModifyOp modify, const float value)
+{
+    switch (modify) {
+    case ModifyOp::Set: return value;
+    case ModifyOp::Add: return current + value;
+    case ModifyOp::Subtract: return current - value;
+    case ModifyOp::Multiply: return current * value;
+    case ModifyOp::Divide: {
+        float result = 0.0F;
+        return SafeDivide(current, value, result)
+            ? result
+            : std::numeric_limits<float>::quiet_NaN();
+    }
+    default: return current;
+    }
+}
+
 } // namespace eg
