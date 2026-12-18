@@ -10,7 +10,8 @@ namespace eg {
 
 std::string_view ObjectTypeName(const ObjectType type)
 {
-    constexpr std::string_view names[] = {"cube", "capsule", "sphere", "plane", "cylinder", "model"};
+    constexpr std::string_view names[] = {"cube",   "capsule", "sphere", "plane",
+                                          "cylinder", "model",   "directionallight"};
     const auto index = static_cast<std::size_t>(type);
     return index < std::size(names) ? names[index] : std::string_view{};
 }
@@ -48,6 +49,7 @@ SceneObject& Scene::AddObject(const ObjectType type)
     }));
 
     m_objects.push_back(std::move(object));
+    ++m_structureRevision;
     return m_objects.back();
 }
 
@@ -61,15 +63,28 @@ std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
 
 std::uint64_t Scene::FindOrCreateTemplate(const SceneObject& prototype)
 {
+    // Directional lights are scene places, not reusable masters: they must
+    // never enter the Library, or Instantiate could mint extra lights with
+    // their own transforms instead of going through AddDirectionalLight.
+    if (prototype.type == ObjectType::DirectionalLight) return 0;
     if (ObjectTypeName(prototype.type).empty()) return 0;
     const bool isModel = prototype.type == ObjectType::Model;
     const auto found = std::find_if(m_templates.begin(), m_templates.end(),
         [&prototype, isModel](const ObjectTemplate& item) {
             if (item.prototype.type != prototype.type) return false;
-            if (isModel && prototype.modelHash != 0)
-                return item.prototype.modelHash == prototype.modelHash;
-            return item.prototype.material == Material{} &&
-                item.prototype.materialSlots == prototype.materialSlots;
+            if (isModel && prototype.modelHash != 0 &&
+                item.prototype.modelHash != prototype.modelHash)
+                return false;
+            // A master is identified by its settings, not just its type:
+            // same type/hash with different material, slots, rotation or
+            // scale is a different master. (Previously the material check
+            // compared against a default Material, so any customized
+            // prototype silently reused the first default master and its
+            // instances lost the custom material.)
+            return item.prototype.material == prototype.material &&
+                item.prototype.materialSlots == prototype.materialSlots &&
+                item.prototype.transform.rotation == prototype.transform.rotation &&
+                item.prototype.transform.scale == prototype.transform.scale;
         });
     if (found != m_templates.end()) return found->id;
 
@@ -95,6 +110,7 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
 {
     const ObjectTemplate* source = FindTemplate(templateId);
     if (source == nullptr) return 0;
+    if (source->prototype.type == ObjectType::DirectionalLight) return 0;
     const SceneObject prototype = source->prototype;
     SceneObject& added = AddObject(prototype.type);
     const std::uint64_t id = added.id;
@@ -103,9 +119,159 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
     instance.templateId = templateId;
     instance.name = added.name;
     instance.parentId = 0;
-    instance.transform = {};
+    // Spawn at the origin, but keep the master's rotation and scale:
+    // copies must carry the original's settings (previously the whole
+    // transform was reset, so library instances lost size/rotation).
+    instance.transform.position = {};
     *FindObject(id) = std::move(instance);
+    ++m_structureRevision;
     return id;
+}
+
+std::uint64_t Scene::AddDirectionalLight()
+{
+    SceneObject& added = AddObject(ObjectType::DirectionalLight);
+    const std::uint64_t id = added.id;
+    SceneObject* object = FindObject(id);
+    if (object == nullptr)
+        return 0;
+    object->transform.position = {6.0F, 6.0F, 6.0F};
+    object->transform.rotation = EulerDegreesFromDirection(
+        NormalizeOr({-object->transform.position.x, -object->transform.position.y,
+                     -object->transform.position.z},
+                    {-1.0F, -1.0F, -1.0F}));
+    object->transform.scale = {1.0F, 1.0F, 1.0F};
+    object->directionalLight = DirectionalLight{};
+    // AddObject produced "Directionallight N"; spell it as two words while
+    // keeping the uniquified number, so the Objects list reads clearly.
+    constexpr std::string_view prefix = "Directionallight";
+    if (object->name.starts_with(prefix))
+        object->name = "Directional Light" + object->name.substr(prefix.size());
+    ++m_structureRevision;
+    return id;
+}
+
+std::uint64_t Scene::AddHemisphereLight()
+{
+    HemisphereLight light;
+    light.id = m_nextLightId++;
+    // First free name in the "Hemisphere Light", "Hemisphere Light 2", ...
+    // sequence (AddObject-style uniquification without renumbering after
+    // removals).
+    light.name = "Hemisphere Light";
+    std::uint32_t suffix = 2;
+    while (std::any_of(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                       [&light](const HemisphereLight& existing) {
+                           return existing.name == light.name;
+                       })) {
+        light.name = "Hemisphere Light " + std::to_string(suffix++);
+    }
+    const std::uint64_t id = light.id;
+    m_hemisphereLights.push_back(std::move(light));
+    return id;
+}
+
+bool Scene::RemoveHemisphereLight(const std::uint64_t id)
+{
+    const auto found = std::find_if(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                                     [id](const HemisphereLight& light) {
+                                         return light.id == id;
+                                     });
+    if (found == m_hemisphereLights.end())
+        return false;
+    m_hemisphereLights.erase(found);
+    return true;
+}
+
+HemisphereLight* Scene::FindHemisphereLight(const std::uint64_t id)
+{
+    const auto found = std::find_if(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                                     [id](const HemisphereLight& light) {
+                                         return light.id == id;
+                                     });
+    return found == m_hemisphereLights.end() ? nullptr : &*found;
+}
+
+const HemisphereLight* Scene::FindHemisphereLight(const std::uint64_t id) const
+{
+    const auto found = std::find_if(m_hemisphereLights.begin(), m_hemisphereLights.end(),
+                                     [id](const HemisphereLight& light) {
+                                         return light.id == id;
+                                     });
+    return found == m_hemisphereLights.end() ? nullptr : &*found;
+}
+
+bool Scene::ReplaceHemisphereLights(std::vector<HemisphereLight> lights)
+{
+    std::unordered_set<std::uint64_t> ids;
+    std::uint64_t largestId = 0;
+    for (const HemisphereLight& light : lights) {
+        if (light.id == 0 || light.id == std::numeric_limits<std::uint64_t>::max() ||
+            !ids.insert(light.id).second)
+            return false;
+        largestId = (std::max)(largestId, light.id);
+    }
+    m_hemisphereLights = std::move(lights);
+    if (largestId != 0)
+        m_nextLightId = (std::max)(m_nextLightId, largestId + 1);
+    return true;
+}
+
+bool Scene::UpdateTemplateFromObject(const std::uint64_t objectId)
+{
+    const SceneObject* object = FindObject(objectId);
+    if (object == nullptr || object->templateId == 0) return false;
+    ObjectTemplate* master = FindTemplate(object->templateId);
+    if (master == nullptr) return false;
+    // Settings only: position (instances spawn at the origin), name, and
+    // ids stay as they are on the master.
+    master->prototype.type = object->type;
+    master->prototype.material = object->material;
+    master->prototype.materialSlots = object->materialSlots;
+    master->prototype.modelPath = object->modelPath;
+    master->prototype.modelHash = object->modelHash;
+    master->prototype.transform.rotation = object->transform.rotation;
+    master->prototype.transform.scale = object->transform.scale;
+    // Apply the same settings to every other instance of this master, so
+    // existing copies match the original too -- not just future ones.
+    // Each copy keeps its own position and name.
+    for (SceneObject& sibling : m_objects) {
+        if (sibling.id == objectId || sibling.templateId != master->id)
+            continue;
+        sibling.type = master->prototype.type;
+        sibling.material = master->prototype.material;
+        sibling.materialSlots = master->prototype.materialSlots;
+        sibling.modelPath = master->prototype.modelPath;
+        sibling.modelHash = master->prototype.modelHash;
+        sibling.transform.rotation = master->prototype.transform.rotation;
+        sibling.transform.scale = master->prototype.transform.scale;
+    }
+    return true;
+}
+
+bool Scene::SyncTemplateMaterialFromObject(const std::uint64_t objectId)
+{
+    const SceneObject* object = FindObject(objectId);
+    if (object == nullptr || object->templateId == 0) return false;
+    ObjectTemplate* master = FindTemplate(object->templateId);
+    if (master == nullptr) return false;
+    // Material settings only: rotation and scale stay per-instance (the
+    // master prototype keeps its own rotation/scale for new instances).
+    master->prototype.type = object->type;
+    master->prototype.material = object->material;
+    master->prototype.materialSlots = object->materialSlots;
+    master->prototype.modelPath = object->modelPath;
+    master->prototype.modelHash = object->modelHash;
+    for (SceneObject& sibling : m_objects) {
+        if (sibling.id == objectId || sibling.templateId != master->id)
+            continue;
+        sibling.type = master->prototype.type;
+        sibling.material = master->prototype.material;
+        sibling.materialSlots = master->prototype.materialSlots;
+        sibling.modelPath = master->prototype.modelPath;
+        sibling.modelHash = master->prototype.modelHash;
+    }
+    return true;
 }
 
 ObjectTemplate* Scene::FindTemplate(const std::uint64_t templateId)
@@ -130,6 +296,7 @@ bool Scene::ReplaceTemplates(std::vector<ObjectTemplate> templates)
         if (objectTemplate.id == 0 ||
             objectTemplate.id == std::numeric_limits<std::uint64_t>::max() ||
             !ids.insert(objectTemplate.id).second || objectTemplate.name.empty() ||
+            objectTemplate.prototype.type == ObjectType::DirectionalLight ||
             ObjectTypeName(objectTemplate.prototype.type).empty())
             return false;
         largestId = (std::max)(largestId, objectTemplate.id);
@@ -163,6 +330,7 @@ std::uint64_t Scene::DuplicateObject(const std::uint64_t id)
     duplicate.name = std::move(duplicateName);
     duplicate.transform.position = {position.x + 1.0F, position.y, position.z};
     *FindObject(duplicateId) = std::move(duplicate);
+    ++m_structureRevision;
     return duplicateId;
 }
 
@@ -199,6 +367,7 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
     m_nextId = (std::max)(m_nextId, largestId + 1);
     for (std::size_t index = 0; index < std::size(typeCounts); ++index)
         m_objectTypeCounts[index] = (std::max)(m_objectTypeCounts[index], typeCounts[index]);
+    ++m_structureRevision;
     return true;
 }
 
@@ -213,6 +382,7 @@ bool Scene::RemoveObject(const std::uint64_t id)
     for (SceneObject& child : m_objects) {
         if (child.parentId == id) child.parentId = 0;
     }
+    ++m_structureRevision;
     return true;
 }
 
@@ -230,6 +400,7 @@ bool Scene::SetParent(const std::uint64_t id, const std::uint64_t parentId)
         ancestorId = ancestor->parentId;
     }
     object->parentId = parentId;
+    ++m_structureRevision;
     return true;
 }
 

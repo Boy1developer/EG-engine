@@ -1,0 +1,86 @@
+#pragma once
+
+#include <eg/engine/EventSheet.hpp>
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace eg {
+class Scene;
+}
+
+namespace eg::editor {
+
+// Creates or edits one condition/action row. The dialog only prepares the
+// value; EventSheetPanel applies it to the sheet, so undo stays in one place.
+struct EventPickerResult {
+    std::uint64_t eventId = 0;
+    bool condition = true;
+    std::uint64_t rowId = 0; // 0 = new row, otherwise the edited row
+    Condition conditionValue{};
+    Action actionValue{};
+};
+
+// Large modal that builds a condition or action: source choice first
+// (Objects | More conditions/actions), then a breadcrumb page stack, then
+// the parameter editor.
+class EventPickerDialog {
+public:
+    void OpenForNewCondition(std::uint64_t eventId);
+    void OpenForNewAction(std::uint64_t eventId);
+    void OpenForCondition(std::uint64_t eventId, const Condition& condition);
+    void OpenForAction(std::uint64_t eventId, const Action& action);
+    void Close();
+    bool IsOpen() const { return m_open; }
+
+    // Draws the modal; returns a result when the user confirmed.
+    std::optional<EventPickerResult> Draw(Scene& scene);
+
+private:
+    enum class Page { SourceChoice, ObjectList, ObjectItems, GlobalItems, Parameters };
+
+    void Open(std::uint64_t eventId, bool condition, std::uint64_t rowId,
+              const Condition* conditionValue, const Action* actionValue);
+    void OpenParameters(Page parent);
+    void GoBack();
+    void RequestClose();
+    void StartObjectItemCondition(ObjectProperty property, bool distance);
+    void StartObjectItemAction(ObjectProperty property, ActionKind kind);
+    void StartKeyCondition(ConditionKind kind);
+    std::string PageLabel(Page page) const;
+    bool DraftValid(const Scene& scene) const;
+    bool NormalizeDraft(Scene& scene, std::string& error);
+    std::optional<EventPickerResult> Confirm(const Scene& scene);
+
+    void DrawBreadcrumb();
+    void DrawSourceChoice(Scene& scene);
+    void DrawObjectList(Scene& scene);
+    void DrawObjectItems(Scene& scene);
+    std::optional<EventPickerResult> DrawGlobalItems(Scene& scene);
+    std::optional<EventPickerResult> DrawParameters(Scene& scene);
+    void DrawKeyPicker();
+
+    bool m_open = false;
+    bool m_justOpened = false;
+    bool m_condition = true;
+    std::uint64_t m_eventId = 0;
+    std::uint64_t m_editingRowId = 0;
+    Page m_page = Page::SourceChoice;
+    Page m_parametersParent = Page::ObjectItems;
+    std::uint64_t m_objectId = 0;
+    std::string m_objectName;
+    char m_search[128]{};
+    char m_keySearch[64]{};
+    Condition m_conditionDraft{};
+    Action m_actionDraft{};
+    ObjectProperty m_property = ObjectProperty::PositionX;
+    bool m_distance = false;
+    ActionKind m_actionKind = ActionKind::ObjectNumber;
+    bool m_keyListening = false;
+    bool m_needsDisplayConversion = true;
+    std::string m_parameterError;
+};
+
+} // namespace eg::editor

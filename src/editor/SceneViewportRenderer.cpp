@@ -1,6 +1,8 @@
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/editor/SceneTransform.hpp>
 
+#include <eg/engine/AngleMath.hpp>
+
 #include <imgui.h>
 #include <ImGuizmo.h>
 
@@ -143,6 +145,8 @@ bool LocalBounds(const SceneObject& object, const ModelBoundsProvider& boundsPro
         boundsMin = {-0.5F, -0.5F, -0.5F};
         boundsMax = {0.5F, 0.5F, 0.5F};
         return true;
+    case ObjectType::DirectionalLight:
+        return false; // screen-space icon only, no world bounds
     case ObjectType::Count:
         return false;
     }
@@ -325,6 +329,9 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         case ObjectType::Capsule:
             hit = RayCapsule(localOrigin, localDirection, localHit);
             break;
+        case ObjectType::DirectionalLight:
+            hit = false; // picked via its screen-space icon instead
+            break;
         case ObjectType::Count:
             hit = false;
             break;
@@ -467,6 +474,35 @@ void SceneViewportRenderer::ApplySelectionTransform(SceneObject& object,
                               objectBefore.scale.z * scaleRatioZ};
 }
 
+namespace {
+
+// The top-left 3x3 of the manipulated matrix holds the object's rotated
+// local axes as rows (row-vector convention), scaled by the object scale.
+// ImGuizmo's own Euler decomposition assumes the opposite matrix
+// convention, so its angles feel wrong under the mouse; strip the scale and
+// extract the angles with the engine's math instead.
+Vec3 EulerFromManipulatedMatrix(const XMFLOAT4X4& matrix)
+{
+    Mat3 rotation;
+    for (int row = 0; row < 3; ++row) {
+        Vec3 axis{matrix.m[row][0], matrix.m[row][1], matrix.m[row][2]};
+        const float length = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+        if (!(length > 1.0e-8F) || !std::isfinite(length)) {
+            axis = row == 1 ? Vec3{0.0F, 1.0F, 0.0F}
+                : row == 2  ? Vec3{0.0F, 0.0F, 1.0F}
+                            : Vec3{1.0F, 0.0F, 0.0F};
+        } else {
+            axis = {axis.x / length, axis.y / length, axis.z / length};
+        }
+        rotation.m[row][0] = axis.x;
+        rotation.m[row][1] = axis.y;
+        rotation.m[row][2] = axis.z;
+    }
+    return EulerFromMatrix(rotation);
+}
+
+} // namespace
+
 bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, float viewportY,
                                        float width, float height, int operation,
                                        bool localSpace, bool snapEnabled, float moveSnap,
@@ -511,10 +547,21 @@ bool SceneViewportRenderer::Manipulate(SceneObject& object, float viewportX, flo
                 if (std::isfinite(lengths[axis]) && lengths[axis] > 0.0F)
                     *axes[axis] = lengths[axis];
             }
+        } else if (operation == ImGuizmo::TRANSLATE) {
+            // A move drag must only change position. The same convention
+            // mismatch makes the decomposed rotation unreliable (it comes
+            // out negated), and a directional light's direction is read
+            // from its rotation, so writing it back flipped the light.
+            object.transform.position = {translation[0], translation[1], translation[2]};
+        } else if (operation == ImGuizmo::ROTATE) {
+            object.transform.rotation = EulerFromManipulatedMatrix(objectMatrix);
         } else {
             object.transform.position = {translation[0], translation[1], translation[2]};
-            object.transform.rotation = {rotation[0], rotation[1], rotation[2]};
-            object.transform.scale = {scale[0], scale[1], scale[2]};
+            object.transform.rotation = EulerFromManipulatedMatrix(objectMatrix);
+            // A directional light has no meaningful scale: its position is
+            // only the icon and its rotation is the direction.
+            if (object.type != ObjectType::DirectionalLight)
+                object.transform.scale = {scale[0], scale[1], scale[2]};
         }
     }
     return changed;

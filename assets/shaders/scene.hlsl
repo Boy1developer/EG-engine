@@ -1,16 +1,20 @@
+// EG_SCENE_SHADER_STAMP_V4 (the editor refuses stale copies of this file)
 // EG Engine scene shader: Cook-Torrance PBR (GGX) with extended material
 // features (detail maps, clear coat, anisotropy, sheen, transmission,
 // parallax, triplanar, specular workflow, surface modes). Feature use is
 // gated by PerMaterial uniform flags so disabled features cost ~nothing.
-// The environment lighting is a gradient approximation built from the
-// per-frame AmbientSky/AmbientGround colors (the engine has no skybox /
-// PMREM textures yet); reflection-based specular ambient uses the same
-// gradient blurred toward its average by roughness.
+// The environment lighting is a gradient approximation: the CPU combines
+// every hemisphere light into one ambient term (A + columns * direction),
+// uploaded per frame, so its cost does not grow with the light count (the
+// engine has no skybox / PMREM textures yet); reflection-based specular
+// ambient uses the same term blurred toward its average by roughness.
+// Directional lights arrive as a fixed-size array (up to 8 slots).
 
 cbuffer PerObject : register(b0) {
     float4x4 WorldViewProjection;
     float4x4 World;
     float4x4 NormalMatrix;
+    float4 ObjectFlags; // x: receiveShadow (1/0), read by the pixel shader
 };
 
 cbuffer PerMaterial : register(b1) {
@@ -32,11 +36,16 @@ cbuffer PerMaterial : register(b1) {
 
 cbuffer PerFrame : register(b2) {
     float4 CameraPosition;
-    float4 SunDirection;
-    float4 SunColorIntensity;
-    float4 AmbientSky;
-    float4 AmbientGround;
+    float4 AmbientTermA;      // combined hemisphere ambient offset term
+    float4 AmbientColumnX;    // ambient = A + colX*n.x + colY*n.y + colZ*n.z
+    float4 AmbientColumnY;
+    float4 AmbientColumnZ;
+    float4 DirectionalDirection[8]; // xyz: toward the light, w: intensity (0 = off)
+    float4 DirectionalColor[8];     // rgb: light color, w: shadow strength
+    float4 DirectionalShadow[8];    // x: depth bias, y/z: world texel size, w: shadow map size (px, 0 = no live map)
+    float4 LightCounts;             // x: directional slots in use
     float4 Exposure;
+    float4x4 LightViewProjection[8];
 };
 
 Texture2D AlbedoTexture : register(t0);
@@ -50,7 +59,16 @@ Texture2D DetailAlbedoTexture : register(t7);
 Texture2D DetailNormalTexture : register(t8);
 Texture2D ClearCoatMaskTexture : register(t9);
 Texture2D ClearCoatRoughnessTexture : register(t10);
+Texture2D<float> ShadowMap0 : register(t11);
+Texture2D<float> ShadowMap1 : register(t12);
+Texture2D<float> ShadowMap2 : register(t13);
+Texture2D<float> ShadowMap3 : register(t14);
+Texture2D<float> ShadowMap4 : register(t15);
+Texture2D<float> ShadowMap5 : register(t16);
+Texture2D<float> ShadowMap6 : register(t17);
+Texture2D<float> ShadowMap7 : register(t18);
 SamplerState MaterialSampler : register(s0);
+SamplerComparisonState ShadowSampler : register(s1);
 
 struct VSInput {
     float3 Position : ATTRIB0;
@@ -67,6 +85,7 @@ struct VSOutput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+    float ReceiveShadow : TEXCOORD1;
 };
 
 struct PSInput {
@@ -76,6 +95,7 @@ struct PSInput {
     float3 Tangent : TANGENT;
     float3 Bitangent : BITANGENT;
     float2 UV : TEXCOORD0;
+    float ReceiveShadow : TEXCOORD1;
     bool FrontFace : SV_IsFrontFace;
 };
 
@@ -88,6 +108,7 @@ VSOutput VSMain(VSInput input) {
     output.Tangent = normalize(mul(input.Tangent, (float3x3)NormalMatrix));
     output.Bitangent = normalize(mul(input.Bitangent, (float3x3)NormalMatrix));
     output.UV = input.UV;
+    output.ReceiveShadow = ObjectFlags.x;
     return output;
 }
 
@@ -206,6 +227,77 @@ float3 SampleTriplanarNormal(float3 worldPosition, float3 n, float3 weights,
     return normalize(wx * weights.x + wy * weights.y + wz * weights.z);
 }
 
+// Stored depth at one texel of a directional light's shadow map. The
+// comparison is done manually on Load values (lit when the receiver depth
+// is not behind the stored occluder depth): hardware SampleCmp returned a
+// constant 0 with this depth format/sampler setup on the test hardware,
+// while Load reads the rendered depth back correctly.
+float LoadShadowDepth(const int index, const int2 texel)
+{
+    switch (index) {
+    case 0: return ShadowMap0.Load(int3(texel, 0));
+    case 1: return ShadowMap1.Load(int3(texel, 0));
+    case 2: return ShadowMap2.Load(int3(texel, 0));
+    case 3: return ShadowMap3.Load(int3(texel, 0));
+    case 4: return ShadowMap4.Load(int3(texel, 0));
+    case 5: return ShadowMap5.Load(int3(texel, 0));
+    case 6: return ShadowMap6.Load(int3(texel, 0));
+    case 7: return ShadowMap7.Load(int3(texel, 0));
+    }
+    return 1.0;
+}
+
+// Shadow visibility (1 = lit) for one directional light: a manual 2x2 PCF
+// over Load taps, matching the earlier hardware comparison-filter intent.
+// Slots without a live shadow map have size 0 and count as fully lit (their
+// strength is 0 as well, so they normally never reach the sample).
+float SampleShadowMap(const int index, const float2 uv, const float compareZ)
+{
+    const float mapSize = DirectionalShadow[index].w;
+    if (mapSize < 1.0)
+        return 1.0;
+    const int2 maxTexel = int2(mapSize - 1.0, mapSize - 1.0);
+    const float2 texelCoord = uv * mapSize - 0.5;
+    const int2 baseTexel = int2(floor(texelCoord));
+    const float2 fracCoord = texelCoord - float2(baseTexel);
+    float lit = 0.0;
+    lit += (1.0 - fracCoord.x) * (1.0 - fracCoord.y) *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    lit += fracCoord.x * (1.0 - fracCoord.y) *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 0), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    lit += (1.0 - fracCoord.x) * fracCoord.y *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(0, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    lit += fracCoord.x * fracCoord.y *
+        ((compareZ <= LoadShadowDepth(index, clamp(baseTexel + int2(1, 1), int2(0, 0), maxTexel))) ? 1.0 : 0.0);
+    return lit;
+}
+
+// Shadow factor (1 = fully lit) for one directional light: the sampling
+// position is pushed slightly along the surface normal (texel-scaled) to
+// avoid self-shadowing acne, then compared with a slope-scaled bias (the
+// depth error per texel grows as the surface turns away from the light, so
+// a flat configured bias acnes across large slabs). Anything outside the
+// light's ortho volume counts as fully lit.
+float ShadowFactorForLight(const int index, const float3 worldPosition,
+                           const float3 normal, const float nDotL)
+{
+    float strength = saturate(DirectionalColor[index].w);
+    if (strength <= 0.0)
+        return 1.0;
+    const float texelSize = max(DirectionalShadow[index].y, DirectionalShadow[index].z);
+    float3 samplePosition = worldPosition + normal * (texelSize * 2.0);
+    const float slopeBias = DirectionalShadow[index].x *
+        (1.0 + (1.0 - saturate(nDotL)) * 1.5);
+    float4 lightSpace = mul(float4(samplePosition, 1.0), LightViewProjection[index]);
+    float3 projected = lightSpace.xyz / max(lightSpace.w, 1.0e-6);
+    float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 ||
+        projected.z < 0.0 || projected.z > 1.0)
+        return 1.0;
+    float shadow = SampleShadowMap(index, uv, projected.z - slopeBias);
+    return lerp(1.0, shadow, strength);
+}
+
 float4 PSMain(PSInput input) : SV_TARGET {
     const int surfaceType = int(SurfaceModes.x + 0.5);
     const int workflow = int(SurfaceModes.y + 0.5);
@@ -238,7 +330,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
     float3 albedoTexel = albedoSample.rgb;
     float detailMask = 1.0;
     if (FeatureFlags.y > 0.5) {
-        // Unity secondary maps: detail albedo multiplies (x2, 0.5 = neutral),
+        // Secondary (detail) maps: detail albedo multiplies (x2, 0.5 = neutral),
         // masked by the detail mask.
         detailMask = DetailMaskTexture.Sample(MaterialSampler, uvDetail).r;
         float3 detailTexel = DetailAlbedoTexture.Sample(MaterialSampler, uvDetail).rgb * 2.0;
@@ -291,12 +383,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
     }
 
     float3 v = viewDir;
-    float3 l = normalize(SunDirection.xyz);
-    float3 h = normalize(v + l);
     float nDotV = max(dot(n, v), 1.0e-4);
-    float nDotL = max(dot(n, l), 0.0);
-    float nDotH = max(dot(n, h), 0.0);
-    float vDotH = max(dot(v, h), 0.0);
 
     // Workflow: Metallic derives dielectric F0 from IOR; Specular takes F0
     // from the specular color/map and treats the surface as dielectric.
@@ -309,78 +396,123 @@ float4 PSMain(PSInput input) : SV_TARGET {
         float iorF0 = (SpecularOptions.x - 1.0) / (SpecularOptions.x + 1.0);
         f0 = lerp(float3(iorF0 * iorF0, iorF0 * iorF0, iorF0 * iorF0), albedo, metallicEff);
     }
-    float3 fresnel = FresnelSchlick(vDotH, f0);
     float specHighlight = SpecularOptions.y;
 
     // Anisotropic GGX when requested: rotate the T/B frame around N and
-    // stretch the distribution along the tangent axis.
+    // stretch the distribution along the tangent axis (light-independent).
     float anisotropy = clamp(ClearCoatParams.z, -0.95, 0.95);
-    float distribution;
+    float3 anisoT = tangent;
+    float3 anisoB = bitangent;
+    float alphaAnisoT = 0.0;
+    float alphaAnisoB = 0.0;
     if (abs(anisotropy) > 0.001) {
         float angle = radians(ClearCoatParams.w);
         float ca = cos(angle);
         float sa = sin(angle);
-        float3 t = tangent * ca + bitangent * sa;
-        float3 b = bitangent * ca - tangent * sa;
+        anisoT = tangent * ca + bitangent * sa;
+        anisoB = bitangent * ca - tangent * sa;
         float alpha = max(roughness * roughness, 1.0e-4);
-        float alphaT = max(alpha * (1.0 + anisotropy), 1.0e-4);
-        float alphaB = max(alpha * (1.0 - anisotropy), 1.0e-4);
-        distribution = DistributionGGXAniso(h, t, b, n, alphaT, alphaB);
-    } else {
-        distribution = DistributionGGX(nDotH, roughness);
+        alphaAnisoT = max(alpha * (1.0 + anisotropy), 1.0e-4);
+        alphaAnisoB = max(alpha * (1.0 - anisotropy), 1.0e-4);
     }
-    float geometry = GeometrySmith(nDotV, nDotL, roughness);
-    float3 specular = distribution * geometry * fresnel /
-        max(4.0 * nDotV * nDotL, 1.0e-4) * specHighlight;
-    float3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallicEff);
-    float3 radiance = SunColorIntensity.rgb * SunColorIntensity.a;
 
-    // Clear coat: second GGX lobe with F0 = 0.04, masked by loadTime mask.
-    // The base specular is attenuated by the coat fresnel (approximation).
-    float3 directSpecular = specular;
+    // Clear coat coverage is light-independent: sample its mask once.
+    float coatAmount = 0.0;
+    float coatRoughness = 1.0;
     if (ClearCoatParams.x > 0.0) {
         float coatMask = FeatureFlags.z > 0.5
             ? ClearCoatMaskTexture.Sample(MaterialSampler, uvMain).r
             : 1.0;
-        float coatAmount = saturate(ClearCoatParams.x * coatMask);
-        float coatRoughness = clamp((1.0 - ClearCoatParams.y) *
+        coatAmount = saturate(ClearCoatParams.x * coatMask);
+        coatRoughness = clamp((1.0 - ClearCoatParams.y) *
             ClearCoatRoughnessTexture.Sample(MaterialSampler, uvMain).r, 0.03, 1.0);
-        float3 coatFresnel = FresnelSchlick(vDotH, float3(0.04, 0.04, 0.04));
-        float coatSpecular = DistributionGGX(nDotH, coatRoughness) *
-            GeometrySmith(nDotV, nDotL, coatRoughness) *
-            (coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0 /
-            max(4.0 * nDotV * nDotL, 1.0e-4);
-        directSpecular *= 1.0 - coatAmount * ((coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0);
-        directSpecular += coatSpecular * coatAmount * specHighlight;
     }
 
-    float3 directLight = (diffuseWeight * albedo / PI + directSpecular) * radiance * nDotL;
-
-    // Sheen (cloth retroreflection approximation, Charlie-style lobe).
     float sheenStrength = max(SheenParams.r, max(SheenParams.g, SheenParams.b));
-    if (sheenStrength > 0.0) {
-        float sheenLobe = pow(saturate(1.0 - nDotH), 3.0) * (1.0 - SheenParams.w * 0.5);
-        directLight += SheenParams.rgb * sheenLobe * radiance * nDotL * 0.5 *
-            (1.0 - metallicEff);
+
+    // Direct lighting: one Cook-Torrance term per directional light slot.
+    // The receive flag arrives by two paths (the PerObject cbuffer read
+    // directly here, and the TEXCOORD1 varying from the vertex shader) and
+    // both must agree to receive: if either path is ever dropped by the
+    // pipeline, the gate fails closed (lit) instead of silently receiving.
+    const bool receiveShadow = ObjectFlags.x > 0.5 && input.ReceiveShadow > 0.5;
+    float3 directLight = float3(0.0, 0.0, 0.0);
+    const int directionalCount = (int)LightCounts.x;
+    for (int lightIndex = 0; lightIndex < 8; ++lightIndex) {
+        if (lightIndex >= directionalCount)
+            break;
+        float intensity = DirectionalDirection[lightIndex].w;
+        if (intensity <= 0.0)
+            continue;
+        float3 l = normalize(DirectionalDirection[lightIndex].xyz);
+        float nDotL = max(dot(n, l), 0.0);
+        if (nDotL <= 0.0)
+            continue;
+        float3 h = normalize(v + l);
+        float nDotH = max(dot(n, h), 0.0);
+        float vDotH = max(dot(v, h), 0.0);
+        float3 fresnel = FresnelSchlick(vDotH, f0);
+        float distribution;
+        if (abs(anisotropy) > 0.001) {
+            distribution = DistributionGGXAniso(h, anisoT, anisoB, n,
+                                                 alphaAnisoT, alphaAnisoB);
+        } else {
+            distribution = DistributionGGX(nDotH, roughness);
+        }
+        float geometry = GeometrySmith(nDotV, nDotL, roughness);
+        float3 specular = distribution * geometry * fresnel /
+            max(4.0 * nDotV * nDotL, 1.0e-4) * specHighlight;
+        float3 diffuseWeight = (1.0 - fresnel) * (1.0 - metallicEff);
+        float3 radiance = DirectionalColor[lightIndex].rgb * intensity;
+
+        // Clear coat: second GGX lobe with F0 = 0.04, masked by coat mask.
+        // The base specular is attenuated by the coat fresnel (approximation).
+        float3 directSpecular = specular;
+        if (coatAmount > 0.0) {
+            float3 coatFresnel = FresnelSchlick(vDotH, float3(0.04, 0.04, 0.04));
+            float coatSpecular = DistributionGGX(nDotH, coatRoughness) *
+                GeometrySmith(nDotV, nDotL, coatRoughness) *
+                (coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0 /
+                max(4.0 * nDotV * nDotL, 1.0e-4);
+            directSpecular *= 1.0 - coatAmount * ((coatFresnel.r + coatFresnel.g + coatFresnel.b) / 3.0);
+            directSpecular += coatSpecular * coatAmount * specHighlight;
+        }
+
+        float3 lightContribution =
+            (diffuseWeight * albedo / PI + directSpecular) * radiance * nDotL;
+
+        // Sheen (cloth retroreflection approximation, Charlie-style lobe).
+        if (sheenStrength > 0.0) {
+            float sheenLobe = pow(saturate(1.0 - nDotH), 3.0) * (1.0 - SheenParams.w * 0.5);
+            lightContribution += SheenParams.rgb * sheenLobe * radiance * nDotL * 0.5 *
+                (1.0 - metallicEff);
+        }
+
+        // Thickness-based transmission approximation: sun wrap through the
+        // surface attenuated by thickness behind the fragment.
+        if (SpecularParams.w > 0.0) {
+            float3 transmissionLight = albedo * radiance *
+                pow(saturate(dot(v, -l) * 0.5 + 0.5), 2.0) *
+                exp(-MiscParams.y * 0.75) * SpecularParams.w * (1.0 - metallicEff);
+            lightContribution += transmissionLight * 0.5;
+        }
+
+        float shadowFactor = receiveShadow
+            ? ShadowFactorForLight(lightIndex, input.WorldPosition, n, nDotL)
+            : 1.0;
+        directLight += lightContribution * shadowFactor;
     }
 
-    // Thickness-based transmission approximation: sun wrap through the
-    // surface attenuated by thickness behind the fragment.
-    if (SpecularParams.w > 0.0) {
-        float3 transmissionLight = albedo * radiance *
-            pow(saturate(dot(v, -l) * 0.5 + 0.5), 2.0) *
-            exp(-MiscParams.y * 0.75) * SpecularParams.w * (1.0 - metallicEff);
-        directLight += transmissionLight * 0.5;
-    }
-
-    // Environment lighting (gradient approximation, see file header).
-    float hemisphere = saturate(n.y * 0.5 + 0.5);
-    float3 ambient = lerp(AmbientGround.rgb, AmbientSky.rgb, hemisphere);
-    float3 diffuseAmbient = ambient * albedo * diffuseWeight * occlusion;
+    // Environment lighting (combined hemisphere term, see file header).
+    float3 ambientDiffuseWeight =
+        (1.0 - FresnelSchlick(nDotV, f0)) * (1.0 - metallicEff);
+    float3 ambient = AmbientTermA.rgb + AmbientColumnX.rgb * n.x +
+        AmbientColumnY.rgb * n.y + AmbientColumnZ.rgb * n.z;
+    float3 diffuseAmbient = ambient * albedo * ambientDiffuseWeight * occlusion;
     float3 reflectDir = reflect(-v, n);
-    float3 envAtReflect = lerp(AmbientGround.rgb, AmbientSky.rgb,
-                               saturate(reflectDir.y * 0.5 + 0.5));
-    float3 envAverage = (AmbientSky.rgb + AmbientGround.rgb) * 0.5;
+    float3 envAtReflect = AmbientTermA.rgb + AmbientColumnX.rgb * reflectDir.x +
+        AmbientColumnY.rgb * reflectDir.y + AmbientColumnZ.rgb * reflectDir.z;
+    float3 envAverage = AmbientTermA.rgb;
     float3 envBlurred = lerp(envAtReflect, envAverage, roughness * 0.75);
     float3 specularAmbient = envBlurred * FresnelSchlick(nDotV, f0) *
         (1.0 - roughness * 0.6) * SpecularOptions.z * specHighlight *

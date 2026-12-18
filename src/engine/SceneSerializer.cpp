@@ -1,4 +1,6 @@
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
 #include <algorithm>
@@ -29,7 +31,10 @@
 namespace eg {
 namespace {
 
-constexpr std::uint64_t kSceneFormatVersion = 7;
+// v10: adds the optional "eventSheet" key (per-scene visual logic).
+// v9: stored asset paths are relative to the project root. The loader keeps
+// reading v1-v8, whose paths stay relative to the scene file as before.
+constexpr std::uint64_t kSceneFormatVersion = 10;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -638,7 +643,297 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
             result.materialSlots.push_back(std::move(slot));
         }
     }
+    if (formatVersion >= 8) {
+        // Per-object shadow flags and directional light settings (v8);
+        // older files simply keep the defaults (flags on, default light).
+        if (!ReadOptionalBool(*object, "castShadow", result.castShadow) ||
+            !ReadOptionalBool(*object, "receiveShadow", result.receiveShadow))
+            return false;
+        if (result.type == ObjectType::DirectionalLight) {
+            const JsonValue* lightValue = Find(*object, "directionalLight");
+            if (lightValue != nullptr) {
+                const auto* lightObject =
+                    std::get_if<JsonValue::Object>(&lightValue->value);
+                if (lightObject == nullptr) return false;
+                DirectionalLight light = result.directionalLight;
+                if (Find(*lightObject, "shadowQuality") != nullptr) {
+                    std::string qualityName;
+                    if (!ReadString(*lightObject, "shadowQuality", qualityName) ||
+                        !ShadowQualityFromName(qualityName, light.shadowQuality))
+                        return false;
+                }
+                if (!ReadOptionalBool(*lightObject, "enabled", light.enabled) ||
+                    !ReadOptionalVec3(*lightObject, "color", light.color) ||
+                    !ReadOptionalFloat(*lightObject, "intensity", light.intensity, 0.0F,
+                                        16.0F) ||
+                    !ReadOptionalBool(*lightObject, "shadowsEnabled",
+                                       light.shadowsEnabled) ||
+                    !ReadOptionalFloat(*lightObject, "shadowStrength",
+                                        light.shadowStrength, 0.0F, 1.0F) ||
+                    !ReadOptionalFloat(*lightObject, "shadowBias", light.shadowBias,
+                                        0.0F, 0.1F) ||
+                    !ReadOptionalBool(*lightObject, "showShadowVolume",
+                                       light.showShadowVolume) ||
+                    !ValidColor(light.color))
+                    return false;
+                result.directionalLight = light;
+            }
+        }
+    }
     return true;
+}
+
+bool ReadHemisphereLight(const JsonValue& value, HemisphereLight& result)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) return false;
+    std::string idText;
+    if (!ReadString(*object, "id", idText) || !ReadString(*object, "name", result.name))
+        return false;
+    const auto [ptr, error] = std::from_chars(idText.data(),
+                                              idText.data() + idText.size(), result.id);
+    if (error != std::errc{} || ptr != idText.data() + idText.size() || result.id == 0 ||
+        result.id == std::numeric_limits<std::uint64_t>::max())
+        return false;
+    if (!ReadOptionalBool(*object, "enabled", result.enabled) ||
+        !ReadOptionalVec3(*object, "skyColor", result.skyColor) ||
+        !ReadOptionalVec3(*object, "groundColor", result.groundColor) ||
+        !ReadOptionalVec3(*object, "up", result.up) ||
+        !ReadOptionalFloat(*object, "intensity", result.intensity, 0.0F, 8.0F) ||
+        !ValidColor(result.skyColor) || !ValidColor(result.groundColor) ||
+        !std::isfinite(result.up.x) || !std::isfinite(result.up.y) ||
+        !std::isfinite(result.up.z))
+        return false;
+    return true;
+}
+
+// --- Event sheet document (v10) ---
+
+// Event sheet ids are JSON numbers, so they must stay exactly representable.
+constexpr double kMaximumExactJsonInteger = 9007199254740992.0; // 2^53
+
+bool ReadEventSheetId(const JsonValue::Object& object, const std::string_view key,
+                      std::uint64_t& result, const bool required)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr)
+        return !required;
+    const auto* number = std::get_if<double>(&value->value);
+    if (number == nullptr || !std::isfinite(*number) || *number < 0.0 ||
+        *number > kMaximumExactJsonInteger || *number != std::floor(*number))
+        return false;
+    result = static_cast<std::uint64_t>(*number);
+    return true;
+}
+
+template <typename Enum, typename FromString>
+bool ReadEventSheetEnum(const JsonValue::Object& object, const std::string_view key,
+                        Enum& result, FromString fromString, const char* what,
+                        const bool required, std::string* error)
+{
+    const JsonValue* value = Find(object, key);
+    if (value == nullptr) {
+        if (!required)
+            return true;
+        SetError(error, std::string("Event sheet is missing its ") + what + ".");
+        return false;
+    }
+    const auto* text = std::get_if<std::string>(&value->value);
+    if (text == nullptr) {
+        SetError(error, std::string("Event sheet ") + what + " must be a string.");
+        return false;
+    }
+    const auto parsed = fromString(*text);
+    if (!parsed) {
+        SetError(error, std::string("Unknown event sheet ") + what + " '" + *text + "'.");
+        return false;
+    }
+    result = *parsed;
+    return true;
+}
+
+bool ReadCondition(const JsonValue& value, Condition& result, std::string* error)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) {
+        SetError(error, "Event sheet condition must be an object.");
+        return false;
+    }
+    if (!ReadEventSheetId(*object, "id", result.id, true) || result.id == 0) {
+        SetError(error, "Event sheet condition has an invalid id.");
+        return false;
+    }
+    if (!ReadEventSheetEnum(*object, "type", result.kind, ConditionKindFromString,
+                            "condition type", true, error))
+        return false;
+    if (!ReadOptionalBool(*object, "negate", result.negate) ||
+        !ReadEventSheetId(*object, "object", result.objectId, false) ||
+        !ReadEventSheetId(*object, "other", result.otherObjectId, false)) {
+        SetError(error, "Event sheet condition has an invalid field.");
+        return false;
+    }
+    if (!ReadEventSheetEnum(*object, "property", result.property, ObjectPropertyFromString,
+                            "property", false, error) ||
+        !ReadEventSheetEnum(*object, "key", result.key, KeyCodeFromString, "key", false,
+                            error) ||
+        !ReadEventSheetEnum(*object, "op", result.compare, CompareOpFromString,
+                            "compare operator", false, error))
+        return false;
+    int axis = result.axis;
+    if (!ReadOptionalInt(*object, "axis", axis, 0, 2)) {
+        SetError(error, "Event sheet condition has an invalid axis.");
+        return false;
+    }
+    result.axis = static_cast<std::uint8_t>(axis);
+    int mode = result.mode;
+    if (!ReadOptionalInt(*object, "mode", mode, 0, 3)) {
+        SetError(error, "Event sheet condition has an invalid mode.");
+        return false;
+    }
+    result.mode = static_cast<std::uint8_t>(mode);
+    if (Find(*object, "value") != nullptr && !ReadString(*object, "value", result.value)) {
+        SetError(error, "Event sheet condition value must be a string.");
+        return false;
+    }
+    return true;
+}
+
+bool ReadAction(const JsonValue& value, Action& result, std::string* error)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) {
+        SetError(error, "Event sheet action must be an object.");
+        return false;
+    }
+    if (!ReadEventSheetId(*object, "id", result.id, true) || result.id == 0) {
+        SetError(error, "Event sheet action has an invalid id.");
+        return false;
+    }
+    if (!ReadEventSheetEnum(*object, "type", result.kind, ActionKindFromString,
+                            "action type", true, error))
+        return false;
+    if (!ReadEventSheetId(*object, "object", result.objectId, false) ||
+        !ReadEventSheetId(*object, "other", result.otherObjectId, false)) {
+        SetError(error, "Event sheet action has an invalid object reference.");
+        return false;
+    }
+    if (!ReadEventSheetEnum(*object, "property", result.property, ObjectPropertyFromString,
+                            "property", false, error) ||
+        !ReadEventSheetEnum(*object, "modify", result.modify, ModifyOpFromString,
+                            "modification operator", false, error))
+        return false;
+    int axis = result.localAxis;
+    if (!ReadOptionalInt(*object, "axis", axis, 0, 2)) {
+        SetError(error, "Event sheet action has an invalid local axis.");
+        return false;
+    }
+    result.localAxis = static_cast<std::uint8_t>(axis);
+    if (const JsonValue* argsValue = Find(*object, "args")) {
+        const auto* args = std::get_if<JsonValue::Array>(&argsValue->value);
+        if (args == nullptr || args->size() > EventSheet::MaxArgsPerAction) {
+            SetError(error, "Event sheet action has an invalid argument list.");
+            return false;
+        }
+        for (const JsonValue& argument : *args) {
+            const auto* text = std::get_if<std::string>(&argument.value);
+            if (text == nullptr) {
+                SetError(error, "Event sheet action arguments must be strings.");
+                return false;
+            }
+            result.args.push_back(*text);
+        }
+    }
+    return true;
+}
+
+bool ReadEvent(const JsonValue& value, Event& result, std::string* error)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) {
+        SetError(error, "Event sheet event must be an object.");
+        return false;
+    }
+    if (!ReadEventSheetId(*object, "id", result.id, true) || result.id == 0) {
+        SetError(error, "Event sheet event has an invalid id.");
+        return false;
+    }
+    if (!ReadOptionalBool(*object, "enabled", result.enabled)) {
+        SetError(error, "Event sheet event has an invalid enabled flag.");
+        return false;
+    }
+    const JsonValue* conditionsValue = Find(*object, "conditions");
+    const auto* conditions = conditionsValue == nullptr ? nullptr
+        : std::get_if<JsonValue::Array>(&conditionsValue->value);
+    if (conditions != nullptr && conditions->size() > EventSheet::MaxConditionsPerEvent) {
+        SetError(error, "Event has too many conditions.");
+        return false;
+    }
+    if (conditionsValue != nullptr && conditions == nullptr) {
+        SetError(error, "Event sheet conditions must be an array.");
+        return false;
+    }
+    if (conditions != nullptr) {
+        result.conditions.reserve(conditions->size());
+        for (const JsonValue& conditionValue : *conditions) {
+            Condition condition;
+            if (!ReadCondition(conditionValue, condition, error))
+                return false;
+            result.conditions.push_back(std::move(condition));
+        }
+    }
+    const JsonValue* actionsValue = Find(*object, "actions");
+    const auto* actions = actionsValue == nullptr ? nullptr
+        : std::get_if<JsonValue::Array>(&actionsValue->value);
+    if (actions != nullptr && actions->size() > EventSheet::MaxActionsPerEvent) {
+        SetError(error, "Event has too many actions.");
+        return false;
+    }
+    if (actionsValue != nullptr && actions == nullptr) {
+        SetError(error, "Event sheet actions must be an array.");
+        return false;
+    }
+    if (actions != nullptr) {
+        result.actions.reserve(actions->size());
+        for (const JsonValue& actionValue : *actions) {
+            Action action;
+            if (!ReadAction(actionValue, action, error))
+                return false;
+            result.actions.push_back(std::move(action));
+        }
+    }
+    return true;
+}
+
+bool ReadEventSheet(const JsonValue& value, EventSheet& result, std::string* error)
+{
+    const auto* object = std::get_if<JsonValue::Object>(&value.value);
+    if (object == nullptr) {
+        SetError(error, "Scene eventSheet must be an object.");
+        return false;
+    }
+    if (!ReadEventSheetId(*object, "nextId", result.nextId, false)) {
+        SetError(error, "Event sheet has an invalid id counter.");
+        return false;
+    }
+    const JsonValue* eventsValue = Find(*object, "events");
+    const auto* events = eventsValue == nullptr ? nullptr
+        : std::get_if<JsonValue::Array>(&eventsValue->value);
+    if (events == nullptr) {
+        SetError(error, "Scene eventSheet is missing its events array.");
+        return false;
+    }
+    if (events->size() > EventSheet::MaxEvents) {
+        SetError(error, "Event sheet has too many events.");
+        return false;
+    }
+    result.events.reserve(events->size());
+    for (const JsonValue& eventValue : *events) {
+        Event event;
+        if (!ReadEvent(eventValue, event, error))
+            return false;
+        result.events.push_back(std::move(event));
+    }
+    return ValidateEventSheet(result, error);
 }
 
 } // namespace
@@ -848,7 +1143,116 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
         firstSlot = false;
         if (!WriteMaterialObject(stream, slot, materialError, error)) return false;
     }
-    stream << "]}";
+    stream << "], \"castShadow\": " << (object.castShadow ? "true" : "false")
+           << ", \"receiveShadow\": " << (object.receiveShadow ? "true" : "false");
+    if (object.type == ObjectType::DirectionalLight) {
+        const DirectionalLight& light = object.directionalLight;
+        const auto finiteInRange = [](const float value, const float minimum,
+                                      const float maximum) {
+            return std::isfinite(value) && value >= minimum && value <= maximum;
+        };
+        if (!ValidColor(light.color) ||
+            !finiteInRange(light.intensity, 0.0F, 16.0F) ||
+            !finiteInRange(light.shadowStrength, 0.0F, 1.0F) ||
+            !finiteInRange(light.shadowBias, 0.0F, 0.1F)) {
+            SetError(error, "Scene contains invalid directional light values.");
+            return false;
+        }
+        stream << ", \"directionalLight\": {\"enabled\": "
+               << (light.enabled ? "true" : "false") << ", \"color\": ";
+        if (!WriteVec3(stream, light.color)) {
+            SetError(error, "Scene contains invalid directional light values.");
+            return false;
+        }
+        stream << ", \"intensity\": ";
+        if (!WriteFloat(stream, light.intensity)) return false;
+        stream << ", \"shadowsEnabled\": " << (light.shadowsEnabled ? "true" : "false")
+               << ", \"shadowQuality\": \"" << ShadowQualityName(light.shadowQuality)
+               << "\", \"shadowStrength\": ";
+        if (!WriteFloat(stream, light.shadowStrength)) return false;
+        stream << ", \"shadowBias\": ";
+        if (!WriteFloat(stream, light.shadowBias)) return false;
+        stream << ", \"showShadowVolume\": "
+               << (light.showShadowVolume ? "true" : "false") << "}";
+    }
+    stream << "}";
+    return static_cast<bool>(stream);
+}
+
+void WriteCondition(std::ostringstream& stream, const Condition& condition)
+{
+    stream << "{\"id\": " << condition.id << ", \"type\": \"" << ToString(condition.kind)
+           << "\", \"negate\": " << (condition.negate ? "true" : "false")
+           << ", \"object\": " << condition.objectId;
+    if (condition.otherObjectId != 0)
+        stream << ", \"other\": " << condition.otherObjectId;
+    stream << ", \"property\": \"" << ToString(condition.property) << '"';
+    if (condition.key != KeyCode::None)
+        stream << ", \"key\": \"" << ToString(condition.key) << '"';
+    if (condition.axis != 0)
+        stream << ", \"axis\": " << static_cast<unsigned>(condition.axis);
+    if (condition.mode != 0)
+        stream << ", \"mode\": " << static_cast<unsigned>(condition.mode);
+    stream << ", \"op\": \"" << ToString(condition.compare) << '"';
+    if (!condition.value.empty()) {
+        stream << ", \"value\": ";
+        WriteEscaped(stream, condition.value);
+    }
+    stream.put('}');
+}
+
+void WriteAction(std::ostringstream& stream, const Action& action)
+{
+    stream << "{\"id\": " << action.id << ", \"type\": \"" << ToString(action.kind)
+           << "\", \"object\": " << action.objectId;
+    if (action.otherObjectId != 0)
+        stream << ", \"other\": " << action.otherObjectId;
+    stream << ", \"property\": \"" << ToString(action.property)
+           << "\", \"modify\": \"" << ToString(action.modify) << '"';
+    if (action.localAxis != 0)
+        stream << ", \"axis\": " << static_cast<unsigned>(action.localAxis);
+    if (!action.args.empty()) {
+        stream << ", \"args\": [";
+        for (std::size_t index = 0; index < action.args.size(); ++index) {
+            if (index != 0)
+                stream.put(',');
+            WriteEscaped(stream, action.args[index]);
+        }
+        stream.put(']');
+    }
+    stream.put('}');
+}
+
+bool WriteEventSheet(std::ostringstream& stream, const EventSheet& sheet, std::string* error)
+{
+    std::string validationError;
+    if (!ValidateEventSheet(sheet, &validationError)) {
+        SetError(error, std::move(validationError));
+        return false;
+    }
+    stream << "{\"nextId\": " << sheet.nextId << ", \"events\": [";
+    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        const Event& event = sheet.events[index];
+        if (index != 0)
+            stream.put(',');
+        stream << "\n    {\"id\": " << event.id
+               << ", \"enabled\": " << (event.enabled ? "true" : "false")
+               << ", \"conditions\": [";
+        for (std::size_t conditionIndex = 0; conditionIndex < event.conditions.size();
+             ++conditionIndex) {
+            if (conditionIndex != 0)
+                stream.put(',');
+            WriteCondition(stream, event.conditions[conditionIndex]);
+        }
+        stream << "], \"actions\": [";
+        for (std::size_t actionIndex = 0; actionIndex < event.actions.size(); ++actionIndex) {
+            if (actionIndex != 0)
+                stream.put(',');
+            WriteAction(stream, event.actions[actionIndex]);
+        }
+        stream << "]}";
+    }
+    stream << "\n  ]}";
     return static_cast<bool>(stream);
 }
 
@@ -858,10 +1262,13 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
 {
     Scene validatedScene;
     if (!validatedScene.ReplaceObjects(scene.Objects()) ||
-        !validatedScene.ReplaceTemplates(scene.Templates())) {
+        !validatedScene.ReplaceTemplates(scene.Templates()) ||
+        !validatedScene.ReplaceHemisphereLights(scene.HemisphereLights())) {
         SetError(error, "Scene contains an invalid hierarchy or library template.");
         return false;
     }
+    if (!ValidateEventSheet(scene.Events(), error))
+        return false;
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
     for (const SceneObject& object : scene.Objects()) {
@@ -907,7 +1314,55 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
             return false;
         stream.put('}');
     }
-    stream << "\n  ]\n}\n";
+    stream << "\n  ],\n  \"hemisphereLights\": [";
+    first = true;
+    for (const HemisphereLight& light : scene.HemisphereLights()) {
+        const auto finiteInRange = [](const float value, const float minimum,
+                                      const float maximum) {
+            return std::isfinite(value) && value >= minimum && value <= maximum;
+        };
+        if (light.id == 0 || light.id == std::numeric_limits<std::uint64_t>::max() ||
+            !ValidColor(light.skyColor) || !ValidColor(light.groundColor) ||
+            !std::isfinite(light.up.x) || !std::isfinite(light.up.y) ||
+            !std::isfinite(light.up.z) ||
+            !finiteInRange(light.intensity, 0.0F, 8.0F)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        if (!first) stream.put(',');
+        first = false;
+        stream << "\n    {\"id\": \"" << light.id << "\", \"name\": ";
+        WriteEscaped(stream, light.name);
+        stream << ", \"enabled\": " << (light.enabled ? "true" : "false")
+               << ", \"skyColor\": ";
+        if (!WriteVec3(stream, light.skyColor)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        stream << ", \"groundColor\": ";
+        if (!WriteVec3(stream, light.groundColor)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        stream << ", \"intensity\": ";
+        if (!WriteFloat(stream, light.intensity)) return false;
+        stream << ", \"up\": ";
+        if (!WriteVec3(stream, light.up)) {
+            SetError(error, "Scene contains an invalid hemisphere light.");
+            return false;
+        }
+        stream.put('}');
+    }
+    stream << "\n  ]";
+    stream << ",\n  \"nextIds\": {\"object\": " << scene.NextObjectId()
+           << ", \"template\": " << scene.NextTemplateId()
+           << ", \"light\": " << scene.NextLightId() << "}";
+    if (!scene.Events().events.empty()) {
+        stream << ",\n  \"eventSheet\": ";
+        if (!WriteEventSheet(stream, scene.Events(), error))
+            return false;
+    }
+    stream << "\n}\n";
     if (!stream) {
         SetError(error, "Failed while creating the scene document.");
         return false;
@@ -946,9 +1401,9 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     }
     const JsonValue* versionValue = Find(*object, "version");
     const auto* version = versionValue == nullptr ? nullptr : std::get_if<double>(&versionValue->value);
-    if (version == nullptr || (*version != 1.0 && *version != 2.0 && *version != 3.0 &&
-        *version != 4.0 && *version != 5.0 && *version != 6.0 &&
-        *version != static_cast<double>(kSceneFormatVersion))) {
+    if (version == nullptr || !std::isfinite(*version) || *version < 1.0 ||
+        *version > static_cast<double>(kSceneFormatVersion) ||
+        *version != std::floor(*version)) {
         SetError(error, "Unsupported or missing EG Engine scene format version.");
         return false;
     }
@@ -1003,6 +1458,12 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
             item.prototype.templateId = 0;
             item.prototype.id = 0;
             item.prototype.parentId = 0;
+            // Directional lights are never library templates; skip any
+            // stored prototype of that type instead of rejecting the file
+            // (objects referencing it then fail the missing-template check
+            // below, which is the correct outcome for such a file).
+            if (item.prototype.type == ObjectType::DirectionalLight)
+                continue;
             templates.push_back(std::move(item));
         }
         for (const SceneObject& item : loaded) {
@@ -1015,19 +1476,69 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
             }
         }
     }
+    std::vector<HemisphereLight> hemisphereLights;
+    if (*version >= 8.0) {
+        if (const JsonValue* lightsValue = Find(*object, "hemisphereLights")) {
+            const auto* lightArray =
+                std::get_if<JsonValue::Array>(&lightsValue->value);
+            if (lightArray == nullptr) {
+                SetError(error, "Scene hemisphereLights must be an array.");
+                return false;
+            }
+            hemisphereLights.reserve(lightArray->size());
+            for (const JsonValue& value : *lightArray) {
+                HemisphereLight light;
+                if (!ReadHemisphereLight(value, light)) {
+                    SetError(error, "Scene hemisphere light is invalid.");
+                    return false;
+                }
+                hemisphereLights.push_back(std::move(light));
+            }
+        }
+    }
     // Validate on a scratch scene first so a rejected document leaves the
     // target untouched, then apply through the target's Replace* methods so
     // its monotonic ID/template-ID allocators are preserved across loads.
+    EventSheet eventSheet;
+    if (*version >= 10.0) {
+        if (const JsonValue* sheetValue = Find(*object, "eventSheet")) {
+            if (!ReadEventSheet(*sheetValue, eventSheet, error))
+                return false;
+        }
+    }
+    std::uint64_t nextObjectId = 0;
+    std::uint64_t nextTemplateId = 0;
+    std::uint64_t nextLightId = 0;
+    if (*version >= 10.0) {
+        // Optional: documents written before the counters existed fall back
+        // to max(existing id) + 1, which can reuse a deleted top id.
+        if (const JsonValue* nextIdsValue = Find(*object, "nextIds")) {
+            const auto* nextIds = std::get_if<JsonValue::Object>(&nextIdsValue->value);
+            if (nextIds == nullptr ||
+                !ReadEventSheetId(*nextIds, "object", nextObjectId, false) ||
+                !ReadEventSheetId(*nextIds, "template", nextTemplateId, false) ||
+                !ReadEventSheetId(*nextIds, "light", nextLightId, false)) {
+                SetError(error, "Scene nextIds is invalid.");
+                return false;
+            }
+        }
+    }
     Scene validated;
-    if (!validated.ReplaceObjects(loaded) || !validated.ReplaceTemplates(templates)) {
+    if (!validated.ReplaceObjects(loaded) || !validated.ReplaceTemplates(templates) ||
+        !validated.ReplaceHemisphereLights(hemisphereLights)) {
         SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }
     if (!scene.ReplaceObjects(std::move(loaded)) ||
-        !scene.ReplaceTemplates(std::move(templates))) {
+        !scene.ReplaceTemplates(std::move(templates)) ||
+        !scene.ReplaceHemisphereLights(std::move(hemisphereLights))) {
         SetError(error, "Scene document contains duplicate IDs or an invalid hierarchy.");
         return false;
     }
+    scene.SetEventSheet(std::move(eventSheet));
+    scene.ReserveObjectIds(nextObjectId);
+    scene.ReserveTemplateIds(nextTemplateId);
+    scene.ReserveLightIds(nextLightId);
     if (error != nullptr) error->clear();
     return true;
 }
@@ -1322,13 +1833,13 @@ bool SaveMaterial(const MaterialDocument& material, const std::filesystem::path&
     if (!SerializeMaterial(material, contents, error)) return false;
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (!stream) {
-        SetError(error, "Could not open material file for writing: " + path.string());
+        SetError(error, "Could not open material file for writing: " + PathToUtf8(path));
         return false;
     }
     stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
     stream.flush();
     if (!stream) {
-        SetError(error, "Failed while writing material file: " + path.string());
+        SetError(error, "Failed while writing material file: " + PathToUtf8(path));
         return false;
     }
     if (error != nullptr) error->clear();
@@ -1347,12 +1858,12 @@ bool LoadMaterial(const std::filesystem::path& path, MaterialDocument& material,
     }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        SetError(error, "Could not open material file: " + path.string());
+        SetError(error, "Could not open material file: " + PathToUtf8(path));
         return false;
     }
     std::string contents((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (stream.bad()) {
-        SetError(error, "Failed while reading material file: " + path.string());
+        SetError(error, "Failed while reading material file: " + PathToUtf8(path));
         return false;
     }
     return DeserializeMaterial(contents, material, error);
@@ -1399,6 +1910,40 @@ bool PackOrmImage(const ImageData* ao, const ImageData* roughness, const ImageDa
     return true;
 }
 
+std::optional<std::uint64_t> PeekSceneFormatVersion(const std::string_view input)
+{
+    JsonValue root;
+    std::string parseError;
+    if (!JsonParser(input).Parse(root, parseError))
+        return std::nullopt;
+    const auto* object = std::get_if<JsonValue::Object>(&root.value);
+    if (object == nullptr)
+        return std::nullopt;
+    const JsonValue* versionValue = Find(*object, "version");
+    if (versionValue == nullptr)
+        return std::nullopt;
+    const auto* version = std::get_if<double>(&versionValue->value);
+    if (version == nullptr || !std::isfinite(*version) || std::floor(*version) != *version ||
+        *version < 0.0)
+        return std::nullopt;
+    return static_cast<std::uint64_t>(*version);
+}
+
+std::optional<std::uint64_t> ReadSceneFormatVersion(const std::filesystem::path& path)
+{
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError || fileSize > kMaximumDocumentBytes)
+        return std::nullopt;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream)
+        return std::nullopt;
+    std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    if (stream.bad())
+        return std::nullopt;
+    return PeekSceneFormatVersion(document);
+}
+
 bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::string* error)
 {
     std::string document;
@@ -1408,7 +1953,7 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
     {
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
         if (!stream) {
-            SetError(error, "Could not open temporary scene file for writing: " + temporary.string());
+            SetError(error, "Could not open temporary scene file for writing: " + PathToUtf8(temporary));
             return false;
         }
         stream.write(document.data(), static_cast<std::streamsize>(document.size()));
@@ -1417,7 +1962,7 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
             stream.close();
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            SetError(error, "Failed to write the scene file: " + temporary.string());
+            SetError(error, "Failed to write the scene file: " + PathToUtf8(temporary));
             return false;
         }
     }
@@ -1459,12 +2004,12 @@ bool LoadScene(const std::filesystem::path& path, Scene& scene, std::string* err
     }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
-        SetError(error, "Could not open scene file: " + path.string());
+        SetError(error, "Could not open scene file: " + PathToUtf8(path));
         return false;
     }
     std::string document((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     if (stream.bad()) {
-        SetError(error, "Failed while reading the scene file: " + path.string());
+        SetError(error, "Failed while reading the scene file: " + PathToUtf8(path));
         return false;
     }
     return DeserializeScene(document, scene, error);

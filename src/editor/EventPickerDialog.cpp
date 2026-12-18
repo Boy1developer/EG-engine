@@ -1,0 +1,1410 @@
+#include <eg/editor/EventPickerDialog.hpp>
+
+#include <eg/editor/EventIcons.hpp>
+#include <eg/editor/EventInputMap.hpp>
+#include <eg/engine/EventAnalysis.hpp>
+#include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/Expression.hpp>
+#include <eg/engine/Scene.hpp>
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <utility>
+
+namespace eg::editor {
+
+namespace {
+
+bool MatchesSearch(const std::string_view text, const char* search)
+{
+    if (search == nullptr || search[0] == '\0')
+        return true;
+    std::string lowered(text);
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+    std::string needle(search);
+    std::transform(needle.begin(), needle.end(), needle.begin(),
+                   [](const char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+    return lowered.find(needle) != std::string::npos;
+}
+
+EventIcon ObjectIcon(const ObjectType type)
+{
+    return type == ObjectType::DirectionalLight ? EventIcon::Position : EventIcon::Object;
+}
+
+std::string CompareLabel(const CompareOp op)
+{
+    return std::string(ToString(op)) + " (" + std::string(CompareOpWords(op)) + ")";
+}
+
+std::string ModifyLabel(const ModifyOp op)
+{
+    constexpr auto words = std::to_array<std::string_view>({
+        "set to", "add", "subtract", "multiply by", "divide by"});
+    const auto index = static_cast<std::size_t>(op);
+    return std::string(ToString(op)) + " (" +
+        std::string(index < words.size() ? words[index] : "") + ")";
+}
+
+void IconItem(const EventIcon icon)
+{
+    // A Dummy reserves layout space for the icon; drawing alone would make
+    // SameLine() refer to the previous widget and glue rows together.
+    const float size = ImGui::GetTextLineHeight();
+    const ImVec2 position = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(size, size));
+    DrawEventIcon(ImGui::GetWindowDrawList(), icon, position, size,
+                  ImGui::GetColorU32(ImGuiCol_Text));
+    ImGui::SameLine();
+}
+
+bool IconSelectable(const EventIcon icon, const char* label, const bool selected = false)
+{
+    IconItem(icon);
+    // Without this flag ImGui closes the enclosing popup as soon as a
+    // Selectable is pressed, which would dismiss the picker on every click.
+    return ImGui::Selectable(label, selected, ImGuiSelectableFlags_NoAutoClosePopups);
+}
+
+bool IsWordChar(const char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '_';
+}
+
+bool StartsWithIgnoreCase(const std::string_view text, const std::string_view prefix)
+{
+    if (prefix.size() > text.size())
+        return false;
+    for (std::size_t index = 0; index < prefix.size(); ++index) {
+        char a = text[index];
+        char b = prefix[index];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + 32);
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + 32);
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+bool IsValidIdentifierName(const std::string_view name)
+{
+    if (name.empty() || IsWordChar(name.front()) == false || (name.front() >= '0' && name.front() <= '9'))
+        return false;
+    return std::all_of(name.begin() + 1, name.end(), [](const char c) { return IsWordChar(c); });
+}
+
+std::string DisplayReference(const std::string& name)
+{
+    if (IsValidIdentifierName(name))
+        return name;
+    std::string quoted = "\"";
+    for (const char c : name) {
+        if (c == '"' || c == '\\')
+            quoted.push_back('\\');
+        quoted.push_back(c);
+    }
+    quoted += '"';
+    return quoted;
+}
+
+std::uint64_t ResolveSceneObjectName(void* context, const std::string_view name)
+{
+    const auto& scene = *static_cast<const Scene*>(context);
+    std::uint64_t foundId = 0;
+    std::size_t matches = 0;
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.name == name) {
+            foundId = object.id;
+            ++matches;
+        }
+    }
+    return matches == 1 ? foundId : 0;
+}
+
+struct AutoCompleteSuggestion {
+    std::string text;
+    EventIcon icon = EventIcon::Function;
+};
+
+// Suggestions for the word before the cursor: object properties after a dot,
+// otherwise object names, functions, constants and context values.
+std::vector<AutoCompleteSuggestion> SuggestionsFor(const Scene& scene,
+                                                   const std::string& text,
+                                                   const std::size_t cursor)
+{
+    std::vector<AutoCompleteSuggestion> suggestions;
+    const std::size_t position = (std::min)(cursor, text.size());
+    std::size_t start = position;
+    while (start > 0 && IsWordChar(text[start - 1]))
+        --start;
+    const std::string prefix = text.substr(start, position - start);
+    const bool afterDot = start > 0 && text[start - 1] == '.';
+    if (afterDot) {
+        for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectProperty::Count);
+             ++index) {
+            const auto property = static_cast<ObjectProperty>(index);
+            const std::string_view name = ToString(property);
+            if (StartsWithIgnoreCase(name, prefix))
+                suggestions.push_back({std::string(name), EventIcon::Cube3D});
+        }
+    } else if (!prefix.empty()) {
+        for (const SceneObject& object : scene.Objects()) {
+            if (StartsWithIgnoreCase(object.name, prefix))
+                suggestions.push_back({DisplayReference(object.name), EventIcon::Object});
+        }
+        for (const ExpressionFunctionInfo& function : ExpressionFunctions()) {
+            if (StartsWithIgnoreCase(function.name, prefix))
+                suggestions.push_back({std::string(function.name) + "(", EventIcon::Function});
+        }
+        for (const char* constant : {"pi", "tau", "e"}) {
+            if (StartsWithIgnoreCase(constant, prefix))
+                suggestions.push_back({constant, EventIcon::Constant});
+        }
+        for (const char* value : {"TimeDelta", "TimeElapsed", "TickCount"}) {
+            if (StartsWithIgnoreCase(value, prefix))
+                suggestions.push_back({value, EventIcon::Clock});
+        }
+    }
+    if (suggestions.size() > 8)
+        suggestions.resize(8);
+    return suggestions;
+}
+
+struct AutoCompleteContext {
+    std::vector<AutoCompleteSuggestion> suggestions;
+    std::string suppressedText; // text right after an accepted suggestion
+    std::string prefix;
+    std::string* target = nullptr; // the field being edited this frame
+    const Scene* scene = nullptr;
+    ImVec2 anchorMin{};
+    ImVec2 anchorMax{};
+    std::size_t prefixStart = 0;
+    std::size_t cursorPos = 0;
+    int selected = 0;
+    bool open = false;
+};
+
+// One state per input field, kept across frames so arrow-key selection
+// survives until the next frame.
+AutoCompleteContext& AutoCompleteStateFor(const ImGuiID id)
+{
+    static std::unordered_map<ImGuiID, AutoCompleteContext> states;
+    return states[id];
+}
+
+int AutoCompleteCallback(ImGuiInputTextCallbackData* data)
+{
+    auto* context = static_cast<AutoCompleteContext*>(data->UserData);
+    if (context == nullptr)
+        return 0;
+    const std::string text(data->Buf, data->Buf + data->BufTextLen);
+    switch (data->EventFlag) {
+    case ImGuiInputTextFlags_CallbackAlways: {
+        if (text == context->suppressedText) {
+            context->open = false;
+            break;
+        }
+        context->suppressedText.clear();
+        const auto cursor = static_cast<std::size_t>(data->CursorPos);
+        context->cursorPos = cursor;
+        context->prefixStart = cursor;
+        while (context->prefixStart > 0 && IsWordChar(text[context->prefixStart - 1]))
+            --context->prefixStart;
+        const std::string prefix =
+            text.substr(context->prefixStart, cursor - context->prefixStart);
+        if (prefix != context->prefix) {
+            context->prefix = prefix;
+            context->selected = 0;
+        }
+        context->suggestions = context->scene != nullptr
+            ? SuggestionsFor(*context->scene, text, cursor)
+            : std::vector<AutoCompleteSuggestion>{};
+        if (context->selected >= static_cast<int>(context->suggestions.size()))
+            context->selected = 0;
+        context->open = !context->suggestions.empty();
+        break;
+    }
+    case ImGuiInputTextFlags_CallbackHistory: {
+        const int count = static_cast<int>(context->suggestions.size());
+        if (count == 0)
+            break;
+        if (data->EventKey == ImGuiKey_UpArrow)
+            context->selected = (context->selected + count - 1) % count;
+        else
+            context->selected = (context->selected + 1) % count;
+        break;
+    }
+    case ImGuiInputTextFlags_CallbackCompletion: {
+        if (context->suggestions.empty())
+            break;
+        const std::string& suggestion =
+            context->suggestions[static_cast<std::size_t>(context->selected)].text;
+        std::string updated = text;
+        updated.replace(context->prefixStart,
+                        static_cast<std::size_t>(data->CursorPos) - context->prefixStart,
+                        suggestion);
+        const auto cursor = static_cast<int>(context->prefixStart + suggestion.size());
+        std::snprintf(data->Buf, static_cast<std::size_t>(data->BufSize), "%s", updated.c_str());
+        data->BufTextLen = static_cast<int>(updated.size());
+        data->CursorPos = cursor;
+        data->SelectionStart = cursor;
+        data->SelectionEnd = cursor;
+        data->BufDirty = true;
+        context->suppressedText = updated;
+        context->open = false;
+        break;
+    }
+    default: break;
+    }
+    return 0;
+}
+
+void InsertAtCursor(std::string& value, const std::string& text, const int cursor)
+{
+    const std::size_t at = cursor < 0
+        ? value.size()
+        : (std::min)(static_cast<std::size_t>(cursor), value.size());
+    value.insert(at, text);
+}
+
+bool DrawFxPalette(const Scene& scene, std::string& insertion)
+{
+    bool inserted = false;
+    const float available = ImGui::GetContentRegionAvail().x;
+    float lineWidth = 0.0F;
+    const auto wrappedButton = [&lineWidth, available](const char* label) {
+        const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
+        const float spacing = ImGui::GetStyle().ItemSpacing.x;
+        if (lineWidth > 0.0F && lineWidth + spacing + width <= available) {
+            ImGui::SameLine();
+            lineWidth += spacing + width;
+        } else {
+            lineWidth = width;
+        }
+        return ImGui::Button(label);
+    };
+    for (const char* item : {" + ", " - ", " * ", " / ", " % ", " ^ ", "(", ")"}) {
+        if (wrappedButton(item)) {
+            insertion = item;
+            inserted = true;
+        }
+    }
+    lineWidth = 0.0F;
+    ImGui::TextDisabled("Context values");
+    for (const char* item : {"TimeDelta", "TimeElapsed", "TickCount"}) {
+        if (wrappedButton(item)) {
+            insertion = item;
+            inserted = true;
+        }
+    }
+
+    static char search[64]{};
+    ImGui::TextDisabled("Functions");
+    ImGui::SetNextItemWidth(-1.0F);
+    ImGui::InputTextWithHint("##fxSearch", "Search functions", search, sizeof(search));
+    ImGui::BeginChild("##fxFunctions", ImVec2(0.0F, 160.0F));
+    for (const ExpressionFunctionInfo& function : ExpressionFunctions()) {
+        if (!MatchesSearch(function.name, search))
+            continue;
+        std::string label(function.name);
+        label += "(";
+        for (std::uint8_t argument = 0; argument < function.argumentCount; ++argument) {
+            if (argument != 0)
+                label += ", ";
+            label += "x" + std::to_string(argument + 1);
+        }
+        label += ")";
+        if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups)) {
+            insertion = std::string(function.name) + "(";
+            inserted = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", label.c_str());
+    }
+    ImGui::EndChild();
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Object values");
+    static std::uint64_t objectId = 0;
+    const SceneObject* object = scene.FindObject(objectId);
+    ImGui::SetNextItemWidth(-1.0F);
+    if (ImGui::BeginCombo("##fxObject", object != nullptr ? object->name.c_str() : "Pick object")) {
+        for (const SceneObject& item : scene.Objects()) {
+            if (ImGui::Selectable(item.name.c_str(), item.id == objectId))
+                objectId = item.id;
+        }
+        ImGui::EndCombo();
+    }
+    if (object != nullptr) {
+        ImGui::SetNextItemWidth(-1.0F);
+        if (ImGui::BeginCombo("##fxProperty", "Pick property")) {
+            for (std::size_t index = 0; index < static_cast<std::size_t>(ObjectProperty::Count);
+                 ++index) {
+                const auto property = static_cast<ObjectProperty>(index);
+                if (ImGui::Selectable(std::string(ObjectPropertyLabel(property)).c_str())) {
+                    insertion = DisplayReference(object->name) + "." +
+                        std::string(ToString(property));
+                    inserted = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    return inserted;
+}
+
+// Plain-language feedback for a value field: an error blocks the row, a
+// warning only informs.
+struct ExpressionFeedback {
+    std::string error;
+    std::string warning;
+};
+
+ExpressionFeedback ExpressionCheck(const std::string& text, const Scene& scene)
+{
+    if (text.empty())
+        return {"Enter a number or an expression", {}};
+    ExpressionContext context;
+    context.resolveObject = ResolveSceneObjectName;
+    context.objectContext = const_cast<Scene*>(&scene);
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    eg::ExpressionAnalysis analysis;
+    if (!CompileExpression(text, context, expression, &error, &analysis)) {
+        std::string hint = error.message.empty() ? "Invalid expression" : error.message;
+        if (error.column > 0)
+            hint += " (column " + std::to_string(error.column) + ")";
+        return {hint, {}};
+    }
+    ExpressionFeedback feedback;
+    for (const eg::ExpressionDiagnostic& diagnostic : analysis.diagnostics) {
+        if (diagnostic.severity != eg::DiagnosticSeverity::Warning || !feedback.warning.empty())
+            continue;
+        feedback.warning = diagnostic.message;
+        if (diagnostic.column > 0)
+            feedback.warning += " (column " + std::to_string(diagnostic.column) + ")";
+    }
+    return feedback;
+}
+
+// Value input with validation, autocomplete and the fx palette. The text is
+// shown with object names; the caller converts it to the stored id form when
+// the row is applied. When the suggestion list is open, overlay points at its
+// state so the caller can draw it on top of the whole page.
+bool ExpressionField(const Scene& scene, const char* label, std::string& value,
+                     AutoCompleteContext*& overlay)
+{
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    char buffer[EventSheet::MaxExpressionLength + 1];
+    std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
+    const ExpressionFeedback feedback = ExpressionCheck(value, scene);
+    const bool valid = feedback.error.empty();
+    AutoCompleteContext& autoComplete = AutoCompleteStateFor(ImGui::GetID("##text"));
+    autoComplete.target = &value;
+    autoComplete.scene = &scene;
+    if (!valid)
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 44.0F);
+    constexpr ImGuiInputTextFlags flags = ImGuiInputTextFlags_CallbackAlways |
+        ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackCompletion;
+    const bool edited = ImGui::InputText("##text", buffer, sizeof(buffer), flags,
+                                        AutoCompleteCallback, &autoComplete);
+    if (!valid)
+        ImGui::PopStyleColor();
+    const bool inputActive = ImGui::IsItemActive();
+    autoComplete.anchorMin = ImGui::GetItemRectMin();
+    autoComplete.anchorMax = ImGui::GetItemRectMax();
+    bool changed = false;
+    if (edited) {
+        value = buffer;
+        changed = true;
+    }
+    // Refresh the suggestion list from the current text every frame the field
+    // is active (the callback only runs on input events, so a list could go
+    // stale or miss the moment the field is focused again).
+    if (inputActive) {
+        const std::size_t cursor = (std::min)(autoComplete.cursorPos, value.size());
+        autoComplete.cursorPos = cursor;
+        if (value == autoComplete.suppressedText) {
+            autoComplete.open = false;
+        } else {
+            autoComplete.prefixStart = cursor;
+            while (autoComplete.prefixStart > 0 &&
+                   IsWordChar(value[autoComplete.prefixStart - 1]))
+                --autoComplete.prefixStart;
+            autoComplete.suggestions = SuggestionsFor(scene, value, cursor);
+            if (autoComplete.selected >=
+                static_cast<int>(autoComplete.suggestions.size()))
+                autoComplete.selected = 0;
+            autoComplete.open = !autoComplete.suggestions.empty();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("fx")) {
+        const ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
+        const float paletteWidth = (std::min)(360.0F, (std::max)(workSize.x * 0.5F, 220.0F));
+        const float paletteHeight = (std::max)(workSize.y - 40.0F, 160.0F);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(paletteWidth, 0.0F),
+                                           ImVec2(paletteWidth, paletteHeight));
+        ImGui::OpenPopup("##fxPalette");
+    }
+    if (ImGui::BeginPopup("##fxPalette")) {
+        std::string insertion;
+        if (DrawFxPalette(scene, insertion)) {
+            InsertAtCursor(value, insertion, static_cast<int>(autoComplete.cursorPos));
+            changed = true;
+        }
+        ImGui::EndPopup();
+    }
+    if (autoComplete.open && inputActive && !autoComplete.suggestions.empty())
+        overlay = &autoComplete;
+    else if (overlay == &autoComplete)
+        overlay = nullptr;
+    if (!valid)
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", feedback.error.c_str());
+    else if (!feedback.warning.empty())
+        ImGui::TextColored(ImVec4(1.0F, 0.75F, 0.25F, 1.0F), "%s", feedback.warning.c_str());
+    ImGui::PopID();
+    return changed;
+}
+
+// Drawn at the very end of the page with the modal's own draw list, so it can
+// never end up behind another window.
+void DrawAutoCompleteOverlay(AutoCompleteContext* context)
+{
+    if (context == nullptr || !context->open || context->suggestions.empty() ||
+        context->target == nullptr)
+        return;
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+    const ImVec2 minimum{context->anchorMin.x, context->anchorMax.y + 2.0F};
+    const float width = (std::max)(context->anchorMax.x - context->anchorMin.x, 160.0F);
+    const ImVec2 maximum{
+        minimum.x + width,
+        minimum.y + rowHeight * static_cast<float>(context->suggestions.size()) + 8.0F};
+    drawList->AddRectFilled(minimum, maximum, ImGui::GetColorU32(ImGuiCol_PopupBg), 4.0F);
+    drawList->AddRect(minimum, maximum, ImGui::GetColorU32(ImGuiCol_Border), 4.0F);
+    const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+    const ImU32 selectedColor = ImGui::GetColorU32(ImGuiCol_Header);
+    for (std::size_t index = 0; index < context->suggestions.size(); ++index) {
+        const ImVec2 rowMinimum{minimum.x + 4.0F, minimum.y + 4.0F + rowHeight * index};
+        const ImVec2 rowMaximum{maximum.x - 4.0F, rowMinimum.y + rowHeight};
+        const bool hovered = ImGui::IsMouseHoveringRect(rowMinimum, rowMaximum);
+        if (hovered)
+            context->selected = static_cast<int>(index);
+        if (static_cast<int>(index) == context->selected)
+            drawList->AddRectFilled(rowMinimum, rowMaximum, selectedColor, 3.0F);
+        const float iconSize = ImGui::GetTextLineHeight();
+        DrawEventIcon(drawList, context->suggestions[index].icon,
+                      {rowMinimum.x + 4.0F, rowMinimum.y + 1.0F}, iconSize, textColor);
+        drawList->AddText({rowMinimum.x + iconSize + 10.0F, rowMinimum.y}, textColor,
+                          context->suggestions[index].text.c_str());
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            std::string updated = *context->target;
+            updated.replace(context->prefixStart, context->cursorPos - context->prefixStart,
+                            context->suggestions[index].text);
+            context->suppressedText = updated;
+            *context->target = std::move(updated);
+            context->open = false;
+            break;
+        }
+    }
+}
+
+bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId)
+{
+    ImGui::SetNextItemWidth(260.0F);
+    const SceneObject* selected = scene.FindObject(objectId);
+    bool changed = false;
+    if (ImGui::BeginCombo(label, selected != nullptr ? selected->name.c_str() : "Pick object")) {
+        for (const SceneObject& object : scene.Objects()) {
+            ImGui::PushID(static_cast<int>(object.id));
+            if (ImGui::Selectable(object.name.c_str(), object.id == objectId)) {
+                objectId = object.id;
+                changed = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+void AxisCombo(std::uint8_t& axis)
+{
+    const char* names[] = {"Right (+X)", "Up (+Y)", "Forward (+Z)"};
+    const std::uint8_t safe = axis < 3 ? axis : 0;
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##localAxis", names[safe])) {
+        for (std::uint8_t index = 0; index < 3; ++index) {
+            if (ImGui::Selectable(names[index], axis == index))
+                axis = index;
+        }
+        ImGui::EndCombo();
+    }
+}
+
+void RotationAxisCombo(std::uint8_t& axis)
+{
+    const char* names[] = {"X (pitch)", "Y (yaw)", "Z (roll)"};
+    const std::uint8_t safe = axis < 3 ? axis : 0;
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##rotationAxis", names[safe])) {
+        for (std::uint8_t index = 0; index < 3; ++index) {
+            if (ImGui::Selectable(names[index], axis == index))
+                axis = index;
+        }
+        ImGui::EndCombo();
+    }
+}
+
+bool NeedsOtherObject(const ActionKind kind)
+{
+    return ActionNeedsOtherObject(kind);
+}
+
+struct ArgumentLabelSet {
+    const char* const* labels = nullptr;
+    std::size_t count = 0;
+};
+
+ArgumentLabelSet LabelsFor(const ActionKind kind)
+{
+    static constexpr const char* value[] = {"Value"};
+    static constexpr const char* position[] = {"X", "Y", "Z"};
+    static constexpr const char* size[] = {"Width", "Height", "Depth"};
+    static constexpr const char* scale[] = {"Scale X", "Scale Y", "Scale Z"};
+    static constexpr const char* aroundObject[] = {"Distance", "Azimuth angle", "Elevation angle"};
+    static constexpr const char* aroundPosition[] = {"X", "Y", "Z", "Distance", "Azimuth angle",
+                                                     "Elevation angle"};
+    static constexpr const char* rotation[] = {"Pitch (X)", "Yaw (Y)", "Roll (Z)"};
+    static constexpr const char* degrees[] = {"Degrees"};
+    static constexpr const char* towardAngle[] = {"Target angle", "Max degrees per tick"};
+    switch (kind) {
+    case ActionKind::ObjectNumber: return {value, 1};
+    case ActionKind::SetPosition:
+    case ActionKind::SetCenterPosition: return {position, 3};
+    case ActionKind::SetSize: return {size, 3};
+    case ActionKind::SetScale: return {scale, 3};
+    case ActionKind::PutAroundObject: return {aroundObject, 3};
+    case ActionKind::PutAroundPosition: return {aroundPosition, 6};
+    case ActionKind::MoveLocal: return {value, 1};
+    case ActionKind::SetRotation: return {rotation, 3};
+    case ActionKind::RotateLocal:
+    case ActionKind::RotateWorld: return {degrees, 1};
+    case ActionKind::LookAtPosition: return {position, 3};
+    case ActionKind::RotateTowardAngle: return {towardAngle, 2};
+    default: return {};
+    }
+}
+
+} // namespace
+
+void EventPickerDialog::OpenForNewCondition(const std::uint64_t eventId)
+{
+    Open(eventId, true, 0, nullptr, nullptr);
+}
+
+void EventPickerDialog::OpenForNewAction(const std::uint64_t eventId)
+{
+    Open(eventId, false, 0, nullptr, nullptr);
+}
+
+void EventPickerDialog::OpenForCondition(const std::uint64_t eventId, const Condition& condition)
+{
+    Open(eventId, true, condition.id, &condition, nullptr);
+}
+
+void EventPickerDialog::OpenForAction(const std::uint64_t eventId, const Action& action)
+{
+    Open(eventId, false, action.id, nullptr, &action);
+}
+
+void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
+                             const std::uint64_t rowId, const Condition* conditionValue,
+                             const Action* actionValue)
+{
+    m_open = true;
+    m_justOpened = true;
+    m_condition = condition;
+    m_eventId = eventId;
+    m_editingRowId = rowId;
+    m_page = Page::SourceChoice;
+    m_parametersParent = Page::ObjectItems;
+    m_objectId = 0;
+    m_objectName.clear();
+    m_search[0] = '\0';
+    m_keySearch[0] = '\0';
+    m_keyListening = false;
+    m_needsDisplayConversion = true;
+    m_parameterError.clear();
+    m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
+    m_actionDraft = actionValue != nullptr ? *actionValue : Action{};
+    if (rowId == 0)
+        return;
+    // Editing: jump straight to the parameters page with a full breadcrumb.
+    if (condition && conditionValue != nullptr) {
+        m_objectId = conditionValue->objectId;
+        m_property = conditionValue->property;
+        m_distance = conditionValue->kind == ConditionKind::ObjectDistance;
+    } else if (!condition && actionValue != nullptr) {
+        m_objectId = actionValue->objectId;
+        m_property = actionValue->property;
+        m_actionKind = actionValue->kind;
+    }
+    if (m_objectId != 0) {
+        m_objectName = "Object";
+        m_parametersParent = Page::ObjectItems;
+    } else {
+        m_parametersParent = Page::GlobalItems;
+    }
+    m_page = Page::Parameters;
+}
+
+void EventPickerDialog::Close()
+{
+    m_open = false;
+}
+
+void EventPickerDialog::OpenParameters(const Page parent)
+{
+    m_parametersParent = parent;
+    m_page = Page::Parameters;
+}
+
+void EventPickerDialog::GoBack()
+{
+    // Stateless navigation: the parent of each page is fixed, so Back can
+    // never get stuck on a stale history stack.
+    switch (m_page) {
+    case Page::SourceChoice: break;
+    case Page::ObjectList: m_page = Page::SourceChoice; break;
+    case Page::ObjectItems: m_page = Page::ObjectList; break;
+    case Page::GlobalItems: m_page = Page::SourceChoice; break;
+    case Page::Parameters: m_page = m_parametersParent; break;
+    }
+}
+
+std::string EventPickerDialog::PageLabel(const Page page) const
+{
+    switch (page) {
+    case Page::SourceChoice: return m_condition ? "Add condition" : "Add action";
+    case Page::ObjectList: return "Objects";
+    case Page::ObjectItems: return m_objectName.empty() ? "Object" : m_objectName;
+    case Page::GlobalItems: return m_condition ? "More conditions" : "More actions";
+    case Page::Parameters: return "Parameters";
+    }
+    return {};
+}
+
+void EventPickerDialog::RequestClose()
+{
+    ImGui::CloseCurrentPopup();
+    Close();
+}
+
+void EventPickerDialog::DrawBreadcrumb()
+{
+    if (ImGui::SmallButton("Back")) {
+        if (m_page == Page::SourceChoice)
+            RequestClose();
+        else
+            GoBack();
+    }
+    std::vector<Page> chain;
+    switch (m_page) {
+    case Page::SourceChoice: break;
+    case Page::ObjectList: chain = {Page::SourceChoice}; break;
+    case Page::ObjectItems: chain = {Page::SourceChoice, Page::ObjectList}; break;
+    case Page::GlobalItems: chain = {Page::SourceChoice}; break;
+    case Page::Parameters:
+        chain = m_parametersParent == Page::GlobalItems
+            ? std::vector<Page>{Page::SourceChoice, Page::GlobalItems}
+            : std::vector<Page>{Page::SourceChoice, Page::ObjectList, Page::ObjectItems};
+        break;
+    }
+    for (std::size_t index = 0; index < chain.size(); ++index) {
+        ImGui::SameLine();
+        ImGui::TextDisabled(">");
+        ImGui::SameLine();
+        const std::string label = PageLabel(chain[index]);
+        char id[96];
+        std::snprintf(id, sizeof(id), "%s##crumb%zu", label.c_str(), index);
+        if (ImGui::SmallButton(id))
+            m_page = chain[index];
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled(">");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(PageLabel(m_page).c_str());
+}
+
+void EventPickerDialog::DrawSourceChoice(Scene&)
+{
+    const ImVec2 cardSize(ImGui::GetContentRegionAvail().x * 0.5F - 8.0F, 96.0F);
+    if (ImGui::Button("Objects\nPick an object from the scene", cardSize))
+        m_page = Page::ObjectList;
+    ImGui::SameLine();
+    if (ImGui::Button(m_condition ? "More conditions\nKeyboard and global conditions"
+                                 : "More actions\nGlobal actions",
+                      cardSize))
+        m_page = Page::GlobalItems;
+}
+
+void EventPickerDialog::DrawObjectList(Scene& scene)
+{
+    ImGui::InputTextWithHint("##objectSearch", "Search objects", m_search, sizeof(m_search));
+    ImGui::BeginChild("##objectList", ImVec2(0.0F, 0.0F));
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(scene.Objects().size()),
+                  ImGui::GetTextLineHeightWithSpacing());
+    while (clipper.Step()) {
+        for (int index = clipper.DisplayStart; index < clipper.DisplayEnd; ++index) {
+            const SceneObject& object = scene.Objects()[static_cast<std::size_t>(index)];
+            if (!MatchesSearch(object.name, m_search))
+                continue;
+            ImGui::PushID(static_cast<int>(object.id));
+            if (IconSelectable(ObjectIcon(object.type), object.name.c_str(),
+                               object.id == m_objectId)) {
+                m_objectId = object.id;
+                m_objectName = object.name;
+                m_page = Page::ObjectItems;
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+}
+
+void EventPickerDialog::StartObjectItemCondition(const ObjectProperty property,
+                                                 const bool distance)
+{
+    m_conditionDraft = Condition{};
+    m_conditionDraft.kind = distance ? ConditionKind::ObjectDistance : ConditionKind::ObjectNumber;
+    m_conditionDraft.objectId = m_objectId;
+    m_conditionDraft.property = property;
+    m_property = property;
+    m_distance = distance;
+    OpenParameters(Page::ObjectItems);
+}
+
+void EventPickerDialog::StartObjectItemAction(const ObjectProperty property,
+                                              const ActionKind kind)
+{
+    m_actionDraft = Action{};
+    m_actionDraft.kind = kind;
+    m_actionDraft.objectId = m_objectId;
+    m_actionDraft.property = property;
+    m_actionKind = kind;
+    const std::size_t argumentCount = ActionArgumentCount(kind);
+    m_actionDraft.args.assign(argumentCount, std::string{});
+    OpenParameters(Page::ObjectItems);
+}
+
+void EventPickerDialog::DrawObjectItems(Scene& scene)
+{
+    const SceneObject* picked = scene.FindObject(m_objectId);
+    // A directional light has no size or bounds: only offer what it has.
+    const bool pickedIsLight = picked != nullptr && picked->type == ObjectType::DirectionalLight;
+    const auto conditionItem = [this](const char* label, const EventIcon icon,
+                                      const ObjectProperty property, const bool distance = false) {
+        ImGui::PushID(static_cast<int>(property) * 2 + (distance ? 1 : 0));
+        const bool clicked = IconSelectable(icon, label);
+        ImGui::PopID();
+        if (clicked)
+            StartObjectItemCondition(property, distance);
+    };
+    const auto actionItem = [this](const char* label, const EventIcon icon,
+                                   const ObjectProperty property, const ActionKind kind) {
+        ImGui::PushID(1000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(icon, label);
+        ImGui::PopID();
+        if (clicked)
+            StartObjectItemAction(property, kind);
+    };
+    const auto angleConditionItem = [this](const char* label, const ConditionKind kind) {
+        ImGui::PushID(2000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(EventIcon::Rotation, label);
+        ImGui::PopID();
+        if (!clicked)
+            return;
+        m_conditionDraft = Condition{};
+        m_conditionDraft.kind = kind;
+        m_conditionDraft.objectId = m_objectId;
+        m_conditionDraft.axis = kind == ConditionKind::ObjectFacingObject ? 2 : 0;
+        OpenParameters(Page::ObjectItems);
+    };
+    const auto collisionConditionItem = [this](const char* label, const ConditionKind kind) {
+        ImGui::PushID(4000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(EventIcon::Collision, label);
+        ImGui::PopID();
+        if (!clicked)
+            return;
+        m_conditionDraft = Condition{};
+        m_conditionDraft.kind = kind;
+        m_conditionDraft.objectId = m_objectId;
+        OpenParameters(Page::ObjectItems);
+    };
+    const auto transparencyConditionItem = [this](const char* label, const ConditionKind kind) {
+        ImGui::PushID(3000 + static_cast<int>(kind));
+        const bool clicked = IconSelectable(EventIcon::Opacity, label);
+        ImGui::PopID();
+        if (!clicked)
+            return;
+        m_conditionDraft = Condition{};
+        m_conditionDraft.kind = kind;
+        m_conditionDraft.objectId = m_objectId;
+        OpenParameters(Page::ObjectItems);
+    };
+
+    if (m_condition) {
+        if (ImGui::CollapsingHeader("POSITION", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::TreeNodeEx("Center", ImGuiTreeNodeFlags_DefaultOpen)) {
+                conditionItem("Center X position", EventIcon::Position, ObjectProperty::CenterX);
+                conditionItem("Center Y position", EventIcon::Position, ObjectProperty::CenterY);
+                conditionItem("Center Z position", EventIcon::Cube3D, ObjectProperty::CenterZ);
+                ImGui::TreePop();
+            }
+            if (!pickedIsLight &&
+                ImGui::TreeNodeEx("Bounding Box", ImGuiTreeNodeFlags_DefaultOpen)) {
+                conditionItem("Bounding box bottom position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsBottom);
+                conditionItem("Bounding box top position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsTop);
+                conditionItem("Bounding box left position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsLeft);
+                conditionItem("Bounding box right position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsRight);
+                conditionItem("Bounding box back position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsBack);
+                conditionItem("Bounding box front position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsFront);
+                conditionItem("Bounding box center X position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsCenterX);
+                conditionItem("Bounding box center Y position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsCenterY);
+                conditionItem("Bounding box center Z position", EventIcon::BoundingBox,
+                              ObjectProperty::BoundsCenterZ);
+                ImGui::TreePop();
+            }
+            conditionItem("X position", EventIcon::Position, ObjectProperty::PositionX);
+            conditionItem("Y position (vertical up axis)", EventIcon::Position,
+                          ObjectProperty::PositionY);
+            conditionItem("Z position", EventIcon::Cube3D, ObjectProperty::PositionZ);
+            conditionItem("Distance between two objects (3D)", EventIcon::Distance,
+                          ObjectProperty::PositionX, true);
+        }
+        if (!pickedIsLight &&
+            ImGui::CollapsingHeader("SIZE", ImGuiTreeNodeFlags_DefaultOpen)) {
+            conditionItem("Depth (size on Z axis)", EventIcon::Cube3D, ObjectProperty::Depth);
+            conditionItem("Scale on Z axis", EventIcon::Cube3D, ObjectProperty::ScaleZ);
+            conditionItem("Height", EventIcon::Height, ObjectProperty::Height);
+            conditionItem("Width", EventIcon::Width, ObjectProperty::Width);
+            conditionItem("Scale", EventIcon::Scale, ObjectProperty::Scale);
+            conditionItem("Scale on X axis", EventIcon::Scale, ObjectProperty::ScaleX);
+            conditionItem("Scale on Y axis", EventIcon::Scale, ObjectProperty::ScaleY);
+        }
+        if (ImGui::CollapsingHeader("ROTATION", ImGuiTreeNodeFlags_DefaultOpen)) {
+            conditionItem("Rotation on X axis (pitch)", EventIcon::Rotation,
+                          ObjectProperty::RotationX);
+            conditionItem("Rotation on Y axis (yaw)", EventIcon::Rotation,
+                          ObjectProperty::RotationY);
+            conditionItem("Rotation on Z axis (roll)", EventIcon::Rotation,
+                          ObjectProperty::RotationZ);
+        }
+        if (ImGui::CollapsingHeader("ANGLE", ImGuiTreeNodeFlags_DefaultOpen)) {
+            angleConditionItem("Angle on an axis", ConditionKind::ObjectAngle);
+            angleConditionItem("Facing another object", ConditionKind::ObjectFacingObject);
+            angleConditionItem("Angle between two rotations", ConditionKind::ObjectAngleBetween);
+        }
+        if (ImGui::CollapsingHeader("TRANSPARENCY", ImGuiTreeNodeFlags_DefaultOpen)) {
+            conditionItem("Opacity", EventIcon::Opacity, ObjectProperty::Opacity);
+            conditionItem("Alpha cutoff", EventIcon::Opacity, ObjectProperty::AlphaCutoff);
+            conditionItem("Transmission", EventIcon::Opacity, ObjectProperty::Transmission);
+            transparencyConditionItem("Surface type", ConditionKind::ObjectSurfaceType);
+            transparencyConditionItem("Transparency state", ConditionKind::ObjectTransparencyState);
+        }
+        if (ImGui::CollapsingHeader("COLLISION", ImGuiTreeNodeFlags_DefaultOpen)) {
+            collisionConditionItem("Collides with another object",
+                                   ConditionKind::ObjectCollision);
+            collisionConditionItem("Started colliding", ConditionKind::ObjectCollisionStarted);
+            collisionConditionItem("Stopped colliding", ConditionKind::ObjectCollisionEnded);
+            collisionConditionItem("Is inside another object", ConditionKind::ObjectInside);
+        }
+        return;
+    }
+
+    if (ImGui::CollapsingHeader("POSITION", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::TreeNodeEx("Center", ImGuiTreeNodeFlags_DefaultOpen)) {
+            actionItem("Center X position", EventIcon::Position, ObjectProperty::CenterX,
+                       ActionKind::ObjectNumber);
+            actionItem("Center Y position", EventIcon::Position, ObjectProperty::CenterY,
+                       ActionKind::ObjectNumber);
+            actionItem("Center Z position", EventIcon::Cube3D, ObjectProperty::CenterZ,
+                       ActionKind::ObjectNumber);
+            actionItem("Center position", EventIcon::Position, ObjectProperty::CenterX,
+                       ActionKind::SetCenterPosition);
+            ImGui::TreePop();
+        }
+        actionItem("X position", EventIcon::Position, ObjectProperty::PositionX,
+                   ActionKind::ObjectNumber);
+        actionItem("Y position", EventIcon::Position, ObjectProperty::PositionY,
+                   ActionKind::ObjectNumber);
+        actionItem("Z position", EventIcon::Cube3D, ObjectProperty::PositionZ,
+                   ActionKind::ObjectNumber);
+        actionItem("Position", EventIcon::Position, ObjectProperty::PositionX,
+                   ActionKind::SetPosition);
+        actionItem("Put the object around another", EventIcon::Distance,
+                   ObjectProperty::PositionX, ActionKind::PutAroundObject);
+        actionItem("Put around a position", EventIcon::Distance, ObjectProperty::PositionX,
+                   ActionKind::PutAroundPosition);
+        actionItem("Separate objects", EventIcon::BoundingBox, ObjectProperty::PositionX,
+                   ActionKind::SeparateObjects);
+        actionItem("Move along local axis", EventIcon::Position, ObjectProperty::PositionX,
+                   ActionKind::MoveLocal);
+    }
+    if (!pickedIsLight &&
+        ImGui::CollapsingHeader("SIZE", ImGuiTreeNodeFlags_DefaultOpen)) {
+        actionItem("Depth (size on Z axis)", EventIcon::Cube3D, ObjectProperty::Depth,
+                   ActionKind::ObjectNumber);
+        actionItem("Scale on Z axis", EventIcon::Cube3D, ObjectProperty::ScaleZ,
+                   ActionKind::ObjectNumber);
+        actionItem("Height", EventIcon::Height, ObjectProperty::Height,
+                   ActionKind::ObjectNumber);
+        actionItem("Size", EventIcon::BoundingBox, ObjectProperty::Width, ActionKind::SetSize);
+        actionItem("Width", EventIcon::Width, ObjectProperty::Width,
+                   ActionKind::ObjectNumber);
+        actionItem("Scale", EventIcon::Scale, ObjectProperty::Scale,
+                   ActionKind::ObjectNumber);
+        actionItem("Scale on X axis", EventIcon::Scale, ObjectProperty::ScaleX,
+                   ActionKind::ObjectNumber);
+        actionItem("Scale on Y axis", EventIcon::Scale, ObjectProperty::ScaleY,
+                   ActionKind::ObjectNumber);
+        actionItem("Scale (X, Y, Z)", EventIcon::Scale, ObjectProperty::Scale,
+                   ActionKind::SetScale);
+    }
+    if (ImGui::CollapsingHeader("ROTATION", ImGuiTreeNodeFlags_DefaultOpen)) {
+        actionItem("Rotation on X axis (pitch)", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::ObjectNumber);
+        actionItem("Rotation on Y axis (yaw)", EventIcon::Rotation,
+                   ObjectProperty::RotationY, ActionKind::ObjectNumber);
+        actionItem("Rotation on Z axis (roll)", EventIcon::Rotation,
+                   ObjectProperty::RotationZ, ActionKind::ObjectNumber);
+        actionItem("Set rotation", EventIcon::Rotation, ObjectProperty::RotationX,
+                   ActionKind::SetRotation);
+        actionItem("Rotate around local axis", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::RotateLocal);
+        actionItem("Rotate around world axis", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::RotateWorld);
+        actionItem("Match rotation of another object", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::MatchRotation);
+        actionItem("Look at another object", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::LookAtObject);
+        actionItem("Look at a position", EventIcon::Rotation, ObjectProperty::RotationX,
+                   ActionKind::LookAtPosition);
+        actionItem("Rotate toward an angle", EventIcon::Rotation,
+                   ObjectProperty::RotationX, ActionKind::RotateTowardAngle);
+    }
+}
+
+void EventPickerDialog::StartKeyCondition(const ConditionKind kind)
+{
+    m_conditionDraft = Condition{};
+    m_conditionDraft.kind = kind;
+    m_conditionDraft.key = KeyCode::None;
+}
+
+std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene)
+{
+    ImGui::InputTextWithHint("##globalSearch", "Search", m_search, sizeof(m_search));
+    if (!m_condition) {
+        // Global actions are empty for now; keyboard items are conditions
+        // only and must never show on this page.
+        ImGui::TextDisabled("No global actions yet");
+        return std::nullopt;
+    }
+    IconItem(EventIcon::Keyboard);
+    if (ImGui::TreeNodeEx("Keyboard", ImGuiTreeNodeFlags_DefaultOpen)) {
+        constexpr struct {
+            const char* label;
+            ConditionKind kind;
+        } items[] = {
+            {"Any key pressed", ConditionKind::AnyKeyPressed},
+            {"Any key released", ConditionKind::AnyKeyReleased},
+            {"Key just pressed", ConditionKind::KeyJustPressed},
+            {"Key pressed", ConditionKind::KeyPressed},
+            {"Key released", ConditionKind::KeyReleased},
+        };
+        for (const auto& item : items) {
+            if (!MatchesSearch(item.label, m_search))
+                continue;
+            ImGui::PushID(static_cast<int>(item.kind));
+            const bool clicked = IconSelectable(EventIcon::Keyboard, item.label);
+            ImGui::PopID();
+            if (!clicked)
+                continue;
+            StartKeyCondition(item.kind);
+            if (item.kind == ConditionKind::AnyKeyPressed ||
+                item.kind == ConditionKind::AnyKeyReleased)
+                return Confirm(scene);
+            OpenParameters(Page::GlobalItems);
+        }
+        ImGui::TreePop();
+    }
+    return std::nullopt;
+}
+
+void EventPickerDialog::DrawKeyPicker()
+{
+    ImGui::SetNextItemWidth(220.0F);
+    if (ImGui::BeginCombo("##keyCombo", ToString(m_conditionDraft.key).data())) {
+        ImGui::InputTextWithHint("##keySearch", "Search keys", m_keySearch, sizeof(m_keySearch));
+        for (std::size_t index = 1; index < static_cast<std::size_t>(KeyCode::Count); ++index) {
+            const auto key = static_cast<KeyCode>(index);
+            if (!MatchesSearch(ToString(key), m_keySearch))
+                continue;
+            if (ImGui::Selectable(ToString(key).data(), m_conditionDraft.key == key))
+                m_conditionDraft.key = key;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (m_keyListening) {
+        ImGui::Button("Press any key (Esc cancels)");
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            m_keyListening = false;
+        } else {
+            for (std::size_t index = 1; index < static_cast<std::size_t>(KeyCode::Count); ++index) {
+                const auto key = static_cast<KeyCode>(index);
+                const ImGuiKey imguiKey = ToImGuiKey(key);
+                if (imguiKey != ImGuiKey_None && ImGui::IsKeyPressed(imguiKey, false)) {
+                    m_conditionDraft.key = key;
+                    m_keyListening = false;
+                    break;
+                }
+            }
+        }
+    } else if (ImGui::Button("Listen")) {
+        m_keyListening = true;
+    }
+}
+
+bool EventPickerDialog::DraftValid(const Scene& scene) const
+{
+    if (m_condition) {
+        switch (m_conditionDraft.kind) {
+        case ConditionKind::AnyKeyPressed:
+        case ConditionKind::AnyKeyReleased: return true;
+        case ConditionKind::KeyJustPressed:
+        case ConditionKind::KeyPressed:
+        case ConditionKind::KeyReleased: return m_conditionDraft.key != KeyCode::None;
+        case ConditionKind::ObjectNumber:
+        case ConditionKind::ObjectAngle:
+            return m_conditionDraft.objectId != 0 &&
+                ExpressionCheck(m_conditionDraft.value, scene).error.empty();
+        case ConditionKind::ObjectDistance:
+        case ConditionKind::ObjectFacingObject:
+        case ConditionKind::ObjectAngleBetween:
+            return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
+                ExpressionCheck(m_conditionDraft.value, scene).error.empty();
+        case ConditionKind::ObjectSurfaceType:
+        case ConditionKind::ObjectTransparencyState:
+            return m_conditionDraft.objectId != 0;
+        case ConditionKind::ObjectCollision:
+        case ConditionKind::ObjectCollisionStarted:
+        case ConditionKind::ObjectCollisionEnded:
+        case ConditionKind::ObjectInside:
+            return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
+                m_conditionDraft.objectId != m_conditionDraft.otherObjectId;
+        default: return false;
+        }
+    }
+    if (m_actionDraft.objectId == 0)
+        return false;
+    if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
+        return false;
+    for (const std::string& argument : m_actionDraft.args) {
+        if (!ExpressionCheck(argument, scene).error.empty())
+            return false;
+    }
+    return true;
+}
+
+std::optional<EventPickerResult> EventPickerDialog::Confirm(const Scene& scene)
+{
+    if (!DraftValid(scene))
+        return std::nullopt;
+    EventPickerResult result;
+    result.eventId = m_eventId;
+    result.condition = m_condition;
+    result.rowId = m_editingRowId;
+    if (m_condition) {
+        result.conditionValue = m_conditionDraft;
+        // Navigating to another item rebuilds the draft; an edited row keeps
+        // its original id so the sheet row is updated, never orphaned.
+        if (m_editingRowId != 0)
+            result.conditionValue.id = m_editingRowId;
+    } else {
+        result.actionValue = m_actionDraft;
+        if (m_editingRowId != 0)
+            result.actionValue.id = m_editingRowId;
+    }
+    return result;
+}
+
+bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
+{
+    // The fields show object names; the sheet stores ids.
+    if (m_condition) {
+        std::string stored;
+        if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
+            return false;
+        m_conditionDraft.value = std::move(stored);
+        for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, m_conditionDraft)) {
+            if (diagnostic.severity == RowDiagnosticSeverity::Error) {
+                error = diagnostic.message;
+                return false;
+            }
+        }
+    } else {
+        for (std::string& argument : m_actionDraft.args) {
+            std::string stored;
+            if (!ToStorageForm(argument, scene, stored, &error))
+                return false;
+            argument = std::move(stored);
+        }
+        for (const RowDiagnostic& diagnostic : AnalyzeAction(scene, m_actionDraft)) {
+            if (diagnostic.severity == RowDiagnosticSeverity::Error) {
+                error = diagnostic.message;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
+{
+    std::optional<EventPickerResult> result;
+    AutoCompleteContext* overlay = nullptr;
+    if (m_condition) {
+        Condition& draft = m_conditionDraft;
+        const auto compareAndValue = [&]() {
+            ImGui::TextUnformatted("Sign of the test");
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##compare", CompareLabel(draft.compare).c_str())) {
+                for (std::size_t index = 0; index < static_cast<std::size_t>(CompareOp::Count);
+                     ++index) {
+                    const auto op = static_cast<CompareOp>(index);
+                    if (ImGui::Selectable(CompareLabel(op).c_str(), draft.compare == op))
+                        draft.compare = op;
+                }
+                ImGui::EndCombo();
+            }
+            ExpressionField(scene, "Value to compare", draft.value, overlay);
+        };
+        if (draft.kind == ConditionKind::KeyJustPressed ||
+            draft.kind == ConditionKind::KeyPressed ||
+            draft.kind == ConditionKind::KeyReleased) {
+            ImGui::TextUnformatted("Key");
+            DrawKeyPicker();
+        } else if (draft.kind == ConditionKind::ObjectNumber ||
+                   draft.kind == ConditionKind::ObjectDistance ||
+                   draft.kind == ConditionKind::ObjectAngle ||
+                   draft.kind == ConditionKind::ObjectFacingObject ||
+                   draft.kind == ConditionKind::ObjectAngleBetween) {
+            if (draft.kind == ConditionKind::ObjectDistance ||
+                draft.kind == ConditionKind::ObjectFacingObject ||
+                draft.kind == ConditionKind::ObjectAngleBetween) {
+                ImGui::TextUnformatted("Other object");
+                ObjectCombo("##otherObject", scene, draft.otherObjectId);
+            }
+            if (draft.kind == ConditionKind::ObjectAngle) {
+                ImGui::TextUnformatted("Rotation axis");
+                RotationAxisCombo(draft.axis);
+            } else if (draft.kind == ConditionKind::ObjectFacingObject) {
+                ImGui::TextUnformatted("Facing axis");
+                AxisCombo(draft.axis);
+            }
+            compareAndValue();
+        } else if (draft.kind == ConditionKind::ObjectSurfaceType ||
+                   draft.kind == ConditionKind::ObjectTransparencyState) {
+            const bool surface = draft.kind == ConditionKind::ObjectSurfaceType;
+            ImGui::TextUnformatted(surface ? "Surface type" : "Transparency state");
+            static constexpr const char* surfaces[] = {"Opaque", "Cutout", "Fade",
+                                                       "Transparent"};
+            static constexpr const char* states[] = {"Fully opaque", "Partially transparent",
+                                                     "Fully invisible", "Uses blending"};
+            const char* const* labels = surface ? surfaces : states;
+            const std::uint8_t safe = draft.mode < 4 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(260.0F);
+            if (ImGui::BeginCombo("##mode", labels[safe])) {
+                for (std::uint8_t index = 0; index < 4; ++index) {
+                    if (ImGui::Selectable(labels[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+        } else if (draft.kind == ConditionKind::ObjectCollision ||
+                   draft.kind == ConditionKind::ObjectCollisionStarted ||
+                   draft.kind == ConditionKind::ObjectCollisionEnded ||
+                   draft.kind == ConditionKind::ObjectInside) {
+            ImGui::TextUnformatted("Other object");
+            ObjectCombo("##otherObject", scene, draft.otherObjectId);
+            ImGui::TextUnformatted("Shape");
+            static constexpr const char* shapes[] = {"Bounds (cheapest)",
+                                                     "Oriented box (exact for boxes)",
+                                                     "Mesh (exact, most expensive)"};
+            const bool inside = draft.kind == ConditionKind::ObjectInside;
+            const int shapeCount = inside ? 2 : 3;
+            const std::uint8_t safe =
+                draft.mode < static_cast<std::uint8_t>(shapeCount) ? draft.mode : 0;
+            ImGui::SetNextItemWidth(320.0F);
+            if (ImGui::BeginCombo("##shape", shapes[safe])) {
+                for (int index = 0; index < shapeCount; ++index) {
+                    if (ImGui::Selectable(shapes[index],
+                                          draft.mode == static_cast<std::uint8_t>(index)))
+                        draft.mode = static_cast<std::uint8_t>(index);
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "Bounds is the cheapest, Oriented box is exact for boxes, Mesh is exact "
+                    "for any shape and costs the most; prefer Bounds or Oriented box unless "
+                    "you need triangle accuracy, and put cheap conditions (keys, distance) "
+                    "before mesh collisions in the same event.");
+            }
+        }
+    } else {
+        Action& draft = m_actionDraft;
+        if (draft.kind == ActionKind::ObjectNumber) {
+            ImGui::TextUnformatted("Modification's sign");
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##modify", ModifyLabel(draft.modify).c_str())) {
+                for (std::size_t index = 0; index < static_cast<std::size_t>(ModifyOp::Count);
+                     ++index) {
+                    const auto op = static_cast<ModifyOp>(index);
+                    if (ImGui::Selectable(ModifyLabel(op).c_str(), draft.modify == op))
+                        draft.modify = op;
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (NeedsOtherObject(draft.kind)) {
+            ImGui::TextUnformatted("Other object");
+            ObjectCombo("##otherObject", scene, draft.otherObjectId);
+        }
+        if (draft.kind == ActionKind::MoveLocal || draft.kind == ActionKind::RotateLocal ||
+            draft.kind == ActionKind::RotateWorld) {
+            ImGui::TextUnformatted("Axis");
+            AxisCombo(draft.localAxis);
+        }
+        if (draft.kind == ActionKind::RotateTowardAngle) {
+            ImGui::TextUnformatted("Rotation axis");
+            RotationAxisCombo(draft.localAxis);
+        }
+        const ArgumentLabelSet labels = LabelsFor(draft.kind);
+        for (std::size_t index = 0; index < draft.args.size(); ++index) {
+            const char* label = index < labels.count ? labels.labels[index] : "Value";
+            ExpressionField(scene, label, draft.args[index], overlay);
+        }
+    }
+
+    const std::string preview = m_condition ? DescribeCondition(scene, m_conditionDraft)
+                                           : DescribeAction(scene, m_actionDraft);
+    ImGui::Separator();
+    ImGui::TextWrapped("%s", preview.c_str());
+    if (!m_parameterError.empty())
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", m_parameterError.c_str());
+    ImGui::BeginDisabled(!DraftValid(scene));
+    if (ImGui::Button(m_editingRowId == 0 ? "Add" : "Apply")) {
+        std::string error;
+        if (NormalizeDraft(scene, error)) {
+            m_parameterError.clear();
+            result = Confirm(scene);
+        } else {
+            m_parameterError = std::move(error);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        ImGui::CloseCurrentPopup();
+        Close();
+    }
+    DrawAutoCompleteOverlay(overlay);
+    return result;
+}
+
+std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
+{
+    if (!m_open)
+        return std::nullopt;
+    if (m_needsDisplayConversion) {
+        // Stored expressions use object ids; the fields show current names.
+        if (m_condition)
+            m_conditionDraft.value = ToDisplayForm(m_conditionDraft.value, scene);
+        else
+            for (std::string& argument : m_actionDraft.args)
+                argument = ToDisplayForm(argument, scene);
+        m_needsDisplayConversion = false;
+    }
+    if (m_justOpened) {
+        ImGui::OpenPopup("Add event row");
+        m_justOpened = false;
+    }
+    const ImVec2 workSize = ImGui::GetMainViewport()->WorkSize;
+    const float margin = 24.0F;
+    const float maximumWidth = (std::max)(workSize.x - margin * 2.0F, 200.0F);
+    const float maximumHeight = (std::max)(workSize.y - margin * 2.0F, 160.0F);
+    const float width = (std::min)((std::max)(workSize.x * 0.7F, 480.0F), maximumWidth);
+    const float height = (std::min)((std::max)(workSize.y * 0.7F, 320.0F), maximumHeight);
+    ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2((std::min)(320.0F, maximumWidth), (std::min)(200.0F, maximumHeight)),
+        ImVec2(maximumWidth, maximumHeight));
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_Appearing,
+                            ImVec2(0.5F, 0.5F));
+
+    std::optional<EventPickerResult> result;
+    if (ImGui::BeginPopupModal("Add event row", nullptr,
+                              ImGuiWindowFlags_NoSavedSettings)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            ImGui::CloseCurrentPopup();
+            Close();
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && !ImGui::GetIO().WantTextInput) {
+            if (m_page == Page::SourceChoice)
+                RequestClose();
+            else
+                GoBack();
+        }
+        DrawBreadcrumb();
+        ImGui::Separator();
+        switch (m_page) {
+        case Page::SourceChoice: DrawSourceChoice(scene); break;
+        case Page::ObjectList: DrawObjectList(scene); break;
+        case Page::ObjectItems: DrawObjectItems(scene); break;
+        case Page::GlobalItems: result = DrawGlobalItems(scene); break;
+        case Page::Parameters: result = DrawParameters(scene); break;
+        }
+        if (result) {
+            ImGui::CloseCurrentPopup();
+            Close();
+        }
+        ImGui::EndPopup();
+    }
+    return result;
+}
+
+} // namespace eg::editor

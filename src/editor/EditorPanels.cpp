@@ -1,10 +1,26 @@
+#ifndef EG_ENGINE_BUILD_COMMIT
+#define EG_ENGINE_BUILD_COMMIT "unknown"
+#endif
+
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/EventInputMap.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/ProjectCopy.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -16,6 +32,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace eg::editor {
@@ -29,6 +47,49 @@ constexpr FileDialogFilter kMaterialFilters[] = {
     {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
+constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
+
+// Adapters for the event runtime: model bounds come from the editor cache and
+// runtime diagnostics go to the Console panel.
+bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum, Vec3& maximum)
+{
+    return static_cast<const ModelCache*>(context)->BoundsFor(object, minimum, maximum);
+}
+
+const CollisionMesh* RuntimeCollisionMesh(void* context, const SceneObject& object)
+{
+    return static_cast<ModelCache*>(context)->CollisionFor(object);
+}
+
+void RuntimeLogSink(void* context, const EventLogEntry& entry)
+{
+    auto& messages = *static_cast<std::deque<std::string>*>(context);
+    if (entry.kind == EventLogKind::DroppedRow) {
+        messages.push_back("Event row " + std::to_string(entry.rowId) +
+                           " not run (invalid expression)");
+        return;
+    }
+    const char* reason = "unsupported write";
+    switch (entry.kind) {
+    case EventLogKind::DivideByZero: reason = "divide by zero"; break;
+    case EventLogKind::NonFiniteResult: reason = "invalid math result"; break;
+    case EventLogKind::UnsupportedWrite: reason = "unsupported write"; break;
+    case EventLogKind::InvalidCondition: reason = "invalid condition value"; break;
+    case EventLogKind::InvalidWrite: reason = "invalid size or scale"; break;
+    case EventLogKind::OutOfRange: reason = "value out of range"; break;
+    case EventLogKind::DroppedRow: break; // handled above
+    default: break;
+    }
+    messages.push_back("Event row " + std::to_string(entry.rowId) + " skipped (" + reason + ")");
+}
+
+// Whether directional light objects appear in the Objects list. Flip to
+// hide their rows (lights stay editable from the Add Light window and the
+// viewport icon either way).
+constexpr bool kShowDirectionalLightsInObjectList = true;
+
+// Screen-space picking radius for directional light icons in the viewport.
+constexpr float kDirectionalLightIconPickRadius = 14.0F;
 
 bool IsTextureSlot(const FileDialogPurpose purpose)
 {
@@ -48,11 +109,54 @@ std::filesystem::path Utf8Path(const std::string& value)
     return std::filesystem::path(std::u8string(begin, begin + value.size()));
 }
 
+std::wstring Utf8ToWide(const std::string_view text)
+{
+    if (text.empty())
+        return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                           static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(),
+                        length);
+    return wide;
+}
+
+bool HasProjectManifestExtension(const std::filesystem::path& path)
+{
+    std::string extension = PathToUtf8(path.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension == ".egproj";
+}
+
+// Stored form for a user-picked file inside the project: project-relative
+// when the pick lives under the project root, otherwise absolute.
+std::string StoredPathForPickedFile(const std::filesystem::path& picked,
+                                    const eg::Project& project)
+{
+    if (const auto relative = eg::MakeProjectRelativePath(project.rootPath, picked))
+        return *relative;
+    return PathToUtf8(picked);
+}
+
 std::string LeafName(const std::string& utf8Path)
 {
     const std::size_t separator = utf8Path.find_last_of("/\\");
     return separator == std::string::npos ? utf8Path
                                           : utf8Path.substr(separator + 1);
+}
+
+// Scene names may not start or end with whitespace (the manifest writer
+// rejects them), so trim what the rename box returns before validating.
+std::string TrimmedName(const std::string& text)
+{
+    const auto notSpace = [](const unsigned char c) { return std::isspace(c) == 0; };
+    std::string trimmed = text;
+    trimmed.erase(trimmed.begin(), std::find_if(trimmed.begin(), trimmed.end(), notSpace));
+    trimmed.erase(std::find_if(trimmed.rbegin(), trimmed.rend(), notSpace).base(), trimmed.end());
+    return trimmed;
 }
 
 // Copies the FBX and its textures into <sceneDir>/assets/models/ and rewrites
@@ -150,6 +254,14 @@ std::filesystem::path RecentScenesStoragePath()
     return std::filesystem::path(appData) / "EGEngine" / "recent-scenes.txt";
 }
 
+std::filesystem::path RecentProjectsStoragePath()
+{
+    const char* appData = std::getenv("APPDATA");
+    if (appData == nullptr || appData[0] == '\0')
+        return {};
+    return std::filesystem::path(appData) / "EGEngine" / "recent-projects.txt";
+}
+
 float DrawSplitter(const char* id, const ImVec2 size, const bool vertical)
 {
     ImGui::InvisibleButton(id, size);
@@ -189,6 +301,13 @@ private:
     bool m_hasPrevious = false;
 };
 
+// Single capture point for scene snapshots so snapshot-based undo covers
+// the whole scene state from one place.
+SceneSnapshot CaptureSceneSnapshot(const Scene& scene)
+{
+    return {scene.Objects(), scene.HemisphereLights(), scene.Events()};
+}
+
 // Keyboard-editable numeric field: click and type a value (Enter or losing
 // focus commits, Up/Down step it). Clamps to [minimum, maximum] on commit.
 bool NumericFloat(const char* label, float& value, const float step,
@@ -224,7 +343,7 @@ bool DrawVec3(const char* label, float values[3], bool& activated, bool& committ
         if (axis != 0)
             ImGui::SameLine(0.0F, itemSpacing);
         ImGui::PushID(axis);
-        // Unity-style colored axis letter before a plain numeric field
+        // Colored axis letter before a plain numeric field
         // (hidden label, no steppers crowding the narrow panel).
         ImGui::PushStyleColor(ImGuiCol_Text, axisColors[axis]);
         ImGui::AlignTextToFramePadding();
@@ -248,11 +367,15 @@ void EditorPanels::QueueFileDialog(const FileDialogPurpose purpose)
     m_pendingFileDialogs.push_back(purpose);
 }
 
-void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene& scene)
+void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene& scene,
+                                         eg::render::IRenderer& renderer)
 {
+    m_ownerWindow = ownerWindow;
     ProcessOnePendingAction(ownerWindow);
     ApplyMaterialDialogResults(scene);
     ApplyImportMaterialResults();
+    ProcessProjectDialogResults(scene, renderer, ownerWindow);
+    ResolvePendingSwitch(scene, renderer, ownerWindow);
 }
 
 void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
@@ -261,6 +384,25 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
         return;
     const FileDialogPurpose purpose = m_pendingFileDialogs.front();
     m_pendingFileDialogs.pop_front();
+    if (purpose == FileDialogPurpose::SaveProjectFile) {
+        m_projectDialogResult = FileDialogResult{
+            purpose,
+            SaveFileDialog(ownerWindow, L"Save EG Engine Project",
+                           std::span<const FileDialogFilter>(kProjectFilters),
+                           L"New project")};
+        return;
+    }
+    if (purpose == FileDialogPurpose::OpenProjectFile) {
+        m_projectDialogResult = FileDialogResult{
+            purpose, OpenFileDialog(ownerWindow, L"Open EG Engine Project",
+                                    std::span<const FileDialogFilter>(kProjectFilters))};
+        return;
+    }
+    if (purpose == FileDialogPurpose::SaveAsFolder) {
+        m_projectDialogResult = FileDialogResult{
+            purpose, PickFolderDialog(ownerWindow, L"Save project copy to folder")};
+        return;
+    }
     const bool importingModel = purpose == FileDialogPurpose::ImportFbx;
     const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
         : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
@@ -286,6 +428,8 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         const SceneObject before = *object;
         std::string error;
         const std::string selectedPath = PathToUtf8(*result->path);
+        const std::string storedPath =
+            m_hasProject ? StoredPathForPickedFile(*result->path, m_project) : selectedPath;
         const int slotIndex = m_pendingMaterialSlot;
         m_pendingMaterialSlot = -1;
         Material* target = &object->material;
@@ -298,7 +442,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
         }
         bool changed = false;
         if (result->purpose == FileDialogPurpose::ReplaceMaterial) {
-            std::string extension = result->path->extension().string();
+            std::string extension = PathToUtf8(result->path->extension());
             std::transform(extension.begin(), extension.end(), extension.begin(),
                 [](const unsigned char character) { return static_cast<char>(std::tolower(character)); });
             if (extension == ".egmat") {
@@ -307,7 +451,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
                     SetStatus("Could not replace material: " + error);
                     continue;
                 }
-                document.material.sourceFile = selectedPath;
+                document.material.sourceFile = storedPath;
                 *target = std::move(document.material);
             } else {
                 ImageData image;
@@ -316,7 +460,7 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
                     continue;
                 }
                 Material material;
-                material.albedoMap = selectedPath;
+                material.albedoMap = storedPath;
                 *target = std::move(material);
             }
             changed = true;
@@ -328,59 +472,64 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
             }
             switch (result->purpose) {
             case FileDialogPurpose::ReplaceAlbedoMap:
-                target->albedoMap = selectedPath;
+                target->albedoMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceNormalMap:
-                target->normalMap = selectedPath;
+                target->normalMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceOrmMap:
-                target->ormMap = selectedPath;
+                target->ormMap = storedPath;
                 target->roughnessMap.clear();
                 target->metallicMap.clear();
                 target->aoMap.clear();
                 break;
             case FileDialogPurpose::ReplaceRoughnessMap:
                 target->ormMap.clear();
-                target->roughnessMap = selectedPath;
+                target->roughnessMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceMetallicMap:
                 target->ormMap.clear();
-                target->metallicMap = selectedPath;
+                target->metallicMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceAoMap:
                 target->ormMap.clear();
-                target->aoMap = selectedPath;
+                target->aoMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceEmissiveMap:
-                target->emissiveMap = selectedPath;
+                target->emissiveMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceHeightMap:
-                target->heightMap = selectedPath;
+                target->heightMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceSpecularMap:
-                target->specularMap = selectedPath;
+                target->specularMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceDetailMaskMap:
-                target->detailMaskMap = selectedPath;
+                target->detailMaskMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceDetailAlbedoMap:
-                target->detailAlbedoMap = selectedPath;
+                target->detailAlbedoMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceDetailNormalMap:
-                target->detailNormalMap = selectedPath;
+                target->detailNormalMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceClearCoatMaskMap:
-                target->clearCoatMaskMap = selectedPath;
+                target->clearCoatMaskMap = storedPath;
                 break;
             case FileDialogPurpose::ReplaceClearCoatRoughnessMap:
-                target->clearCoatRoughnessMap = selectedPath;
+                target->clearCoatRoughnessMap = storedPath;
                 break;
             default: break;
             }
             changed = true;
         }
         if (changed) {
-            if (!m_runtimeSession.IsPlaying()) m_history.PushObjectEdit(before, *object);
+            if (!m_runtimeSession.IsPlaying()) {
+                m_history.PushObjectEdit(before, *object);
+                // Keep linked copies' materials in sync with the edited
+                // original (transforms stay per-instance).
+                scene.SyncTemplateMaterialFromObject(object->id);
+            }
             SetStatus("Material updated for " + object->name);
         }
     }
@@ -402,6 +551,730 @@ void EditorPanels::ApplyImportMaterialResults()
         else
             SetStatus("Material updated in the model preview");
     }
+}
+
+void EditorPanels::ProcessProjectDialogResults(Scene& scene, eg::render::IRenderer& renderer,
+                                               const std::uintptr_t ownerWindow)
+{
+    if (!m_projectDialogResult.has_value())
+        return;
+    FileDialogResult result = std::move(*m_projectDialogResult);
+    m_projectDialogResult.reset();
+    if (!result.path.has_value()) {
+        if (result.purpose == FileDialogPurpose::SaveProjectFile) {
+            if (m_saveDialogForSwitch) {
+                m_saveDialogForSwitch = false;
+                m_pendingSwitch.reset();
+                m_switchDecision = SwitchDecision::Pending;
+                m_unsavedPromptRequested = false;
+                m_unsavedPromptShown = false;
+                SetStatus("Save cancelled - switch cancelled");
+            } else {
+                SetStatus("Save cancelled");
+            }
+        }
+        return;
+    }
+    switch (result.purpose) {
+    case FileDialogPurpose::OpenProjectFile:
+        StageOpenProject(*result.path, scene);
+        break;
+    case FileDialogPurpose::SaveProjectFile:
+        FirstSaveToProjectFile(*result.path, scene, renderer, ownerWindow);
+        break;
+    case FileDialogPurpose::SaveAsFolder:
+        PerformSaveAs(*result.path, scene, renderer, ownerWindow);
+        break;
+    default:
+        break;
+    }
+}
+
+void EditorPanels::ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
+                                        const std::uintptr_t ownerWindow)
+{
+    if (!m_pendingSwitch.has_value() || m_switchDecision == SwitchDecision::Pending)
+        return;
+    const SwitchDecision decision = m_switchDecision;
+    m_switchDecision = SwitchDecision::Pending;
+    m_unsavedPromptRequested = false;
+    m_unsavedPromptShown = false;
+    if (decision == SwitchDecision::Cancel) {
+        m_pendingSwitch.reset();
+        SetStatus("Switch cancelled");
+        return;
+    }
+    if (decision == SwitchDecision::Save) {
+        if (!m_hasProject) {
+            // First save: choose where the project lives, then resume the switch.
+            m_saveDialogForSwitch = true;
+            m_switchDecision = SwitchDecision::Pending;
+            QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+            return;
+        }
+        if (!SaveCurrentSceneAndProject(scene)) {
+            // The save already reported why it failed; stay on the current scene.
+            m_pendingSwitch.reset();
+            return;
+        }
+    }
+    PendingProjectSwitch pending = std::move(*m_pendingSwitch);
+    m_pendingSwitch.reset();
+    FinalizeSwitch(std::move(pending), scene, renderer, ownerWindow);
+}
+
+void EditorPanels::DrawUnsavedChangesPrompt()
+{
+    if (!m_pendingSwitch.has_value() || m_switchDecision != SwitchDecision::Pending)
+        return;
+    if (m_saveDialogForSwitch)
+        return;
+    if (!m_unsavedPromptRequested) {
+        ImGui::OpenPopup("UnsavedChanges");
+        m_unsavedPromptRequested = true;
+    }
+    if (ImGui::BeginPopupModal("UnsavedChanges", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        m_unsavedPromptShown = true;
+        ImGui::TextUnformatted("Save changes to the current scene?");
+        if (ImGui::Button("Save")) {
+            m_switchDecision = SwitchDecision::Save;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard")) {
+            m_switchDecision = SwitchDecision::Discard;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            m_switchDecision = SwitchDecision::Cancel;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    } else if (m_unsavedPromptShown) {
+        // Popup dismissed without a button choice (Esc / close button).
+        m_switchDecision = SwitchDecision::Cancel;
+    }
+}
+
+bool EditorPanels::IsSceneDirty(const Scene& scene)
+{
+    if (!m_hasSavedScene)
+        return false;
+    // Serializing two scenes every frame is wasteful. Recheck only when the
+    // user interacted, the object list changed shape, or the history moved;
+    // otherwise reuse the cached answer. Any scene edit needs one of those.
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool interacted = io.MouseDelta.x != 0.0F || io.MouseDelta.y != 0.0F ||
+        io.MouseDown[0] || io.MouseDown[1] || io.MouseWheel != 0.0F ||
+        ImGui::IsAnyItemActive();
+    const bool stateChanged = scene.StructureRevision() != m_dirtyCacheStructureRevision ||
+        m_history.Cursor() != m_dirtyCacheHistoryCursor ||
+        m_history.Size() != m_dirtyCacheHistoryCount;
+    if (!m_dirtyCacheValid || interacted || stateChanged) {
+        if (m_savedSceneText.empty() && !SerializeScene(m_savedScene, m_savedSceneText))
+            return false;
+        std::string current;
+        if (!SerializeScene(scene, current))
+            return false;
+        m_dirtyCacheResult = current != m_savedSceneText;
+        m_dirtyCacheValid = true;
+        m_dirtyCacheStructureRevision = scene.StructureRevision();
+        m_dirtyCacheHistoryCursor = m_history.Cursor();
+        m_dirtyCacheHistoryCount = m_history.Size();
+    }
+    return m_dirtyCacheResult;
+}
+
+void EditorPanels::NoteSceneSaved(const Scene& scene)
+{
+    m_savedScene = scene;
+    m_hasSavedScene = true;
+    m_savedSceneText.clear();
+    m_dirtyCacheValid = false;
+}
+
+bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
+{
+    if (!m_hasProject) {
+        SetStatus("Choose where to save the project first.");
+        return false;
+    }
+    if (m_currentSceneIndex >= m_project.scenes.size()) {
+        SetStatus("No scene is open.");
+        return false;
+    }
+    std::string document;
+    std::string error;
+    if (!SerializeScene(scene, document, &error)) {
+        SetStatus(error);
+        return false;
+    }
+    m_project.scenes[m_currentSceneIndex].document = std::move(document);
+    m_project.activeScene = m_currentSceneIndex;
+    m_project.modified = eg::CurrentUtcTimestamp();
+    if (!SaveProject(m_project, &error)) {
+        SetStatus(error);
+        return false;
+    }
+    WriteCurrentProjectSettings();
+    NoteSceneSaved(scene);
+    SetStatus("Saved project '" + m_project.DisplayName() + "'");
+    return true;
+}
+
+void EditorPanels::RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene)
+{
+    m_pendingSwitch = std::move(pending);
+    m_switchDecision = IsSceneDirty(scene) ? SwitchDecision::Pending : SwitchDecision::Discard;
+    m_unsavedPromptRequested = false;
+    m_unsavedPromptShown = false;
+}
+
+void EditorPanels::StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene)
+{
+    eg::Project project;
+    std::string error;
+    if (!LoadProject(manifestPath, project, &error)) {
+        SetStatus("Could not open project: " + error);
+        return;
+    }
+    StageProjectOpen(std::move(project), scene);
+}
+
+void EditorPanels::StageProjectOpen(eg::Project&& project, const Scene& scene)
+{
+    // Editor settings are best-effort: a missing or unreadable
+    // settings/editor.json must never block opening the project.
+    eg::EditorSettings settings;
+    std::string settingsError;
+    const bool hasSettings = LoadEditorSettings(
+        project.rootPath / "settings" / "editor.json", settings, &settingsError);
+
+    if (project.scenes.empty()) {
+        // A manifest without scenes still opens: start it with an empty one
+        // so the editor has something to show and the next save keeps it.
+        std::string document;
+        std::string error;
+        if (!SerializeScene(Scene{}, document, &error)) {
+            SetStatus(error);
+            return;
+        }
+        project.scenes.push_back({"Scene 1", std::move(document), {}});
+        project.activeScene = 0;
+        project.modified = eg::CurrentUtcTimestamp();
+    }
+    std::size_t index = project.activeScene < project.scenes.size() ? project.activeScene : 0;
+    if (hasSettings) {
+        std::string wanted = settings.lastSceneName;
+        if (wanted.empty() && !settings.lastScene.empty())
+            wanted = eg::PathToUtf8(Utf8Path(settings.lastScene).stem());
+        for (std::size_t i = 0; i < project.scenes.size() && !wanted.empty(); ++i) {
+            if (project.scenes[i].name == wanted) {
+                index = i;
+                break;
+            }
+        }
+    }
+    Scene loaded;
+    std::string error;
+    if (!DeserializeScene(project.scenes[index].document, loaded, &error)) {
+        SetStatus("Could not load the project scene '" + project.scenes[index].name +
+                  "': " + error);
+        return;
+    }
+    PendingProjectSwitch pending;
+    pending.kind = PendingProjectSwitch::Kind::OpenProject;
+    pending.project = std::move(project);
+    pending.scene = std::move(loaded);
+    pending.sceneIndex = index;
+    if (hasSettings)
+        pending.editorSettings = std::move(settings);
+    RequestSwitch(std::move(pending), scene);
+}
+
+void EditorPanels::StageProjectSceneSwitch(const std::size_t sceneIndex, const Scene& scene)
+{
+    if (!m_hasProject || sceneIndex >= m_project.scenes.size() ||
+        sceneIndex == m_currentSceneIndex)
+        return;
+    Scene loaded;
+    std::string error;
+    if (!DeserializeScene(m_project.scenes[sceneIndex].document, loaded, &error)) {
+        SetStatus("Could not load scene: " + error);
+        return;
+    }
+    PendingProjectSwitch pending;
+    pending.kind = PendingProjectSwitch::Kind::SwitchScene;
+    pending.scene = std::move(loaded);
+    pending.sceneIndex = sceneIndex;
+    RequestSwitch(std::move(pending), scene);
+}
+
+void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
+                                  eg::render::IRenderer& renderer,
+                                  const std::uintptr_t ownerWindow)
+{
+    switch (pending.kind) {
+    case PendingProjectSwitch::Kind::OpenProject:
+        ApplyProjectSwitch(std::move(pending.project), std::move(pending.scene),
+                           pending.sceneIndex, scene, renderer, ownerWindow,
+                           pending.editorSettings);
+        break;
+    case PendingProjectSwitch::Kind::SwitchScene:
+        // Use the live project: a "Save" decision may have rewritten it
+        // after the switch was staged.
+        ApplyProjectSwitch(m_project, std::move(pending.scene), pending.sceneIndex, scene,
+                           renderer, ownerWindow, std::nullopt);
+        break;
+    case PendingProjectSwitch::Kind::NewProject: {
+        // Drop the project association; the next Save asks where it lives.
+        ResetSceneState(Scene{}, scene, renderer);
+        m_project = {};
+        m_hasProject = false;
+        m_currentSceneIndex = 0;
+        m_savedScene = Scene{};
+        m_hasSavedScene = true;
+        ImGui::GetIO().IniFilename = m_defaultIniPath.c_str();
+        UpdateWindowTitle(ownerWindow, false);
+        SetStatus("New project");
+        break;
+    }
+    case PendingProjectSwitch::Kind::NewSceneInProject: {
+        if (!m_hasProject)
+            return;
+        eg::Project project = m_project;
+        std::string document;
+        std::string error;
+        if (!SerializeScene(Scene{}, document, &error)) {
+            SetStatus(error);
+            return;
+        }
+        ProjectScene entry;
+        entry.name = NextSceneName();
+        entry.document = std::move(document);
+        project.scenes.push_back(std::move(entry));
+        const std::size_t index = project.scenes.size() - 1;
+        project.activeScene = index;
+        project.modified = eg::CurrentUtcTimestamp();
+        if (!SaveProject(project, &error)) {
+            SetStatus("Could not save the project: " + error);
+            return;
+        }
+        ApplyProjectSwitch(std::move(project), Scene{}, index, scene, renderer, ownerWindow,
+                           std::nullopt);
+        break;
+    }
+    }
+}
+
+void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
+                                   eg::render::IRenderer& renderer)
+{
+    if (m_runtimeSession.IsPlaying()) {
+        m_runtimeSession.Stop();
+        m_eventRuntime.Stop();
+        m_inputLatch.ReleaseAll();
+    }
+    m_eventSheetPanel.Reset();
+    m_dirtyCacheValid = false;
+    m_selectedObjectId = 0;
+    m_selectedObjectIds.clear();
+    m_propertyEditActive = false;
+    m_propertyEditObjectId = 0;
+    m_history.Clear();
+    m_modelCache.Clear(renderer);
+    for (const auto& entry : m_textureThumbnails) {
+        if (entry.second != eg::render::InvalidTextureHandle)
+            renderer.ReleaseTexture(entry.second);
+    }
+    m_textureThumbnails.clear();
+    m_reportedMissingModels.clear();
+    scene = std::move(loadedScene);
+}
+
+void EditorPanels::SetProjectIniPath()
+{
+    std::error_code ec;
+    std::filesystem::create_directories(m_project.rootPath / "settings", ec);
+    m_projectIniPath = eg::PathToUtf8(m_project.rootPath / "settings" / "imgui.ini");
+    ImGui::GetIO().IniFilename = m_projectIniPath.c_str();
+}
+
+void EditorPanels::ApplyProjectSwitch(
+    eg::Project project, Scene&& loadedScene, const std::size_t sceneIndex, Scene& scene,
+    eg::render::IRenderer& renderer, const std::uintptr_t ownerWindow,
+    const std::optional<eg::EditorSettings>& editorSettings)
+{
+    WriteCurrentProjectSettings();
+    ResetSceneState(std::move(loadedScene), scene, renderer);
+    m_project = std::move(project);
+    m_hasProject = true;
+    m_currentSceneIndex = m_project.scenes.empty()
+                              ? 0
+                              : (std::min)(sceneIndex, m_project.scenes.size() - 1);
+    m_project.activeScene = m_currentSceneIndex;
+    NoteSceneSaved(scene);
+    if (editorSettings.has_value())
+        ApplyEditorSettings(*editorSettings);
+    SetProjectIniPath();
+    RecordRecentProject(m_project.manifestPath);
+    UpdateWindowTitle(ownerWindow, false);
+    // Persist lastScene for the scene we just opened, not the previous one.
+    WriteCurrentProjectSettings();
+    SetStatus("Opened project '" + m_project.DisplayName() + "'");
+}
+
+void EditorPanels::FirstSaveToProjectFile(const std::filesystem::path& picked, Scene& scene,
+                                          eg::render::IRenderer& renderer,
+                                          const std::uintptr_t ownerWindow)
+{
+    std::filesystem::path manifest = picked;
+    if (!HasProjectManifestExtension(manifest))
+        manifest += ".egproj";
+    const std::filesystem::path folder = manifest.parent_path();
+    const auto cancelSaveDialogForSwitch = [&]() {
+        m_saveDialogForSwitch = false;
+        m_pendingSwitch.reset();
+        m_switchDecision = SwitchDecision::Pending;
+        m_unsavedPromptRequested = false;
+        m_unsavedPromptShown = false;
+    };
+    std::string error;
+    // The project folder keeps its assets beside the .egproj; make the
+    // standard subfolders even when the scene references nothing yet.
+    std::error_code folderError;
+    std::filesystem::create_directories(folder / "assets" / "models", folderError);
+    std::filesystem::create_directories(folder / "assets" / "materials", folderError);
+    // Bring the models and textures the scene references beside the project.
+    if (!eg::CopySceneAssetsToDirectory(scene, AssetBaseDirectory(), folder, &error)) {
+        SetStatus(error);
+        if (m_saveDialogForSwitch)
+            cancelSaveDialogForSwitch();
+        return;
+    }
+    std::string document;
+    if (!eg::SerializeScene(scene, document, &error)) {
+        SetStatus(error);
+        if (m_saveDialogForSwitch)
+            cancelSaveDialogForSwitch();
+        return;
+    }
+    eg::Project created;
+    created.rootPath = folder;
+    created.manifestPath = manifest;
+    created.name = eg::PathToUtf8(manifest.stem());
+    created.engineVersion = std::string(eg::kEngineVersion);
+    created.created = eg::CurrentUtcTimestamp();
+    created.modified = created.created;
+    created.activeScene = 0;
+    created.scenes = {{"Scene 1", std::move(document), {}}};
+    if (!eg::SaveProject(created, &error)) {
+        SetStatus("Could not save the project: " + error);
+        if (m_saveDialogForSwitch)
+            cancelSaveDialogForSwitch();
+        return;
+    }
+    m_project = std::move(created);
+    m_hasProject = true;
+    m_currentSceneIndex = 0;
+    SetProjectIniPath();
+    RecordRecentProject(m_project.manifestPath);
+    NoteSceneSaved(scene);
+    WriteCurrentProjectSettings();
+    UpdateWindowTitle(ownerWindow, false);
+    SetStatus("Saved project '" + m_project.DisplayName() + "'");
+    if (m_saveDialogForSwitch) {
+        m_saveDialogForSwitch = false;
+        PendingProjectSwitch pending = std::move(*m_pendingSwitch);
+        m_pendingSwitch.reset();
+        m_switchDecision = SwitchDecision::Pending;
+        m_unsavedPromptRequested = false;
+        m_unsavedPromptShown = false;
+        FinalizeSwitch(std::move(pending), scene, renderer, ownerWindow);
+    }
+}
+
+void EditorPanels::SaveProjectStructure()
+{
+    if (!m_hasProject)
+        return;
+    m_project.activeScene = m_currentSceneIndex;
+    m_project.modified = eg::CurrentUtcTimestamp();
+    std::string error;
+    if (!eg::SaveProject(m_project, &error)) {
+        SetStatus("Could not save the project: " + error);
+        return;
+    }
+    WriteCurrentProjectSettings();
+}
+
+std::string EditorPanels::CurrentSceneName() const
+{
+    if (m_hasProject && m_currentSceneIndex < m_project.scenes.size())
+        return m_project.scenes[m_currentSceneIndex].name;
+    return {};
+}
+
+std::string EditorPanels::NextSceneName() const
+{
+    for (int number = 1; number < 10000; ++number) {
+        const std::string candidate = "Scene " + std::to_string(number);
+        bool used = false;
+        for (const ProjectScene& entry : m_project.scenes)
+            used = used || entry.name == candidate;
+        if (!used)
+            return candidate;
+    }
+    return "Scene";
+}
+
+void EditorPanels::DrawSceneSwitcher(Scene& scene)
+{
+    ImGui::SetNextItemWidth(190.0F);
+    const std::string preview = m_hasProject ? CurrentSceneName() : "Untitled";
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    if (ImGui::BeginCombo("##SceneBar", preview.c_str())) {
+        if (m_hasProject) {
+            for (std::size_t index = 0; index < m_project.scenes.size(); ++index) {
+                ImGui::PushID(static_cast<int>(index));
+                const bool selected = index == m_currentSceneIndex;
+                if (ImGui::Selectable(m_project.scenes[index].name.c_str(), selected) &&
+                    !selected)
+                    StageProjectSceneSwitch(index, scene);
+                if (ImGui::BeginPopupContextItem("##SceneContext")) {
+                    if (ImGui::MenuItem("Rename")) {
+                        m_renameSceneRequested = true;
+                        m_renameSceneIndex = index;
+                        m_renameSceneBuffer = m_project.scenes[index].name;
+                    }
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+            }
+        } else {
+            ImGui::TextDisabled("No project open");
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    const bool canMove = m_hasProject && !m_runtimeSession.IsPlaying();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove || m_currentSceneIndex == 0);
+    if (ImGui::ArrowButton("##SceneUp", ImGuiDir_Up)) {
+        std::swap(m_project.scenes[m_currentSceneIndex],
+                  m_project.scenes[m_currentSceneIndex - 1]);
+        --m_currentSceneIndex;
+        SaveProjectStructure();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove || !m_hasProject ||
+                         m_currentSceneIndex + 1 >= m_project.scenes.size());
+    if (ImGui::ArrowButton("##SceneDown", ImGuiDir_Down)) {
+        std::swap(m_project.scenes[m_currentSceneIndex],
+                  m_project.scenes[m_currentSceneIndex + 1]);
+        ++m_currentSceneIndex;
+        SaveProjectStructure();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!canMove);
+    if (ImGui::Button("Rename")) {
+        m_renameSceneRequested = true;
+        m_renameSceneIndex = m_currentSceneIndex;
+        m_renameSceneBuffer = CurrentSceneName();
+    }
+    ImGui::EndDisabled();
+}
+
+void EditorPanels::DrawSceneRenamePopup()
+{
+    if (m_renameSceneRequested) {
+        ImGui::OpenPopup("Rename Scene");
+        m_renameSceneRequested = false;
+    }
+    if (!ImGui::BeginPopupModal("Rename Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    char buffer[256]{};
+    std::snprintf(buffer, sizeof(buffer), "%s", m_renameSceneBuffer.c_str());
+    ImGui::TextUnformatted("Scene name");
+    ImGui::SetNextItemWidth(280.0F);
+    if (ImGui::InputText("##SceneName", buffer, sizeof(buffer)))
+        m_renameSceneBuffer = buffer;
+    const std::string candidate = TrimmedName(m_renameSceneBuffer);
+    bool duplicate = false;
+    if (m_hasProject) {
+        for (std::size_t index = 0; index < m_project.scenes.size(); ++index) {
+            if (index != m_renameSceneIndex &&
+                m_project.scenes[index].name == candidate)
+                duplicate = true;
+        }
+    }
+    const bool valid = !candidate.empty() && !duplicate;
+    if (!valid) {
+        ImGui::TextColored(ImVec4(1.0F, 0.4F, 0.4F, 1.0F),
+                           duplicate ? "That name is already used."
+                                     : "The name cannot be empty.");
+    }
+    ImGui::BeginDisabled(!valid);
+    if (ImGui::Button("Rename")) {
+        if (m_hasProject && m_renameSceneIndex < m_project.scenes.size()) {
+            m_project.scenes[m_renameSceneIndex].name = candidate;
+            SaveProjectStructure();
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel"))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
+                                 eg::render::IRenderer& renderer,
+                                 const std::uintptr_t ownerWindow)
+{
+    (void)renderer; // Relative references stay identical in the copy; caches remain valid.
+    if (!m_hasProject) {
+        // Nothing to copy yet: the first save asks for the project file.
+        QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+        return;
+    }
+    const std::string folderName = eg::PathToUtf8(folder.filename());
+    if (!eg::IsSafeProjectFileName(folderName)) {
+        SetStatus("Folder name '" + folderName + "' is not a safe project name.");
+        return;
+    }
+    if (IsSceneDirty(scene) && !SaveCurrentSceneAndProject(scene))
+        return;
+
+    std::string error;
+    if (!CopyProjectFolder(m_project.rootPath, folder, &error)) {
+        SetStatus("Save As failed: " + error);
+        return;
+    }
+    const std::filesystem::path oldManifest = folder / m_project.manifestPath.filename();
+    eg::Project copied;
+    if (!LoadProject(oldManifest, copied, &error)) {
+        SetStatus("Project copied but its manifest could not be read back: " + error);
+        return;
+    }
+    copied.name = folderName;
+    copied.manifestPath = folder / eg::Utf8Path(folderName + ".egproj");
+    copied.modified = eg::CurrentUtcTimestamp();
+    if (!SaveProject(copied, &error)) {
+        SetStatus("Project copied but its manifest could not be updated: " + error);
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove(oldManifest, ec);
+    m_project = std::move(copied);
+    m_currentSceneIndex = m_project.scenes.empty()
+                              ? 0
+                              : (std::min)(m_project.activeScene, m_project.scenes.size() - 1);
+    SetProjectIniPath();
+    RecordRecentProject(m_project.manifestPath);
+    UpdateWindowTitle(ownerWindow, false);
+    SetStatus("Saved project copy to " + eg::PathToUtf8(folder));
+}
+
+void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const bool dirty)
+{
+    std::string title =
+        m_hasProject ? ("EG Engine - " + m_project.DisplayName()) : "EG Engine";
+    title += " [";
+    title += EG_ENGINE_BUILD_COMMIT;
+    title += "]";
+    if (dirty)
+        title += " *";
+    if (title == m_lastWindowTitle)
+        return;
+    m_lastWindowTitle = title;
+#ifdef _WIN32
+    SetWindowTextW(reinterpret_cast<HWND>(ownerWindow), Utf8ToWide(title).c_str());
+#else
+    (void)ownerWindow;
+#endif
+}
+
+void EditorPanels::EnsureRecentProjectsLoaded()
+{
+    if (m_recentProjectsLoaded)
+        return;
+    const auto storage = RecentProjectsStoragePath();
+    if (!storage.empty())
+        m_recentProjects.Load(storage);
+    m_recentProjectsLoaded = true;
+}
+
+void EditorPanels::RecordRecentProject(const std::filesystem::path& manifestPath)
+{
+    EnsureRecentProjectsLoaded();
+    const auto storage = RecentProjectsStoragePath();
+    if (!storage.empty())
+        m_recentProjects.Record(manifestPath, storage);
+}
+
+eg::EditorSettings EditorPanels::CaptureEditorSettings() const
+{
+    eg::EditorSettings settings;
+    settings.hasCamera = true;
+    settings.cameraPosition = m_camera.Position();
+    settings.cameraForward = m_camera.Forward();
+    settings.cameraPivot = m_camera.Pivot();
+    settings.showGrid = m_showViewportGrid;
+    settings.snapEnabled = m_snapEnabled;
+    switch (m_gizmoMode) {
+    case GizmoMode::Hand: settings.gizmoMode = "hand"; break;
+    case GizmoMode::Translate: settings.gizmoMode = "translate"; break;
+    case GizmoMode::Rotate: settings.gizmoMode = "rotate"; break;
+    case GizmoMode::Scale: settings.gizmoMode = "scale"; break;
+    case GizmoMode::Universal: settings.gizmoMode = "universal"; break;
+    }
+    return settings;
+}
+
+void EditorPanels::ApplyEditorSettings(const eg::EditorSettings& settings)
+{
+    if (settings.hasCamera) {
+        m_camera.SetOrbitPivot(settings.cameraPivot, false);
+        m_camera.SetPose(settings.cameraPosition, settings.cameraForward);
+    }
+    m_showViewportGrid = settings.showGrid;
+    m_snapEnabled = settings.snapEnabled;
+    if (settings.gizmoMode == "hand")
+        m_gizmoMode = GizmoMode::Hand;
+    else if (settings.gizmoMode == "rotate")
+        m_gizmoMode = GizmoMode::Rotate;
+    else if (settings.gizmoMode == "scale")
+        m_gizmoMode = GizmoMode::Scale;
+    else if (settings.gizmoMode == "universal")
+        m_gizmoMode = GizmoMode::Universal;
+    else
+        m_gizmoMode = GizmoMode::Translate;
+}
+
+void EditorPanels::WriteCurrentProjectSettings() const
+{
+    if (!m_hasProject)
+        return;
+    eg::EditorSettings settings = CaptureEditorSettings();
+    settings.lastSceneName = CurrentSceneName();
+    std::string error;
+    // Best effort: losing view state must never block saving or switching.
+    SaveEditorSettings(settings, m_project.rootPath / "settings" / "editor.json", &error);
+}
+
+std::filesystem::path EditorPanels::CurrentSceneDirectory() const
+{
+    return m_hasProject ? m_project.rootPath : std::filesystem::path{};
+}
+
+std::filesystem::path EditorPanels::AssetBaseDirectory() const
+{
+    return CurrentSceneDirectory();
 }
 
 std::optional<FileDialogResult> EditorPanels::TakeFileDialogResult()
@@ -434,8 +1307,28 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoSavedSettings;
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
+    m_frameDirty = IsSceneDirty(scene);
+    UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene);
-    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
+    DrawUnsavedChangesPrompt();
+    const ImGuiIO& inputIo = ImGui::GetIO();
+    const bool anyPopupOpen = ImGui::IsPopupOpen(
+        nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool samplingInput = m_runtimeSession.IsPlaying() &&
+        !m_runtimeSession.IsPaused() && !inputIo.WantTextInput && !inputIo.AppFocusLost &&
+        !anyPopupOpen;
+    if (samplingInput)
+        m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
+    else if (m_runtimeSession.IsPlaying())
+        m_inputLatch.ReleaseAll(); // no stuck keys while unfocused, typing or in a dialog
+    m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
+                                 m_centerView == CenterView::Events);
+    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
+                             [this](Scene& runtimeScene, double fixedDelta) {
+                                 m_eventRuntime.Tick(runtimeScene,
+                                                     static_cast<float>(fixedDelta),
+                                                     m_inputLatch.ConsumeForTick());
+                             });
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
@@ -473,7 +1366,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::SameLine(0.0F, 0.0F);
     ImGui::BeginChild("ScenePanelHost", ImVec2(sceneWidth, sceneHeight),
                       ImGuiChildFlags_Borders);
-    DrawViewport(frameScene, viewport, renderer);
+    if (m_centerView == CenterView::Events)
+        DrawEventSheet(frameScene);
+    else
+        DrawViewport(frameScene, viewport, renderer);
     ImGui::EndChild();
     ImGui::SameLine(0.0F, 0.0F);
     m_propertiesPanelWidth = std::clamp(m_propertiesPanelWidth -
@@ -511,90 +1407,180 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
 void EditorPanels::DrawSceneToolbar(Scene& scene)
 {
     ImGuiIO& io = ImGui::GetIO();
-    if (!m_recentScenesLoaded) {
-        const auto storage = RecentScenesStoragePath();
-        if (!storage.empty()) m_recentScenes.Load(storage);
-        m_recentScenesLoaded = true;
-    }
-    const auto recordRecentScene = [this]() {
-        const auto storage = RecentScenesStoragePath();
-        if (!storage.empty()) m_recentScenes.Record(m_scenePath, storage);
-    };
+    EnsureRecentProjectsLoaded();
+    constexpr float kToggleWidth = 72.0F;
+    constexpr float kAddLightWidth = 96.0F;
+    const float toolbarSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float rightButtonsWidth = kAddLightWidth + kToggleWidth * 2.0F + toolbarSpacing * 2.0F;
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
-        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing();
-    const bool saveShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_S);
-    const bool loadShortcut = shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O);
+        !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
+    // repeat=false: holding a shortcut key must not fire the action over
+    // and over (each save rewrites the file and appends a console line).
+    const bool saveShortcut =
+        shortcutAllowed && command && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false);
+    const bool saveAsShortcut =
+        shortcutAllowed && command && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false);
+    const bool openShortcut =
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_O, false);
+    const bool newProjectShortcut =
+        shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_N, false);
 
-    const float scenePathWidth = std::clamp(ImGui::GetContentRegionAvail().x * 0.24F,
-                                             128.0F, 250.0F);
-    ToolbarFlow toolbar;
-    ImGui::SetNextItemWidth(scenePathWidth);
-    ImGui::InputText("Scene file", m_scenePath, sizeof(m_scenePath));
-    toolbar.Record();
-    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-    toolbar.Place(52.0F);
-    if (ImGui::Button("Save") || saveShortcut) {
-        if (SaveScene(scene, m_scenePath, &m_status)) {
-            recordRecentScene();
-            SetStatus(std::string("Saved ") + m_scenePath);
-        } else {
-            SetStatus(m_status);
+    const auto doSave = [&]() {
+        // Save always saves the project. The first save asks where the
+        // project file lives; later saves write straight back to it.
+        if (!m_hasProject) {
+            QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+            SetStatus("Choose where to save the project");
+            return;
         }
-    }
-    toolbar.Record();
-    toolbar.Place(52.0F);
-    if ((ImGui::Button("Load") || loadShortcut) && m_scenePath[0] != '\0') {
-        if (LoadScene(m_scenePath, scene, &m_status)) {
-            recordRecentScene();
-            m_history.Clear();
+        SaveCurrentSceneAndProject(scene);
+    };
+    const auto doSaveAs = [&]() {
+        if (!m_hasProject) {
+            QueueFileDialog(FileDialogPurpose::SaveProjectFile);
+            return;
+        }
+        QueueFileDialog(FileDialogPurpose::SaveAsFolder);
+    };
+    const auto doOpenProject = [&]() { QueueFileDialog(FileDialogPurpose::OpenProjectFile); };
+    const auto doNewProject = [&]() {
+        PendingProjectSwitch pending;
+        pending.kind = PendingProjectSwitch::Kind::NewProject;
+        RequestSwitch(std::move(pending), scene);
+    };
+    const auto doNewScene = [&]() {
+        if (m_hasProject) {
+            PendingProjectSwitch pending;
+            pending.kind = PendingProjectSwitch::Kind::NewSceneInProject;
+            RequestSwitch(std::move(pending), scene);
+        } else {
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
+            scene.ReplaceObjects({});
+            scene.ReplaceHemisphereLights({});
             m_propertyEditActive = false;
             m_propertyEditObjectId = 0;
+            m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
             m_selectedObjectId = 0;
             m_selectedObjectIds.clear();
-            SetStatus(std::string("Loaded ") + m_scenePath);
-        } else {
-            SetStatus(m_status);
+            NoteSceneSaved(scene);
+            SetStatus("New scene");
         }
+    };
+    if (saveShortcut)
+        doSave();
+    if (saveAsShortcut)
+        doSaveAs();
+    if (openShortcut)
+        doOpenProject();
+    if (newProjectShortcut)
+        doNewProject();
+
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const auto buttonWidth = [](const char* label) {
+        return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
+    };
+    const float arrowWidth = ImGui::GetFrameHeight();
+    const float wLoad = buttonWidth("Load");
+    const float wRenameBtn = buttonWidth("Rename");
+    const float wNewSceneBtn = buttonWidth("New Scene");
+    const float wNewProjectBtn = buttonWidth("New Project");
+    const float wSaveAsBtn = buttonWidth("Save As");
+    const float wSaveBtn = buttonWidth("Save");
+    const float rightGroupWidth =
+        wNewSceneBtn + wNewProjectBtn + wSaveAsBtn + wSaveBtn + spacing * 3.0F;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float sceneBarWidth =
+        190.0F + arrowWidth * 2.0F + wRenameBtn + spacing * 3.0F;
+    float comboWidth = std::clamp(available * 0.23F, 160.0F, 300.0F);
+    bool collapseRightGroup = false;
+    if (sceneBarWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
+        available) {
+        comboWidth = (std::max)(140.0F,
+                                available - sceneBarWidth - wLoad - spacing * 3.0F -
+                                    rightGroupWidth);
+        if (sceneBarWidth + spacing + wLoad + spacing + comboWidth + spacing + rightGroupWidth >
+            available)
+            collapseRightGroup = true;
     }
-    toolbar.Record();
-    toolbar.Place(96.0F);
-    if (ImGui::Button("New Scene")) {
-        const SceneSnapshot before = scene.Objects();
-        scene.ReplaceObjects({});
-        m_propertyEditActive = false;
-        m_propertyEditObjectId = 0;
-        m_history.PushSceneSnapshot(before, scene.Objects());
-        m_selectedObjectId = 0;
-        m_selectedObjectIds.clear();
-        SetStatus("New scene");
-    }
-    toolbar.Record();
-    toolbar.Place(132.0F);
-    const bool recentScenesOpen = ImGui::BeginCombo("Recent", "Recent scenes");
-    toolbar.Record();
-    if (recentScenesOpen) {
-        for (const std::string& path : m_recentScenes.Paths()) {
-            const bool selected = path == m_scenePath;
-            if (ImGui::Selectable(path.c_str(), selected)) {
-                std::snprintf(m_scenePath, sizeof(m_scenePath), "%s", path.c_str());
-                if (LoadScene(m_scenePath, scene, &m_status)) {
-                    m_history.Clear();
-                    m_selectedObjectId = 0;
-                    m_selectedObjectIds.clear();
-                    SetStatus(std::string("Loaded ") + m_scenePath);
-                } else {
-                    SetStatus(m_status);
-                }
+    const float rightWidth = collapseRightGroup ? buttonWidth("...") : rightGroupWidth;
+    DrawSceneSwitcher(scene);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+    if (ImGui::Button("Load", ImVec2(wLoad, 0.0F)))
+        doOpenProject();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(comboWidth);
+    const std::string comboPreview = m_hasProject ? m_project.DisplayName() : "Recent projects";
+    if (ImGui::BeginCombo("##ProjectSwitcher", comboPreview.c_str())) {
+        // Two projects can share a display name (same .egproj name in
+        // different folders): give each row its own ID and show the parent
+        // folder when the plain name would be ambiguous.
+        std::unordered_map<std::string, int> stemCounts;
+        for (const std::filesystem::path& recent : m_recentProjects.Paths())
+            ++stemCounts[eg::PathToUtf8(recent.stem())];
+        for (const std::filesystem::path& recent : m_recentProjects.Paths()) {
+            const std::string fullPath = eg::PathToUtf8(recent);
+            std::string label = eg::PathToUtf8(recent.stem());
+            if (stemCounts[label] > 1) {
+                const std::string parent = eg::PathToUtf8(recent.parent_path().filename());
+                if (!parent.empty())
+                    label += "  (" + parent + ")";
             }
+            const bool selected = m_hasProject && recent == m_project.manifestPath;
+            ImGui::PushID(fullPath.c_str());
+            if (ImGui::Selectable(label.c_str(), selected))
+                StageOpenProject(recent, scene);
+            ImGui::PopID();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", fullPath.c_str());
         }
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - rightWidth);
+    if (!collapseRightGroup) {
+        if (ImGui::Button("New Scene", ImVec2(wNewSceneBtn, 0.0F)))
+            doNewScene();
+        ImGui::SameLine();
+        if (ImGui::Button("New Project", ImVec2(wNewProjectBtn, 0.0F)))
+            doNewProject();
+        ImGui::SameLine();
+        if (ImGui::Button("Save As", ImVec2(wSaveAsBtn, 0.0F)))
+            doSaveAs();
+        ImGui::SameLine();
+        if (ImGui::Button("Save", ImVec2(wSaveBtn, 0.0F)))
+            doSave();
+    } else if (ImGui::BeginMenu("...")) {
+        if (ImGui::MenuItem("New Scene"))
+            doNewScene();
+        if (ImGui::MenuItem("New Project"))
+            doNewProject();
+        if (ImGui::MenuItem("Save As"))
+            doSaveAs();
+        if (ImGui::MenuItem("Save"))
+            doSave();
+        ImGui::EndMenu();
+    }
     ImGui::EndDisabled();
+    ImGui::NewLine();
+    ToolbarFlow toolbar;
     if (!m_runtimeSession.IsPlaying()) {
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
+            m_inputLatch.ReleaseAll();
+            EventRuntimeSettings runtimeSettings;
+            runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
+            runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
+            runtimeSettings.logSink = RuntimeLogSink;
+            runtimeSettings.logContext = &m_consoleMessages;
+            m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
+            if (m_eventRuntime.DroppedRowCount() > 0) {
+                m_consoleMessages.push_back(
+                    std::to_string(m_eventRuntime.DroppedRowCount()) +
+                    " rows will not run because of invalid expressions");
+            }
             SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
@@ -603,6 +1589,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             toolbar.Place(76.0F);
             if (ImGui::Button("Resume")) {
                 m_runtimeSession.Resume();
+                m_inputLatch.ReleaseAll();
                 SetStatus("Runtime resumed");
             }
             toolbar.Record();
@@ -610,6 +1597,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             toolbar.Place(68.0F);
             if (ImGui::Button("Pause")) {
                 m_runtimeSession.Pause();
+                m_inputLatch.ReleaseAll();
                 SetStatus("Runtime paused");
             }
             toolbar.Record();
@@ -617,6 +1605,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(60.0F);
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
+            m_eventRuntime.Stop();
+            m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
         }
         toolbar.Record();
@@ -625,28 +1615,377 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
         toolbar.Record();
     }
-    if (!m_status.empty()) {
-        const float statusWidth = ImGui::CalcTextSize(m_status.c_str()).x;
-        toolbar.Place(statusWidth);
-        ImGui::TextDisabled("%s", m_status.c_str());
+    if (!m_hasProject && !m_runtimeSession.IsPlaying()) {
+        constexpr const char* untitledHint =
+            "Untitled project - press Save to choose where it lives";
+        toolbar.Place(ImGui::CalcTextSize(untitledHint).x);
+        ImGui::TextDisabled("%s", untitledHint);
+        toolbar.Record();
+    }
+    {
+        std::string statusText;
+        if (m_hasProject) {
+            statusText = "Project " + m_project.DisplayName();
+            if (m_frameDirty)
+                statusText += " *";
+        }
+        if (!m_status.empty()) {
+            if (!statusText.empty())
+                statusText += "  |  ";
+            statusText += m_status;
+        }
+        if (!statusText.empty()) {
+            // Keep the status clear of the right-aligned buttons: ellipsis-
+            // truncate it to the space left before them.
+            const float rightGroupStart =
+                ImGui::GetWindowContentRegionMax().x - rightButtonsWidth;
+            const float available = rightGroupStart - ImGui::GetCursorPosX() -
+                ImGui::GetStyle().ItemSpacing.x * 2.0F;
+            std::string shown = statusText;
+            if (ImGui::CalcTextSize(shown.c_str()).x > available) {
+                while (!shown.empty() &&
+                       ImGui::CalcTextSize((shown + "...").c_str()).x > available) {
+                    shown.pop_back();
+                    while (!shown.empty() &&
+                           (static_cast<unsigned char>(shown.back()) & 0xc0U) == 0x80U)
+                        shown.pop_back(); // keep UTF-8 sequences whole
+                }
+                shown += "...";
+            }
+            if (!shown.empty() && available > 0.0F &&
+                ImGui::CalcTextSize(shown.c_str()).x <= available) {
+                toolbar.Place(ImGui::CalcTextSize(shown.c_str()).x);
+                ImGui::TextDisabled("%s", shown.c_str());
+            }
+        }
+    }
+    // Add Light sits at the far right of the toolbar row, past the status.
+    // Events/Scene toggles sit just to its left.
+    {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - kAddLightWidth -
+                             toolbarSpacing - kToggleWidth * 2.0F - toolbarSpacing);
+        const auto toggle = [this](const char* label, const CenterView view) {
+            const bool active = m_centerView == view;
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(label, ImVec2(kToggleWidth, 0.0F)) && !active)
+                SwitchCenterView(view);
+            if (active)
+                ImGui::PopStyleColor();
+        };
+        toggle("Events", CenterView::Events);
+        ImGui::SameLine();
+        toggle("Scene", CenterView::Scene);
+    }
+    {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - kAddLightWidth);
+        ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+        if (ImGui::Button("Add Light", ImVec2(kAddLightWidth, 0.0F))) {
+            m_addLightPopupRequested = true;
+            m_chooseLightOpen = false;
+            m_pendingLightKind = PendingLightKind::None;
+            m_newHemisphereLight = HemisphereLight{};
+            m_newDirectionalLight = DirectionalLight{};
+            m_editHemisphereLights.clear();
+            m_editDirectionalLights.clear();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) &&
+            m_runtimeSession.IsPlaying())
+            ImGui::SetTooltip("Cannot add lights while playing");
     }
 
     if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
         if (io.KeyShift) m_history.Redo(scene);
         else m_history.Undo(scene);
+        m_eventSheetPanel.Reset();
     } else if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Y)) {
         m_history.Redo(scene);
+        m_eventSheetPanel.Reset();
     }
     if (scene.FindObject(m_selectedObjectId) == nullptr) {
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
     }
+    DrawSceneRenamePopup();
+    DrawAddLightPopup(scene);
+}
+
+void EditorPanels::DrawHemisphereLightFields(HemisphereLight& light)
+{
+    ImGui::Checkbox("Enabled", &light.enabled);
+    char name[256]{};
+    const auto nameLength = light.name.size() < sizeof(name) - 1
+        ? light.name.size()
+        : sizeof(name) - 1;
+    light.name.copy(name, nameLength);
+    if (ImGui::InputText("Name", name, sizeof(name)))
+        light.name = name;
+    ImGui::ColorEdit3("Sky Color", &light.skyColor.x);
+    ImGui::ColorEdit3("Ground Color", &light.groundColor.x);
+    NumericFloat("Intensity", light.intensity, 0.1F, 0.0F, 8.0F);
+    ImGui::InputFloat3("Up Direction", &light.up.x);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Direction treated as sky-up; normalized on apply");
+}
+
+void EditorPanels::DrawDirectionalLightFields(DirectionalLight& light)
+{
+    ImGui::Checkbox("Enabled", &light.enabled);
+    ImGui::ColorEdit3("Color", &light.color.x);
+    NumericFloat("Intensity", light.intensity, 0.1F, 0.0F, 16.0F);
+    ImGui::Checkbox("Shadows", &light.shadowsEnabled);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Cast shadows from this light (its own shadow map)");
+    if (light.shadowsEnabled) {
+        static const char* qualityItems[] = {"Low (512)", "Medium (1024)",
+                                             "High (2048)"};
+        int qualityValue = static_cast<int>(light.shadowQuality);
+        ImGui::SetNextItemWidth(180.0F);
+        if (ImGui::BeginCombo("Shadow Quality", qualityItems[qualityValue])) {
+            for (int index = 0; index < 3; ++index) {
+                if (ImGui::Selectable(qualityItems[index], index == qualityValue))
+                    qualityValue = index;
+            }
+            ImGui::EndCombo();
+        }
+        light.shadowQuality = static_cast<ShadowQuality>(qualityValue);
+        NumericFloat("Shadow Strength", light.shadowStrength, 0.05F, 0.0F, 1.0F);
+        NumericFloat("Shadow Bias", light.shadowBias, 0.0005F, 0.0F, 0.1F, "%.4f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Raises the shadow threshold; increase if surfaces show stripes");
+    }
+    ImGui::Checkbox("Show Shadow Volume", &light.showShadowVolume);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Draw the aim box showing where this light points");
+}
+
+void EditorPanels::DrawAddLightPopup(Scene& scene)
+{
+    if (m_addLightPopupRequested) {
+        ImGui::OpenPopup("Add Light");
+        m_addLightPopupRequested = false;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(),
+                            ImGuiCond_Appearing, ImVec2(0.5F, 0.5F));
+    const bool open = ImGui::BeginPopupModal("Add Light", nullptr,
+                                             ImGuiWindowFlags_AlwaysAutoResize);
+    m_addLightPopupOpen = open;
+    if (!open)
+        return;
+
+    constexpr float chooseWidth = 140.0F;
+    ImGui::SetCursorPosX((ImGui::GetWindowContentRegionMax().x - chooseWidth) * 0.5F);
+    if (ImGui::Button("Choose Light", ImVec2(chooseWidth, 0.0F)))
+        m_chooseLightOpen = !m_chooseLightOpen;
+
+    if (m_chooseLightOpen) {
+        ImGui::Separator();
+        if (ImGui::Button("Hemisphere Light"))
+            m_pendingLightKind = PendingLightKind::Hemisphere;
+        ImGui::SameLine();
+        if (ImGui::Button("Directional Light"))
+            m_pendingLightKind = PendingLightKind::Directional;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Positioned and aimed in the viewport like other objects");
+    }
+
+    if (m_pendingLightKind == PendingLightKind::Hemisphere) {
+        ImGui::SeparatorText("New Hemisphere Light");
+        ImGui::PushID("newHemisphereLight");
+        DrawHemisphereLightFields(m_newHemisphereLight);
+        ImGui::PopID();
+    } else if (m_pendingLightKind == PendingLightKind::Directional) {
+        ImGui::SeparatorText("New Directional Light");
+        ImGui::PushID("newDirectionalLight");
+        DrawDirectionalLightFields(m_newDirectionalLight);
+        ImGui::PopID();
+    }
+
+    ImGui::Separator();
+    ImGui::BeginDisabled(m_pendingLightKind == PendingLightKind::None ||
+                         m_runtimeSession.IsPlaying());
+    if (ImGui::Button("Apply")) {
+        if (!m_runtimeSession.IsPlaying()) {
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
+            if (m_pendingLightKind == PendingLightKind::Hemisphere) {
+                HemisphereLight light = m_newHemisphereLight;
+                light.up = NormalizeOr(light.up, {0.0F, 1.0F, 0.0F});
+                if (light.name.empty())
+                    light.name = "Hemisphere Light";
+                const std::string baseName = light.name;
+                std::uint32_t suffix = 2;
+                while (std::any_of(scene.HemisphereLights().begin(),
+                                   scene.HemisphereLights().end(),
+                                   [&light](const HemisphereLight& existing) {
+                                       return existing.name == light.name;
+                                   })) {
+                    light.name = baseName + " " + std::to_string(suffix++);
+                }
+                const std::uint64_t id = scene.AddHemisphereLight();
+                if (HemisphereLight* stored = scene.FindHemisphereLight(id)) {
+                    light.id = id;
+                    *stored = light;
+                    SetStatus("Added hemisphere light '" + light.name + "'");
+                }
+            } else if (m_pendingLightKind == PendingLightKind::Directional) {
+                const std::uint64_t id = scene.AddDirectionalLight();
+                if (SceneObject* created = scene.FindObject(id)) {
+                    created->directionalLight = m_newDirectionalLight;
+                    m_selectedObjectId = id;
+                    m_selectedObjectIds = {id};
+                    SetStatus("Added directional light '" + created->name + "'");
+                }
+            }
+            m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+        }
+        m_pendingLightKind = PendingLightKind::None;
+        m_chooseLightOpen = false;
+        m_newHemisphereLight = HemisphereLight{};
+        m_newDirectionalLight = DirectionalLight{};
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        m_pendingLightKind = PendingLightKind::None;
+        m_chooseLightOpen = false;
+        m_newHemisphereLight = HemisphereLight{};
+        m_newDirectionalLight = DirectionalLight{};
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Close")) {
+        m_pendingLightKind = PendingLightKind::None;
+        m_chooseLightOpen = false;
+        ImGui::CloseCurrentPopup();
+    }
+
+    // Existing lights: each entry edits a temporary copy; Apply writes it
+    // back as one snapshot history step, Delete removes the light. IDs are
+    // collected first because Apply/Delete mutate the underlying lists.
+    ImGui::SeparatorText("Lights in Scene");
+    bool anyLight = false;
+    {
+        std::vector<std::uint64_t> hemisphereIds;
+        for (const HemisphereLight& light : scene.HemisphereLights())
+            hemisphereIds.push_back(light.id);
+        for (const std::uint64_t lightId : hemisphereIds) {
+            HemisphereLight* stored = scene.FindHemisphereLight(lightId);
+            if (stored == nullptr)
+                continue;
+            anyLight = true;
+            HemisphereLight& edit =
+                m_editHemisphereLights.try_emplace(lightId, *stored).first->second;
+            ImGui::PushID(static_cast<int>(lightId & 0x7fffffffULL));
+            if (ImGui::TreeNodeEx(stored->name.c_str())) {
+                DrawHemisphereLightFields(edit);
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                if (ImGui::Button("Apply")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    HemisphereLight updated = edit;
+                    updated.id = lightId;
+                    updated.up = NormalizeOr(updated.up, {0.0F, 1.0F, 0.0F});
+                    if (updated.name.empty())
+                        updated.name = stored->name;
+                    const std::string baseName = updated.name;
+                    std::uint32_t suffix = 2;
+                    while (std::any_of(
+                        scene.HemisphereLights().begin(),
+                        scene.HemisphereLights().end(),
+                        [&updated, lightId](const HemisphereLight& existing) {
+                            return existing.id != lightId &&
+                                existing.name == updated.name;
+                        })) {
+                        updated.name = baseName + " " + std::to_string(suffix++);
+                    }
+                    if (HemisphereLight* target = scene.FindHemisphereLight(lightId)) {
+                        *target = updated;
+                        edit = updated;
+                        SetStatus("Updated hemisphere light '" + updated.name + "'");
+                    }
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Delete")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    const std::string deletedName = stored->name;
+                    if (scene.RemoveHemisphereLight(lightId)) {
+                        m_editHemisphereLights.erase(lightId);
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                        SetStatus("Deleted hemisphere light '" + deletedName + "'");
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+    {
+        std::vector<std::uint64_t> directionalIds;
+        for (const SceneObject& object : scene.Objects()) {
+            if (object.type == ObjectType::DirectionalLight)
+                directionalIds.push_back(object.id);
+        }
+        for (const std::uint64_t objectId : directionalIds) {
+            SceneObject* object = scene.FindObject(objectId);
+            if (object == nullptr)
+                continue;
+            anyLight = true;
+            DirectionalLight& edit = m_editDirectionalLights
+                .try_emplace(objectId, object->directionalLight)
+                .first->second;
+            ImGui::PushID(
+                static_cast<int>((objectId ^ 0x40000000ULL) & 0x7fffffffULL));
+            if (ImGui::TreeNodeEx(object->name.c_str())) {
+                DrawDirectionalLightFields(edit);
+                ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
+                if (ImGui::Button("Apply")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    if (SceneObject* target = scene.FindObject(objectId)) {
+                        target->directionalLight = edit;
+                        SetStatus("Updated directional light '" + target->name + "'");
+                    }
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Delete")) {
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
+                    const std::string deletedName = object->name;
+                    if (scene.RemoveObject(objectId)) {
+                        m_editDirectionalLights.erase(objectId);
+                        if (m_selectedObjectId == objectId)
+                            m_selectedObjectId = 0;
+                        std::erase(m_selectedObjectIds, objectId);
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
+                        SetStatus("Deleted directional light '" + deletedName + "'");
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+    }
+    if (!anyLight)
+        ImGui::TextDisabled(
+            "No lights yet: the default sun and ambient gradient are used.");
+
+    ImGui::EndPopup();
 }
 
 void EditorPanels::SetStatus(std::string message)
 {
-    m_status = std::move(message);
-    m_consoleMessages.push_back(m_status);
+    m_status = message;
+    // Never flood the console with the same line back to back (a repeated
+    // action or a per-frame warning would otherwise fill the log).
+    if (!m_consoleMessages.empty() && m_consoleMessages.back() == message)
+        return;
+    m_consoleMessages.push_back(std::move(message));
     if (m_consoleMessages.size() > 100)
         m_consoleMessages.pop_front();
 }
@@ -679,15 +2018,15 @@ void EditorPanels::DrawObjectList(Scene& scene)
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_SCENE_OBJECT");
             payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
             const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
-            const SceneSnapshot before = scene.Objects();
-            if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, scene.Objects());
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
+            if (scene.SetParent(childId, 0)) m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
         } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
                    payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
             const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
-            const SceneSnapshot before = scene.Objects();
+            const SceneSnapshot before = CaptureSceneSnapshot(scene);
             const std::uint64_t id = scene.Instantiate(templateId);
             if (id != 0) {
-                m_history.PushSceneSnapshot(before, scene.Objects());
+                m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                 m_selectedObjectId = id;
                 m_selectedObjectIds = {id};
             }
@@ -699,11 +2038,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
         if (ImGui::BeginMenu("Add Object")) {
         if (ImGui::BeginMenu("Default Shapes")) {
             const auto addObject = [this, &scene](const ObjectType type) {
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 const std::uint64_t templateId = scene.FindOrCreateTemplate(type);
                 const std::uint64_t id = scene.Instantiate(templateId);
                 if (!m_runtimeSession.IsPlaying())
-                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                 m_selectedObjectId = id;
                 m_selectedObjectIds = {id};
             };
@@ -730,7 +2069,17 @@ void EditorPanels::DrawObjectList(Scene& scene)
     ImGui::TextWrapped("Right-click to add an object");
     ImGui::TextWrapped("Ctrl/Shift-click to select multiple");
     ImGui::Separator();
-    const auto drawTree = [this, &scene](auto&& self, const std::uint64_t parentId,
+    // One row per Library master here: the first instance (in scene
+    // order) stands for the group and carries the copy count; later
+    // copies are not listed separately in Objects (they stay in the
+    // scene, selectable in the viewport, and counted in the Library).
+    std::unordered_map<std::uint64_t, std::uint64_t> masterRepresentative;
+    for (const SceneObject& entry : scene.Objects()) {
+        if (entry.templateId != 0)
+            masterRepresentative.try_emplace(entry.templateId, entry.id);
+    }
+    const auto drawTree = [this, &scene, &masterRepresentative](auto&& self,
+                                                                const std::uint64_t parentId,
                                          const int depth,
                                          std::unordered_set<std::uint64_t>& visited) -> void {
         for (const SceneObject& object : scene.Objects()) {
@@ -738,6 +2087,22 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 continue;
             const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
                 m_selectedObjectIds.end() || object.id == m_selectedObjectId;
+            if (object.templateId != 0) {
+                const auto representative = masterRepresentative.find(object.templateId);
+                if (representative != masterRepresentative.end() &&
+                    representative->second != object.id) {
+                    // Later copy of a master: no row of its own here, but
+                    // keep any children visible at this level.
+                    self(self, object.id, depth, visited);
+                    continue;
+                }
+            }
+            if (object.type == ObjectType::DirectionalLight &&
+                !kShowDirectionalLightsInObjectList) {
+                // Hidden by the toggle above; keep any children visible.
+                self(self, object.id, depth, visited);
+                continue;
+            }
             ImGui::PushID(static_cast<int>(object.id & 0x7fffffff));
             ImGui::Indent(14.0F * static_cast<float>(depth));
             if (ImGui::Selectable(object.name.c_str(), selected)) {
@@ -774,6 +2139,31 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 else
                     m_camera.Focus(object.transform.position, 0.5F);
             }
+            if (object.templateId != 0) {
+                // Show how many copies this master has, right-aligned on
+                // the row, so linked instances read as copies of one
+                // original instead of unrelated objects.
+                const std::size_t instanceCount = static_cast<std::size_t>(std::count_if(
+                    scene.Objects().begin(), scene.Objects().end(),
+                    [&object](const SceneObject& entry) {
+                        return entry.templateId == object.templateId;
+                    }));
+                const std::string countText = "(" + std::to_string(instanceCount) + ")";
+                const float countWidth = ImGui::CalcTextSize(countText.c_str()).x;
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - countWidth - 4.0F);
+                ImGui::TextUnformatted(countText.c_str());
+                if (ImGui::IsItemHovered()) {
+                    std::string tip = "Library instance (" +
+                        std::to_string(instanceCount) + " copies)";
+                    if (const ObjectTemplate* master =
+                            scene.FindTemplate(object.templateId);
+                        master != nullptr && !master->name.empty())
+                        tip = "Instance of '" + master->name + "' (" +
+                            std::to_string(instanceCount) + " copies)";
+                    ImGui::SetTooltip("%s", tip.c_str());
+                }
+            }
             if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropSource()) {
                 ImGui::SetDragDropPayload("EG_SCENE_OBJECT", &object.id, sizeof(object.id));
                 ImGui::TextUnformatted(object.name.c_str());
@@ -783,18 +2173,18 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_SCENE_OBJECT");
                     payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
                     const auto childId = *static_cast<const std::uint64_t*>(payload->Data);
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     if (scene.SetParent(childId, object.id))
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     else
                         SetStatus("Cannot parent an object to itself or one of its descendants");
                 } else if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
                            payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
                     const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t id = scene.Instantiate(templateId);
                     if (id != 0) {
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                         m_selectedObjectId = id;
                         m_selectedObjectIds = {id};
                     }
@@ -823,11 +2213,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
             const std::string label = item.name + "  (" + std::to_string(instanceCount) + ")";
             const bool activated = ImGui::Selectable(label.c_str());
             if (activated && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 const std::uint64_t id = scene.Instantiate(item.id);
                 if (id != 0) {
                     if (!m_runtimeSession.IsPlaying())
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     m_selectedObjectId = id;
                     m_selectedObjectIds = {id};
                 }
@@ -843,11 +2233,11 @@ void EditorPanels::DrawObjectList(Scene& scene)
             const std::string popupId = "LibraryTemplateContext" + std::to_string(item.id);
             if (ImGui::BeginPopupContextItem(popupId.c_str(), ImGuiPopupFlags_MouseButtonRight)) {
                 if (ImGui::MenuItem("Add to Scene")) {
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t id = scene.Instantiate(item.id);
                     if (id != 0) {
                         if (!m_runtimeSession.IsPlaying())
-                            m_history.PushSceneSnapshot(before, scene.Objects());
+                            m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                         m_selectedObjectId = id;
                         m_selectedObjectIds = {id};
                     }
@@ -858,6 +2248,44 @@ void EditorPanels::DrawObjectList(Scene& scene)
                 ImGui::EndPopup();
             }
             ImGui::PopID();
+            // Individual copies are listed here in the Library (unlike
+            // the Objects tab, which aggregates them into one row per
+            // master). Clicking a copy selects it; double-click focuses.
+            for (const SceneObject& instance : scene.Objects()) {
+                if (instance.templateId != item.id) continue;
+                ImGui::PushID(
+                    static_cast<int>((instance.id ^ 0x40000000ULL) & 0x7fffffffULL));
+                ImGui::Indent(14.0F);
+                const bool instanceSelected =
+                    std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(),
+                              instance.id) != m_selectedObjectIds.end() ||
+                    instance.id == m_selectedObjectId;
+                if (ImGui::Selectable(instance.name.c_str(), instanceSelected)) {
+                    m_selectedObjectId = instance.id;
+                    m_selectedObjectIds = {instance.id};
+                }
+                if (ImGui::IsItemHovered() &&
+                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    Vec3 boundsCenter{};
+                    float boundsRadius = 0.5F;
+                    if (WorldBounds(instance, MakeBoundsProvider(), boundsCenter,
+                                    boundsRadius))
+                        m_camera.Focus(boundsCenter, boundsRadius);
+                    else
+                        m_camera.Focus(instance.transform.position, 0.5F);
+                }
+                const std::string countText =
+                    "(" + std::to_string(instanceCount) + ")";
+                const float countWidth = ImGui::CalcTextSize(countText.c_str()).x;
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - countWidth - 4.0F);
+                ImGui::TextUnformatted(countText.c_str());
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Instance of '%s' (%zu copies)",
+                                      item.name.c_str(), instanceCount);
+                ImGui::Unindent(14.0F);
+                ImGui::PopID();
+            }
             if (removeTemplate) {
                 scene.Templates().erase(scene.Templates().begin() +
                                         static_cast<std::ptrdiff_t>(index));
@@ -881,8 +2309,11 @@ std::filesystem::path EditorPanels::ResolveModelPath(const SceneObject& object) 
 {
     std::filesystem::path modelPath = Utf8Path(object.modelPath);
     if (modelPath.is_absolute()) return modelPath;
-    const std::filesystem::path sceneDirectory =
-        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    if (m_hasProject) {
+        if (const auto resolved = ResolveProjectPath(m_project.rootPath, object.modelPath))
+            return *resolved;
+    }
+    const std::filesystem::path sceneDirectory = CurrentSceneDirectory();
     return sceneDirectory.empty() ? modelPath : sceneDirectory / modelPath;
 }
 
@@ -942,6 +2373,9 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         object->transform.position = position;
         object->materialSlots = dialog.MaterialSlots();
         m_history.PushObjectEdit(before, *object);
+        // Slots sync to linked copies; the dialog's rotation/size stay on
+        // this object only (transforms are per-instance).
+        scene.SyncTemplateMaterialFromObject(object->id);
         const std::string editedName = object->name;
         dialog.Close();
         WriteStartupLog(L"Model edit apply: finished.");
@@ -949,8 +2383,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         return;
     }
 
-    const std::filesystem::path sceneDirectory =
-        std::filesystem::path(std::string(m_scenePath)).parent_path();
+    const std::filesystem::path sceneDirectory = AssetBaseDirectory();
     std::string relativeModelPath;
     std::vector<Material> slots;
     std::string error;
@@ -967,9 +2400,14 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     prototype.modelPath = relativeModelPath;
     prototype.modelHash = dialog.SourceHash();
     prototype.materialSlots = slots;
+    // Record the dialog size/rotation on the master itself, so library
+    // instances created later carry the same settings as the original
+    // import instead of falling back to unit scale / zero rotation.
+    prototype.transform.rotation = dialog.Rotation();
+    prototype.transform.scale = dialog.Size();
     const std::uint64_t templateId = scene.FindOrCreateTemplate(prototype);
 
-    const SceneSnapshot before = scene.Objects();
+    const SceneSnapshot before = CaptureSceneSnapshot(scene);
     const std::uint64_t instanceId = scene.Instantiate(templateId);
     SceneObject* instance = scene.FindObject(instanceId);
     if (instance == nullptr) {
@@ -982,7 +2420,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     instance->transform.rotation = dialog.Rotation();
     instance->transform.scale = dialog.Size();
     instance->transform.position = {};
-    m_history.PushSceneSnapshot(before, scene.Objects());
+    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
     m_selectedObjectId = instanceId;
     m_selectedObjectIds = {instanceId};
     const std::string importedName = instance->name;
@@ -992,11 +2430,70 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     SetStatus("Imported model '" + importedName + "'");
 }
 
+void EditorPanels::SwitchCenterView(const CenterView view)
+{
+    if (m_centerView == view)
+        return;
+    m_centerView = view;
+    if (view == CenterView::Events) {
+        // Drop viewport drag state and any latched keys; camera, selection
+        // and gizmo mode stay.
+        m_boxSelecting = false;
+        m_boxSelectionAdditive = false;
+        m_gizmoWasUsing = false;
+        m_inputLatch.ReleaseAll();
+    }
+}
+
+void EditorPanels::DrawEventSheet(Scene& scene)
+{
+    ImGui::BeginChild("EventSheetPanel", ImVec2(0.0F, 0.0F));
+    const bool readOnly = m_runtimeSession.IsPlaying();
+    if (readOnly)
+        ImGui::TextDisabled("Event sheet is read-only while playing");
+    if (scene.Events().events.empty()) {
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        const char* label = "Add your first event";
+        const ImVec2 labelSize = ImGui::CalcTextSize(label);
+        ImGui::SetCursorPos(ImVec2((available.x - labelSize.x) * 0.5F,
+                                  (available.y - labelSize.y) * 0.5F));
+        ImGui::BeginDisabled(readOnly);
+        if (ImGui::Button(label)) {
+            const EventSheet before = scene.Events();
+            scene.Events().AddEvent();
+            m_history.PushEventSheetEdit(before, scene.Events());
+        }
+        ImGui::EndDisabled();
+    } else {
+        const EventSheetPanelOutput output =
+            m_eventSheetPanel.Draw(scene, {readOnly, &m_eventRuntime.FiredEvents()});
+        if (output.changed)
+            m_history.PushEventSheetEdit(output.before, output.after);
+    }
+    ImGui::EndChild();
+}
+
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 eg::render::IRenderer& renderer)
 {
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
+    // Directional lights have no meaningful scale: while any light object
+    // is in the selection, Scale/Universal are unavailable everywhere
+    // (toolbar buttons, R/T shortcuts, gizmo operation, Properties).
+    const bool selectionHasDirectionalLight = [&]() {
+        const auto isDirectional = [&scene](const std::uint64_t id) {
+            const SceneObject* object = scene.FindObject(id);
+            return object != nullptr &&
+                object->type == ObjectType::DirectionalLight;
+        };
+        if (isDirectional(m_selectedObjectId))
+            return true;
+        return std::any_of(m_selectedObjectIds.begin(), m_selectedObjectIds.end(),
+                           isDirectional);
+    }();
+    if (selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
+        m_gizmoMode = GizmoMode::Translate;
     ToolbarFlow tools;
     const auto toolButton = [this, &tools](const char* label, const GizmoMode mode) {
         const float width = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0F;
@@ -1009,11 +2506,16 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     toolButton("Q Hand", GizmoMode::Hand);
     toolButton("W Move", GizmoMode::Translate);
     toolButton("E Rotate", GizmoMode::Rotate);
+    ImGui::BeginDisabled(selectionHasDirectionalLight);
     toolButton("R Scale", GizmoMode::Scale);
+    ImGui::EndDisabled();
     toolButton("T Universal", GizmoMode::Universal);
+    if (selectionHasDirectionalLight &&
+        ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Scale is unavailable while a directional light is selected");
     tools.Place(128.0F);
     if (ImGui::Button("Add 1000 Cubes")) {
-        const SceneSnapshot before = scene.Objects();
+        const SceneSnapshot before = CaptureSceneSnapshot(scene);
         for (int index = 0; index < 1000; ++index) {
             SceneObject& object = scene.AddObject(ObjectType::Cube);
             const int x = index % 10;
@@ -1022,7 +2524,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             object.transform.position = {static_cast<float>(x) * 1.5F,
                 static_cast<float>(y) * 1.5F, static_cast<float>(z) * 1.5F};
         }
-        m_history.PushSceneSnapshot(before, scene.Objects());
+        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
         SetStatus("Created 1000 cubes for viewport performance profiling");
     }
     tools.Record();
@@ -1083,10 +2585,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight) &&
             !ImGui::IsAnyItemActive();
         ImGuiIO& io = ImGui::GetIO();
-        const bool cameraInputAllowed = !io.WantTextInput;
+        const bool cameraInputAllowed = !io.WantTextInput && !m_addLightPopupOpen;
         const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(
             viewportHovered, io.WantTextInput, ImGui::IsAnyItemActive(), m_camera.IsFlying(),
-            ImGuizmo::IsOver() || ImGuizmo::IsUsing());
+            ImGuizmo::IsOver() || ImGuizmo::IsUsing()) &&
+            !m_addLightPopupOpen;
         const float deltaTime = (std::min)(io.DeltaTime, 0.1F);
 
         CameraInput input{};
@@ -1120,7 +2623,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         m_camera.Focus(selected->transform.position, 0.5F);
                 }
             }
-            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P))
+            if (viewportShortcutsAllowed && ImGui::IsKeyPressed(ImGuiKey_P, false))
                 m_camera.ToggleProjection();
             input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
             input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
@@ -1132,25 +2635,25 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_camera.Update(input);
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
-            if (command && ImGui::IsKeyPressed(ImGuiKey_D)) {
+            if (command && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
                 if (scene.FindObject(m_selectedObjectId) != nullptr) {
-                    const SceneSnapshot before = scene.Objects();
+                    const SceneSnapshot before = CaptureSceneSnapshot(scene);
                     const std::uint64_t copyId = scene.DuplicateObject(m_selectedObjectId);
                     if (copyId != 0 && !m_runtimeSession.IsPlaying())
-                        m_history.PushSceneSnapshot(before, scene.Objects());
+                        m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     if (copyId != 0) {
                         m_selectedObjectId = copyId;
                         m_selectedObjectIds = {copyId};
                     }
                 }
             }
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete)) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
                 const std::vector<std::uint64_t> ids = m_selectedObjectIds.empty()
                     ? std::vector<std::uint64_t>{m_selectedObjectId} : m_selectedObjectIds;
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 for (const std::uint64_t id : ids) scene.RemoveObject(id);
                 if (!m_runtimeSession.IsPlaying())
-                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                 m_selectedObjectId = 0;
                 m_selectedObjectIds.clear();
             }
@@ -1161,8 +2664,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         viewport.UpdateCameraState(m_camera, size.x, size.y);
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
-        renderer.SetAssetBasePath(
-            std::filesystem::path(std::string(m_scenePath)).parent_path());
+        renderer.SetAssetBasePath(AssetBaseDirectory());
         EnsureModelsUploaded(scene, renderer);
         renderer.RenderScene(scene, m_camera);
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
@@ -1171,7 +2673,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("EG_LIBRARY_TEMPLATE");
                 payload != nullptr && payload->DataSize == sizeof(std::uint64_t)) {
                 const auto templateId = *static_cast<const std::uint64_t*>(payload->Data);
-                const SceneSnapshot before = scene.Objects();
+                const SceneSnapshot before = CaptureSceneSnapshot(scene);
                 const std::uint64_t id = scene.Instantiate(templateId);
                 if (SceneObject* object = scene.FindObject(id)) {
                     Vec3 groundPosition{};
@@ -1179,7 +2681,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                             viewportPosition.x, viewportPosition.y, size.x, size.y,
                             groundPosition))
                         object->transform.position = groundPosition;
-                    m_history.PushSceneSnapshot(before, scene.Objects());
+                    m_history.PushSceneSnapshot(before, CaptureSceneSnapshot(scene));
                     m_selectedObjectId = id;
                     m_selectedObjectIds = {id};
                 }
@@ -1226,6 +2728,138 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 IM_COL32(12, 14, 18, 190), 3.0F);
             drawList->AddText(textPosition, IM_COL32(235, 240, 245, 255), overlay);
         }
+        // Directional light markers: a disc with short rays plus a whisker
+        // along the travel direction, drawn in screen space only (no scene
+        // geometry, no depth test). Disabled lights render dimmed.
+        for (const SceneObject& object : scene.Objects()) {
+            if (object.type != ObjectType::DirectionalLight)
+                continue;
+            Vec3 screen{};
+            if (!viewport.ProjectToScreen(object.transform.position, viewportPosition.x,
+                                          viewportPosition.y, size.x, size.y, screen))
+                continue;
+            const ImVec2 center{screen.x, screen.y};
+            const bool lightEnabled = object.directionalLight.enabled;
+            const ImU32 discColor = lightEnabled ? IM_COL32(255, 214, 64, 255)
+                                                 : IM_COL32(140, 140, 140, 255);
+            const ImU32 rayColor = lightEnabled ? IM_COL32(255, 214, 64, 220)
+                                                : IM_COL32(140, 140, 140, 200);
+            constexpr float discRadius = 7.0F;
+            constexpr float rayInner = 10.0F;
+            constexpr float rayOuter = 14.0F;
+            for (int ray = 0; ray < 8; ++ray) {
+                const float angle = static_cast<float>(ray) * 0.78539816F;
+                const ImVec2 direction{std::cos(angle), std::sin(angle)};
+                drawList->AddLine({center.x + direction.x * rayInner,
+                                   center.y + direction.y * rayInner},
+                                  {center.x + direction.x * rayOuter,
+                                   center.y + direction.y * rayOuter},
+                                  rayColor, 1.5F);
+            }
+            drawList->AddCircleFilled(center, discRadius, discColor);
+            drawList->AddCircle(center, discRadius, IM_COL32(40, 32, 8, 255), 0, 1.5F);
+            // Direction whisker: project a point one unit along the travel
+            // direction and draw a short pointer from the disc edge.
+            const Vec3& position = object.transform.position;
+            const Vec3 travel = DirectionFromEulerDegrees(object.transform.rotation);
+            Vec3 endScreen{};
+            const Vec3 endWorld{position.x + travel.x, position.y + travel.y,
+                                position.z + travel.z};
+            if (viewport.ProjectToScreen(endWorld, viewportPosition.x, viewportPosition.y,
+                                         size.x, size.y, endScreen)) {
+                const float dx = endScreen.x - center.x;
+                const float dy = endScreen.y - center.y;
+                const float length = std::sqrt(dx * dx + dy * dy);
+                if (length > 1.0e-3F) {
+                    const float ux = dx / length;
+                    const float uy = dy / length;
+                    drawList->AddLine({center.x + ux * (discRadius + 2.0F),
+                                       center.y + uy * (discRadius + 2.0F)},
+                                      {center.x + ux * (rayOuter + 8.0F),
+                                       center.y + uy * (rayOuter + 8.0F)},
+                                      rayColor, 1.5F);
+                }
+            }
+            // Shadow-volume box: the fitted ortho box this light covers,
+            // drawn as a wireframe plus an axis line from the icon through
+            // the box center, so the aim direction reads at a glance.
+            if (object.directionalLight.showShadowVolume) {
+                eg::Vec3 boundsMin{(std::numeric_limits<float>::max)(),
+                                   (std::numeric_limits<float>::max)(),
+                                   (std::numeric_limits<float>::max)()};
+                eg::Vec3 boundsMax{-(std::numeric_limits<float>::max)(),
+                                   -(std::numeric_limits<float>::max)(),
+                                   -(std::numeric_limits<float>::max)()};
+                bool haveBounds = false;
+                for (const SceneObject& entry : scene.Objects()) {
+                    if (entry.type == ObjectType::DirectionalLight)
+                        continue;
+                    Vec3 boundsCenter{};
+                    float boundsRadius = 0.0F;
+                    if (!WorldBounds(entry, MakeBoundsProvider(), boundsCenter,
+                                     boundsRadius))
+                        continue;
+                    haveBounds = true;
+                    boundsMin.x = (std::min)(boundsMin.x, boundsCenter.x - boundsRadius);
+                    boundsMin.y = (std::min)(boundsMin.y, boundsCenter.y - boundsRadius);
+                    boundsMin.z = (std::min)(boundsMin.z, boundsCenter.z - boundsRadius);
+                    boundsMax.x = (std::max)(boundsMax.x, boundsCenter.x + boundsRadius);
+                    boundsMax.y = (std::max)(boundsMax.y, boundsCenter.y + boundsRadius);
+                    boundsMax.z = (std::max)(boundsMax.z, boundsCenter.z + boundsRadius);
+                }
+                if (!haveBounds) {
+                    boundsMin = {-1.0F, -1.0F, -1.0F};
+                    boundsMax = {1.0F, 1.0F, 1.0F};
+                }
+                const ShadowCameraFit fit = FitShadowCamera(
+                    boundsMin, boundsMax, travel,
+                    ShadowMapSize(object.directionalLight.shadowQuality));
+                const auto toByte = [](const float component) {
+                    return static_cast<int>(std::clamp(component, 0.0F, 1.0F) * 255.0F);
+                };
+                const ImU32 boxColor =
+                    lightEnabled
+                        ? IM_COL32(toByte(object.directionalLight.color.x),
+                                   toByte(object.directionalLight.color.y),
+                                   toByte(object.directionalLight.color.z), 150)
+                        : IM_COL32(140, 140, 140, 90);
+                Vec3 boxCenterScreen{};
+                if (viewport.ProjectToScreen(fit.center, viewportPosition.x,
+                                             viewportPosition.y, size.x, size.y,
+                                             boxCenterScreen))
+                    drawList->AddLine(center, {boxCenterScreen.x, boxCenterScreen.y},
+                                      boxColor, 1.0F);
+                const float halfDepth = (fit.farZ - fit.nearZ) * 0.5F;
+                ImVec2 projected[8]{};
+                bool allVisible = true;
+                for (int mask = 0; mask < 8; ++mask) {
+                    const float sx = (mask & 1) != 0 ? fit.halfWidth : -fit.halfWidth;
+                    const float sy = (mask & 2) != 0 ? fit.halfHeight : -fit.halfHeight;
+                    const float sz = (mask & 4) != 0 ? halfDepth : -halfDepth;
+                    const Vec3 corner{
+                        fit.center.x + fit.right.x * sx + fit.up.x * sy +
+                            fit.travelDirection.x * sz,
+                        fit.center.y + fit.right.y * sx + fit.up.y * sy +
+                            fit.travelDirection.y * sz,
+                        fit.center.z + fit.right.z * sx + fit.up.z * sy +
+                            fit.travelDirection.z * sz};
+                    Vec3 screenPoint{};
+                    if (!viewport.ProjectToScreen(corner, viewportPosition.x,
+                                                  viewportPosition.y, size.x, size.y,
+                                                  screenPoint))
+                        allVisible = false;
+                    projected[mask] = {screenPoint.x, screenPoint.y};
+                }
+                if (allVisible) {
+                    static constexpr int edges[][2] = {
+                        {0, 1}, {0, 2}, {0, 4}, {1, 3}, {1, 5}, {2, 3},
+                        {2, 6}, {3, 7}, {4, 5}, {4, 6}, {5, 7}, {6, 7}};
+                    for (const auto& edge : edges)
+                        drawList->AddLine(projected[edge[0]], projected[edge[1]],
+                                          boxColor, 1.0F);
+                }
+            }
+        }
         drawList->PopClipRect();
         const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
@@ -1235,17 +2869,22 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
             if (ImGui::IsKeyPressed(ImGuiKey_W)) m_gizmoMode = GizmoMode::Translate;
             if (ImGui::IsKeyPressed(ImGuiKey_E)) m_gizmoMode = GizmoMode::Rotate;
-            if (ImGui::IsKeyPressed(ImGuiKey_R)) m_gizmoMode = GizmoMode::Scale;
-            if (ImGui::IsKeyPressed(ImGuiKey_T)) m_gizmoMode = GizmoMode::Universal;
-            if (!command && ImGui::IsKeyPressed(ImGuiKey_L)) m_localSpace = !m_localSpace;
-            if (!command && ImGui::IsKeyPressed(ImGuiKey_U)) m_useCenterPivot = !m_useCenterPivot;
+            if (ImGui::IsKeyPressed(ImGuiKey_R))
+                m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
+                                                           : GizmoMode::Scale;
+            if (ImGui::IsKeyPressed(ImGuiKey_T))
+                m_gizmoMode = GizmoMode::Universal;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_L, false)) m_localSpace = !m_localSpace;
+            if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
             if (m_gizmoMode != GizmoMode::Hand) {
                 int operation = ImGuizmo::TRANSLATE;
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
-                if (m_gizmoMode == GizmoMode::Scale) operation = ImGuizmo::SCALE;
-                if (m_gizmoMode == GizmoMode::Universal) operation = ImGuizmo::UNIVERSAL;
+                if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
+                    operation = ImGuizmo::SCALE;
+                if (m_gizmoMode == GizmoMode::Universal)
+                    operation = ImGuizmo::UNIVERSAL;
                 ImGuizmo::SetGizmoSizeClipSpace(m_gizmoSettings.screenSize);
                 const bool usingGizmo = ImGuizmo::IsUsing();
                 const bool startingGizmo = ImGuizmo::IsOver() && io.MouseClicked[ImGuiMouseButton_Left];
@@ -1264,6 +2903,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     m_gizmoSettings.rotateSnapDegrees, m_gizmoSettings.scaleSnap);
                 const bool gizmoStillUsing = ImGuizmo::IsUsing();
                 if (gizmoStillUsing || transformChanged) {
+                    // The runtime caches bounds and collision pairs by
+                    // transform stamp; an external edit must invalidate them
+                    // or the event sheet keeps seeing the old transform.
+                    if (m_runtimeSession.IsPlaying())
+                        m_eventRuntime.InvalidateTransforms();
                     const Transform primaryBefore = [&]() {
                         for (const TransformState& state : m_gizmoBefore)
                             if (state.objectId == selected->id) return state.transform;
@@ -1319,8 +2963,13 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                         if (const SceneObject* item = scene.FindObject(before.objectId))
                             after.push_back({before.objectId, item->transform});
                     }
-                    if (!m_runtimeSession.IsPlaying())
+                    if (!m_runtimeSession.IsPlaying()) {
                         m_history.Push(m_gizmoBefore, std::move(after));
+                        // Gizmo edits are transform-only and stay on this
+                        // instance: position, rotation, and scale are
+                        // per-instance by design (Update Library Master
+                        // publishes them explicitly when wanted).
+                    }
                     m_gizmoBefore.clear();
                 }
                 m_gizmoWasUsing = usingGizmoAfter;
@@ -1359,12 +3008,47 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                             m_selectedObjectIds.end())
                             m_selectedObjectIds.push_back(id);
                     }
+                    // Directional lights have no mesh to ray-test: box
+                    // selection takes them when their icon center is inside.
+                    for (const SceneObject& object : scene.Objects()) {
+                        if (object.type != ObjectType::DirectionalLight)
+                            continue;
+                        Vec3 screen{};
+                        if (!viewport.ProjectToScreen(object.transform.position,
+                                                      viewportPosition.x,
+                                                      viewportPosition.y, size.x, size.y,
+                                                      screen))
+                            continue;
+                        if (screen.x >= boxMin.x && screen.x <= boxMax.x &&
+                            screen.y >= boxMin.y && screen.y <= boxMax.y &&
+                            std::find(m_selectedObjectIds.begin(),
+                                      m_selectedObjectIds.end(), object.id) ==
+                                m_selectedObjectIds.end())
+                            m_selectedObjectIds.push_back(object.id);
+                    }
                     if (!m_selectedObjectIds.empty())
                         m_selectedObjectId = m_selectedObjectIds.back();
                 } else {
-                    const std::uint64_t hit = viewport.Pick(scene, current.x, current.y,
-                        viewportPosition.x, viewportPosition.y, size.x, size.y,
-                        MakeBoundsProvider());
+                    // Icon picking wins over mesh picking inside its radius.
+                    std::uint64_t hit = 0;
+                    for (const SceneObject& object : scene.Objects()) {
+                        if (object.type != ObjectType::DirectionalLight)
+                            continue;
+                        Vec3 screen{};
+                        if (viewport.ProjectToScreen(object.transform.position,
+                                                      viewportPosition.x,
+                                                      viewportPosition.y, size.x, size.y,
+                                                      screen) &&
+                            std::hypot(current.x - screen.x, current.y - screen.y) <=
+                                kDirectionalLightIconPickRadius) {
+                            hit = object.id;
+                            break;
+                        }
+                    }
+                    if (hit == 0)
+                        hit = viewport.Pick(scene, current.x, current.y,
+                                            viewportPosition.x, viewportPosition.y, size.x,
+                                            size.y, MakeBoundsProvider());
                     if (m_boxSelectionAdditive) {
                         const auto it = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), hit);
                         if (hit != 0 && it == m_selectedObjectIds.end()) {
@@ -1438,6 +3122,45 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             ImGui::SetTooltip("Cannot edit objects while playing");
     }
 
+    // Library master actions: instances created from the Library carry
+    // the master's settings, so save this object's edited settings back
+    // to its master (or create a master from this object) for future
+    // copies to match the original.
+    if (!m_runtimeSession.IsPlaying() &&
+        object->type != ObjectType::DirectionalLight) {
+        if (object->templateId != 0 &&
+            scene.FindTemplate(object->templateId) != nullptr) {
+            if (ImGui::Button("Update Library Master")) {
+                if (scene.UpdateTemplateFromObject(object->id)) {
+                    // Masters are append-only for undo (snapshots restore
+                    // objects and hemisphere lights, not templates),
+                    // matching Library removal.
+                    m_history.Clear();
+                    m_propertyEditActive = false;
+                    m_propertyEditObjectId = 0;
+                    SetStatus("Updated library master from '" + object->name + "'");
+                }
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Apply this object's material, rotation and size "
+                                  "to its Library master and copies (material "
+                                  "edits also sync automatically; rotation and "
+                                  "size only sync from here)");
+        } else if (object->templateId == 0) {
+            if (ImGui::Button("Add to Library")) {
+                const SceneObject before = *object;
+                object->templateId = scene.FindOrCreateTemplate(*object);
+                if (object->templateId != 0) {
+                    m_history.PushObjectEdit(before, *object);
+                    SetStatus("Added '" + object->name + "' to the Library");
+                }
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Create a Library master from this object's "
+                                  "current settings");
+        }
+    }
+
     ImGui::SeparatorText("Transform");
     if (ImGui::BeginTable("TransformFields", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 72.0F);
@@ -1452,15 +3175,32 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         if (DrawVec3("Rotation", rotation, editActivated, editCommitted))
             object->transform.rotation = {rotation[0], rotation[1], rotation[2]};
 
-        float scale[] = {object->transform.scale.x, object->transform.scale.y,
-                         object->transform.scale.z};
-        if (DrawVec3("Size", scale, editActivated, editCommitted))
-            object->transform.scale = {scale[0], scale[1], scale[2]};
+        if (object->type != ObjectType::DirectionalLight) {
+            float scale[] = {object->transform.scale.x, object->transform.scale.y,
+                             object->transform.scale.z};
+            if (DrawVec3("Size", scale, editActivated, editCommitted))
+                object->transform.scale = {scale[0], scale[1], scale[2]};
+        }
         ImGui::EndTable();
+    }
+    if (editCommitted && m_runtimeSession.IsPlaying())
+        m_eventRuntime.InvalidateTransforms();
+    if (object->type != ObjectType::DirectionalLight) {
+        ImGui::Checkbox("Cast Shadow", &object->castShadow);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Casts shadows from directional lights");
+        ImGui::Checkbox("Receive Shadow", &object->receiveShadow);
+        editActivated |= ImGui::IsItemActivated();
+        editCommitted |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Receives shadows on this object's surfaces");
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
                         ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0F));
-    ImGui::SeparatorText("Material");
+    if (object->type != ObjectType::DirectionalLight)
+        ImGui::SeparatorText("Material");
     bool clearedTexture = false;
     // Place controls after a fixed label column measured from the row's own
     // start (including the TreeNode indent inside open groups). A fixed
@@ -1518,8 +3258,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                 if (texPath.is_relative() && !sourceFile.empty())
                     texPath = Utf8Path(sourceFile).parent_path() / texPath;
                 else if (texPath.is_relative()) {
-                    const std::filesystem::path sceneDir =
-                        std::filesystem::path(std::string(m_scenePath)).parent_path();
+                    const std::filesystem::path sceneDir = CurrentSceneDirectory();
                     if (!sceneDir.empty()) texPath = sceneDir / texPath;
                 }
                 eg::ImageData image;
@@ -1574,7 +3313,7 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         ImGui::PopID();
     };
-    // Unity-style compact row: fixed label column | slider | numeric box
+    // Compact row: fixed label column | slider | numeric box
     // (value shown once). Widths are budgeted from the available panel
     // width so nothing clips at any panel size or resolution.
     const auto sliderNumeric = [&](const char* label, float& value, const float minimum = 0.0F,
@@ -1811,15 +3550,12 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         const bool surfaceActive = material.surfaceType != defaults.surfaceType ||
             material.renderFace != defaults.renderFace ||
             material.alphaCutoff != defaults.alphaCutoff ||
-            material.opacity != defaults.opacity || !material.castShadows ||
-            !material.receiveShadows;
+            material.opacity != defaults.opacity;
         groupSection("Surface", surfaceActive, [&] {
                 material.surfaceType = defaults.surfaceType;
                 material.renderFace = defaults.renderFace;
                 material.alphaCutoff = defaults.alphaCutoff;
                 material.opacity = defaults.opacity;
-                material.castShadows = defaults.castShadows;
-                material.receiveShadows = defaults.receiveShadows;
             }, [&] {
             static const char* surfaceItems[] = {"Opaque", "Cutout", "Fade", "Transparent"};
             int surfaceValue = static_cast<int>(material.surfaceType);
@@ -1836,10 +3572,6 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             int faceValue = static_cast<int>(material.renderFace);
             comboEnum("Render Face", faceValue, faceItems, 3, "Which faces are drawn");
             material.renderFace = static_cast<RenderFace>(faceValue);
-            checkboxTracked("Cast Shadows", material.castShadows,
-                            "Stored for the future shadow pass (not yet rendered)");
-            checkboxTracked("Receive Shadows", material.receiveShadows,
-                            "Stored for the future shadow pass (not yet rendered)");
         });
         ImGui::Dummy(ImVec2(0.0F, 2.0F));
         const bool mapsActive = !material.ormMap.empty() || !material.aoMap.empty() ||
@@ -2141,14 +3873,16 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
                              static_cast<int>(slotIndex));
             ImGui::PopID();
         }
-    } else {
+    } else if (object->type != ObjectType::DirectionalLight) {
         drawMaterial(object->material, -1);
     }
     ImGui::PopStyleVar();
     ImGui::EndChild();
     if (clearedTexture) {
-        if (!m_runtimeSession.IsPlaying())
+        if (!m_runtimeSession.IsPlaying()) {
             m_history.PushObjectEdit(frameBefore, *object);
+            scene.SyncTemplateMaterialFromObject(object->id);
+        }
         editActivated = false;
         editCommitted = false;
         m_propertyEditActive = false;
@@ -2164,8 +3898,21 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
             m_propertyEditBefore = frameBefore;
             m_propertyEditObjectId = frameBefore.id;
         }
-        if (!m_runtimeSession.IsPlaying() && m_propertyEditObjectId == object->id)
+        if (!m_runtimeSession.IsPlaying() && m_propertyEditObjectId == object->id) {
+            const bool materialChanged =
+                !(m_propertyEditBefore.material == object->material) ||
+                !(m_propertyEditBefore.materialSlots == object->materialSlots) ||
+                m_propertyEditBefore.modelPath != object->modelPath ||
+                m_propertyEditBefore.modelHash != object->modelHash;
             m_history.PushObjectEdit(std::move(m_propertyEditBefore), *object);
+            if (materialChanged) {
+                // Material edits to a linked instance update its master and
+                // sibling copies. Transform edits (position, rotation,
+                // scale) stay on this instance only; Update Library Master
+                // publishes them explicitly.
+                scene.SyncTemplateMaterialFromObject(object->id);
+            }
+        }
         m_propertyEditActive = false;
         m_propertyEditObjectId = 0;
     }

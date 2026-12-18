@@ -1,9 +1,14 @@
 #pragma once
 
+#include <eg/engine/EventSheet.hpp>
+#include <eg/engine/Light.hpp>
+#include <eg/engine/Vec3.hpp>
+
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace eg {
@@ -15,6 +20,7 @@ enum class ObjectType : std::uint8_t {
     Plane,
     Cylinder,
     Model,
+    DirectionalLight,
     Count,
 };
 
@@ -22,20 +28,13 @@ enum class ObjectType : std::uint8_t {
 std::string_view ObjectTypeName(ObjectType type);
 std::optional<ObjectType> ObjectTypeFromString(std::string_view name);
 
-struct Vec3 {
-    float x = 0.0F;
-    float y = 0.0F;
-    float z = 0.0F;
-    bool operator==(const Vec3&) const = default;
-};
-
 struct Transform {
     Vec3 position{};
     Vec3 rotation{};
     Vec3 scale{1.0F, 1.0F, 1.0F};
 };
 
-// Unity Lit-style material modes. Numeric values are serialized, so their
+// PBR material modes. Numeric values are serialized, so their
 // order must stay stable across format versions.
 enum class SurfaceType : std::uint8_t { Opaque = 0, Cutout = 1, Fade = 2, Transparent = 3 };
 enum class RenderFace : std::uint8_t { Front = 0, Back = 1, Both = 2 };
@@ -123,6 +122,13 @@ struct SceneObject {
     std::string modelPath;    // project-relative .fbx path
     std::uint64_t modelHash = 0; // content hash: dedupe + stale-file detection
     std::vector<Material> materialSlots; // one per imported submesh slot
+    // --- Lighting ---
+    // Per-object shadow participation (the Material cast/receive fields are
+    // kept for file compatibility but no longer drive rendering).
+    bool castShadow = true;
+    bool receiveShadow = true;
+    // Valid only when type == ObjectType::DirectionalLight.
+    DirectionalLight directionalLight{};
 };
 
 struct ObjectTemplate {
@@ -135,9 +141,24 @@ class Scene {
 public:
     SceneObject& AddObject(ObjectType type);
     std::uint64_t FindOrCreateTemplate(ObjectType type);
-    // Model masters are unique by content hash; primitives by type.
+    // Masters are matched by type, model hash, material, slots, rotation,
+    // and scale: changed settings create a distinct master.
     std::uint64_t FindOrCreateTemplate(const SceneObject& prototype);
     std::uint64_t Instantiate(std::uint64_t templateId);
+    // Copy a linked instance's settings (material, slots, model fields,
+    // rotation, scale -- not position or name) back into its master, and
+    // apply them to every other instance of that master, so existing and
+    // future copies match the edited original. The editor calls this only
+    // on demand (Update Library Master); automatic edit commits sync
+    // material only (see below). False when the object does not exist or
+    // is not linked to a master.
+    bool UpdateTemplateFromObject(std::uint64_t objectId);
+    // Material-only version of the above: copies material, slots and model
+    // fields (not rotation or scale) to the master and sibling copies. The
+    // editor calls this automatically when an instance's material edits
+    // commit; transforms stay per-instance unless explicitly published
+    // with UpdateTemplateFromObject. False when unlinked.
+    bool SyncTemplateMaterialFromObject(std::uint64_t objectId);
     ObjectTemplate* FindTemplate(std::uint64_t templateId);
     const ObjectTemplate* FindTemplate(std::uint64_t templateId) const;
     bool ReplaceTemplates(std::vector<ObjectTemplate> templates);
@@ -148,16 +169,67 @@ public:
     SceneObject* FindObject(std::uint64_t id);
     const SceneObject* FindObject(std::uint64_t id) const;
 
+    // Directional lights are ordinary scene objects (their transform is
+    // the light position/orientation); any number may exist. A new one
+    // starts at (6, 6, 6) aimed at the world origin.
+    std::uint64_t AddDirectionalLight();
+    // Hemisphere lights have no transform and live in their own list.
+    // IDs come from a monotonic counter and are never reused.
+    std::uint64_t AddHemisphereLight();
+    bool RemoveHemisphereLight(std::uint64_t id);
+    HemisphereLight* FindHemisphereLight(std::uint64_t id);
+    const HemisphereLight* FindHemisphereLight(std::uint64_t id) const;
+    bool ReplaceHemisphereLights(std::vector<HemisphereLight> lights);
+    std::vector<HemisphereLight>& HemisphereLights() { return m_hemisphereLights; }
+    const std::vector<HemisphereLight>& HemisphereLights() const
+    {
+        return m_hemisphereLights;
+    }
+
     std::vector<SceneObject>& Objects() { return m_objects; }
     const std::vector<SceneObject>& Objects() const { return m_objects; }
     std::vector<ObjectTemplate>& Templates() { return m_templates; }
     const std::vector<ObjectTemplate>& Templates() const { return m_templates; }
 
+    // Per-scene event sheet. Copying a Scene copies its sheet, so a runtime
+    // scene copy and the edit scene stay independent.
+    EventSheet& Events() { return m_eventSheet; }
+    const EventSheet& Events() const { return m_eventSheet; }
+    void SetEventSheet(EventSheet sheet) { m_eventSheet = std::move(sheet); }
+
+    // Bumped whenever the object list changes shape or order. The event
+    // runtime compiles against object indices and recompiles when this
+    // differs from the revision it compiled at.
+    std::uint64_t StructureRevision() const { return m_structureRevision; }
+
+    // Monotonic id counters. Saved with the document so ids are never
+    // reused after a deletion + reload (an old event would otherwise adopt
+    // a new object). Reserve* only ever moves a counter forward.
+    std::uint64_t NextObjectId() const { return m_nextId; }
+    std::uint64_t NextTemplateId() const { return m_nextTemplateId; }
+    std::uint64_t NextLightId() const { return m_nextLightId; }
+    void ReserveObjectIds(std::uint64_t nextId)
+    {
+        m_nextId = (std::max)(m_nextId, nextId);
+    }
+    void ReserveTemplateIds(std::uint64_t nextId)
+    {
+        m_nextTemplateId = (std::max)(m_nextTemplateId, nextId);
+    }
+    void ReserveLightIds(std::uint64_t nextId)
+    {
+        m_nextLightId = (std::max)(m_nextLightId, nextId);
+    }
+
 private:
     std::vector<SceneObject> m_objects;
     std::vector<ObjectTemplate> m_templates;
+    std::vector<HemisphereLight> m_hemisphereLights;
+    EventSheet m_eventSheet;
     std::uint64_t m_nextId = 1;
     std::uint64_t m_nextTemplateId = 1;
+    std::uint64_t m_nextLightId = 1;
+    std::uint64_t m_structureRevision = 0;
     std::uint32_t m_objectTypeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
 };
 

@@ -4,114 +4,222 @@
 
 # EG Engine
 
-A 3D game engine and scene editor for Windows, written in C++20. Early prototype.
+**A 3D scene editor for Windows, written in C++20.**
+
+Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
-![Status](https://img.shields.io/badge/status-early%20prototype-orange)
-![Language](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus)
-![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)
+[![Linux Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
+![Status: early prototype](https://img.shields.io/badge/status-early%20prototype-orange)
+
+[Features](#features) ·
+[Controls](#controls) ·
+[Build](#build-instructions) ·
+[Tests](#running-the-tests) ·
+[Roadmap](#roadmap) ·
+[Contributing](#contributing)
 
 </div>
 
-<!-- TODO: add a screenshot of the editor here
-<p align="center"><img src="assets/screenshots/editor.png" alt="EG Engine editor" width="900"></p>
+<!-- Tip: add a screenshot of the editor here, e.g.
+<p align="center"><img src="assets/screenshot.png" alt="EG Engine editor" width="900"></p>
 -->
 
-EG Engine is a hobby project I'm building to make 3D games without having to write everything in code. The long-term plan is:
+---
 
-- a 3D scene editor with a viewport similar to Unity's (this part works today)
-- Event Sheets for game logic, so you don't need to write C++ (not started)
-- optional C++ scripting for when you do want full control (not started)
+## Overview
 
-Right now it's a scene editor with a renderer, PBR materials, FBX import and a basic Play mode. There is no physics, no Event Sheets and no scripting yet, so you can't make a full game with it.
+EG Engine is a scene editor with a real-time renderer, PBR materials, FBX
+import, lights with shadows, and a basic Play mode. Scenes are edited in the
+viewport, saved inside `.egproj` project files, and rendered by the built-in
+renderer.
 
-## What works
+> [!IMPORTANT]
+> There is no physics, no scripting, and no visual logic system yet, so games
+> cannot be built with it today. Those are roadmap items, not current features.
 
-**Scene editing**
-- Cube, Capsule, Sphere, Plane and Cylinder primitives
-- Edit position, rotation, scale, base color and roughness in the Properties panel. Numeric fields take typed values (click, type, Enter) and arrow keys step them
-- Click, Ctrl/Shift and box selection, with group transforms
-- Move, Rotate, Scale and Universal gizmos, Local/Global space, Pivot/Center, snapping; the Scale gizmo (including its Z axis) changes only the object's size — position and rotation stay untouched while dragging
-- Undo/redo, duplicate, delete
+### At a glance
 
-**Models and materials**
-- Import static `.fbx` files with a live PBR preview (extended properties such as opacity, clear coat, sheen, anisotropy, transmission, specular/IOR, height, and double-sided are mapped automatically from the file). Right-click the object list, then Add Object > 3D Model. You can set the name, size and rotation, swap individual material slots, and Apply to place it at the origin
-- Reopen an imported model later with **Edit Object**, or edit its material slots straight from Properties — the compact inspector keeps the primary controls (base color, albedo, metalness/roughness slider+map, normal+strength, and the shared main-map tiling/offset directly under the albedo slot, applied to the albedo image and the other basic maps) always visible and groups the rest under collapsed Surface, Maps, Emission, UV (emissive UV + triplanar), Detail Maps, Specular, and Advanced Layers sections (active-section indicators, per-group reset, conditional controls, texture thumbnails), for primitives and models alike
-- Extended PBR shading (metallic/specular workflows, GGX Cook-Torrance, normal/detail maps, clear coat, anisotropy, sheen, parallax, triplanar, per-map UV tiling) with ACES tone mapping and mipmaps; surface types (Opaque/Cutout/Fade/Transparent premultiplied) with per-material face culling and back-to-front transparent sorting
-- `.egmat` material files, **Replace Material** for swapping in a single image, and an **X** button on each texture slot to clear it
-- Imported FBX files and textures are copied to `assets/models/` next to the scene
+| | |
+| --- | --- |
+| **Language** | C++20 |
+| **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
+| **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
+| **Scene format** | `.egscene` documents (JSON, v10) embedded in `.egproj` projects |
+| **Model import** | Static `.fbx` |
+| **UI** | Dear ImGui + ImGuizmo |
+| **License** | [AGPL-3.0](LICENSE) |
 
-**Viewport**
-- Fly, orbit, pan, zoom and focus camera
-- Perspective and orthographic views, view orientation gizmo, world grid
-- Overlay with FPS, frame time, draw calls and backend
-- Resizable Objects, Scene, Properties and Console panels
+---
 
-**Scenes and Play mode**
-- `.egscene` JSON files (current format is v7 with extended PBR material fields, v1 to v6 still load with defaults)
-- Recent scenes list (up to ten), remembered between sessions
-- Play / Pause / Stop runs a copy of the scene at a fixed 60 Hz, so Stop puts your edit scene back
+## Features
 
-**Rendering**
-- Built on [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine)
-- Direct3D 11 is the default. Direct3D 12 builds in CI but I haven't tested it interactively yet
-- Scene shaders hot reload. If a shader fails to compile, the old pipeline stays active
+### Scene editing
 
-## Known problems
+- **Primitives:** Cube, Capsule, Sphere, Plane, and Cylinder, plus imported
+  models. Right-click the object list to add objects.
+- **Properties panel:** position, rotation, scale, and material editing.
+  Numeric fields take typed values (click, type, Enter) and arrow keys step
+  them.
+- **Selection:** click, Ctrl/Shift, and box selection, with group transforms.
+- **Gizmos:** Move, Rotate, Scale, and Universal, with Local/Global space,
+  Pivot/Center, and snapping. The Scale gizmo changes only object size;
+  position and rotation stay untouched while dragging.
+- **History:** undo/redo (including light edits), duplicate, and delete.
 
-- The object Library (master objects with linked instances) is half-working. Placing and duplicating instances can misbehave, so treat it as experimental.
-- D3D12 hasn't had a proper manual test pass.
-- Vulkan is a disabled stub.
+### Models and materials
 
-## Getting it
+- **FBX import** of static `.fbx` files with a live PBR preview: name, size,
+  rotation, and per-slot material swaps. Extended properties such as opacity,
+  clear coat, sheen, anisotropy, transmission, specular/IOR, height,
+  triplanar, and double-sided are mapped from the file where present.
+  - Reopen an imported model later with **Edit Object**, or edit its
+    material slots in Properties.
+  - Imported models and textures are copied to `assets/models/` next to the
+    scene.
+- **Extended PBR shading:**
+  - Metallic and specular workflows, GGX Cook-Torrance
+  - Normal/detail maps, clear coat, anisotropy, sheen
+  - Parallax, triplanar mapping, per-map UV tiling/offset
+  - ACES tone mapping and mipmaps
+  - Surface types (Opaque, Cutout, Fade, Transparent) with per-material face
+    culling and back-to-front transparent sorting
+- **Inspector layout:** the primary controls stay visible (base color,
+  albedo, metalness/roughness slider and map, normal and strength, main-map
+  tiling/offset under the albedo slot). The rest is grouped under Surface,
+  Maps, Emission, UV, Detail Maps, Specular, and Advanced Layers sections
+  with active indicators, per-group reset, and texture thumbnails.
+- **Material files:** `.egmat` material files, **Replace Material** for
+  swapping in a single image, and an **X** button on each texture slot to
+  clear it.
 
-You need 64-bit Windows and a Direct3D 11 capable GPU. Release builds don't need AVX2.
+### Lights and shadows
 
-The easiest way is to grab a CI build:
+The **Add Light** button in the toolbar opens a window for creating and
+editing lights. Edits there happen on a copy until **Apply**; **Cancel**
+discards them.
 
-1. Open the [build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml). You have to be signed in to GitHub to download artifacts.
-2. Pick the latest successful run on `main`.
-3. Download `EGEngine-windows-x64-Release` (or `-Debug`) and unzip it.
-4. Run `EGEngine.exe` and choose a renderer. Direct3D 11 is the safe choice.
+| | Hemisphere light | Directional light |
+| --- | --- | --- |
+| **What it is** | Sky + ground colors with a per-light up direction | Scene object (sun icon in the viewport) |
+| **Intensity** | 0 to 8 | 0 to 16 |
+| **Transform** | n/a (ambient) | Moved and rotated like other objects; scale does not apply |
+| **How many** | Any number; the renderer merges them on the CPU, so shading cost does not grow with count | Several; up to **eight** are shaded at once |
+| **Shadows** | Never casts shadows | Per-light color, intensity, and shadow settings |
+| **Default** | n/a | New light starts at (6, 6, 6), aimed at the origin |
 
-These are development builds, not releases, and GitHub deletes them after 14 days.
+- Each shadow-casting directional light renders its own **cached shadow
+  map** (Low 512, Medium 1024, High 2048). Maps re-render only when the
+  light or casters change, so orbiting a static scene costs no shadow pass.
+- Shadow strength and bias are per light. The grid does not receive shadows.
+- Every non-light object has **Cast Shadow** and **Receive Shadow**
+  checkboxes in Properties.
+- A scene with no lights keeps the previous built-in look: a default sun and
+  sky/ground ambient gradient.
 
-## Building from source
+### Library *(experimental)*
 
-You need 64-bit Windows, [CMake](https://cmake.org/) 3.24+ and Git. The first configure downloads the dependencies, so you need an internet connection.
+- **Add to Library** in Properties turns an object into a *master*; the
+  Library tab lists masters with their instances.
+- Instances carry the master's material, model slots, rotation, and scale
+  (they spawn at the origin).
+- Editing an instance's material saves it to the master and applies it to
+  its copies.
+- Position, rotation, and scale are per-instance: changing them affects only
+  that copy. **Update Library Master** in Properties publishes an instance's
+  rotation and scale to the master and copies on demand.
+- The Objects list shows one row per master with its copy count. The Library
+  tab lists every copy on its own row (click selects it, double-click
+  focuses it).
 
-With Visual Studio 2022 (this is what CI uses):
+### Viewport and rendering
 
-```powershell
-git clone https://github.com/Boy1developer/EG-engine.git
-cd EG-engine
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure
-.\build\Release\EGEngine.exe
-```
+- [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) is
+  responsible for rendering the editor's main viewport: it creates the
+  device, context, and swap chain, and draws the scene and the editor UI,
+  with Direct3D 11 / Direct3D 12 as the native backends underneath — there
+  is no separate raw Direct3D rendering path. The Stats overlay shows the
+  active backend, e.g. `Diligent Engine / Direct3D 11`.
+- Fly, orbit, pan, zoom, and focus camera; perspective and orthographic
+  views; view orientation gizmo; world grid; FPS/frame-time/draw-call
+  overlay; resizable Objects, Scene, Properties, and Console panels.
+- Scene shaders hot-reload. If a shader fails to compile, the previous
+  pipeline stays active.
 
-Without Visual Studio, using Zig and Ninja (needs Python available as `python`):
+### Projects, scenes and Play mode
 
-```powershell
-python -m pip install --user ziglang ninja
-.\scripts\build.ps1
-```
+- A project is a single `.egproj` file plus an `assets/` folder beside it:
+  imported models and textures in `assets/models/`, materials in
+  `assets/materials/`, and per-project editor settings in `settings/`.
+  The `.egproj` embeds every scene in full (objects, transforms, values,
+  materials, lights), the scene order and the active scene, so opening it
+  brings the project back exactly as it was left. Every path stored inside
+  a project is relative to the project root, so the folder can be moved or
+  copied anywhere and still opens.
+- **Save** always saves the project. The first save of an unassociated
+  scene opens a Save dialog for the `.egproj` file (default name
+  `New project`), copies referenced models and textures into `assets/`
+  beside it and writes the project; later saves write straight back.
+- **Load / Open Project** (`Ctrl`+`O`) opens `.egproj` files only, and the
+  project combo lists recent projects and switches between them without
+  restarting. Switching with unsaved changes asks first (Save / Discard /
+  Cancel), and the window title shows the project name with a `*` while
+  the scene is dirty.
+- The scene bar in the top row lists every scene of the project: pick one
+  to switch, use the up/down arrows to reorder them, or right-click a name
+  to rename it (new scenes get automatic names). **New Scene** adds one.
+- Old `.egscene` files are no longer opened directly: version 1 projects
+  that reference them still load (their scenes are read into the project
+  and saved in the new format), and loose scene files can be converted to
+  a project with the engine's conversion helper. Scene format v10 is
+  current; v1-v9 scene documents inside old projects load and are
+  upgraded on the next save.
+- **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
+  puts the edit scene back.
+- **Event Sheets** are per-scene visual logic: switch the center panel with
+  the **Events** / **Scene** buttons on the Play row. Each event has
+  conditions (all must pass) and actions that run in order. Click a row to
+  edit it, use `+ Add condition` / `+ Add action` to add rows and
+  `+ Add event` for a new event; long rows wrap and the selected row is
+  outlined. The picker offers keyboard conditions, object position, size,
+  rotation and angle conditions (angle on an axis, facing another object,
+  angle between two rotations), transparency conditions (opacity, alpha
+  cutoff, transmission, surface type, transparency state), collision
+  conditions (colliding, started, stopped, inside - as bounds, oriented box
+  or mesh) and actions (set/rotate local or world/
+  match/look-at rotation, rotate toward an angle, put around, separate,
+  move), and every value is a number or an expression (`TimeDelta`,
+  `sin()`, `wrap180()`, `angleDiff()`, object values such as
+  `"Cube 1".width` or `"Cube 1".Yaw`, ...) with live validation,
+  autocomplete and the fx palette. Rotations are Euler degrees (X pitch,
+  Y yaw, Z roll), wrapped to [-180, 180). Sheets are saved inside the
+  scene document, run in Play mode, and are read-only while playing.
 
-The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR` before running the script if you want a different folder.
+  Invalid math is caught while you type it: `sqrt(-1)`, `tan(90)`, `1/0` or
+  `1e30*1e30` are errors and cannot be added, and expressions that are only
+  *sometimes* invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) get an amber warning.
+  An undefined value never makes a condition true (not even under NOT), and
+  an impossible write (a zero size or scale, a position past ±10,000,000) is
+  refused and reported once in the Console instead of silently applying.
 
-### Picking a renderer
+  | Math rule | What happens |
+  | --- | --- |
+  | `sin`, `cos` at 0/90/180/270 | exactly 0, 1 or -1 (never -8.7e-8) |
+  | `tan(90 + 180k)` | undefined; the action is skipped |
+  | `asin`/`acos` outside -1..1 | undefined; they are not clamped |
+  | `sqrt` of a negative, `ln(0)`, `0/0`, `x/0`, `x % 0` | undefined; the action is skipped |
+  | `min`/`max`/`sign`/`clamp` with an undefined argument | stays undefined (never swallowed) |
+  | reading a property that does not exist (width of a light) | undefined, not 0 |
+  | a condition whose value is undefined | false, even when negated |
 
-To skip the startup picker, use a flag or an environment variable:
+  Rows saved by older versions that are no longer valid stay in the file,
+  are shown in red, do not run, and are listed in the Console when Play
+  starts.
 
-```powershell
-.\EGEngine.exe --renderer=d3d12
-# or
-$env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
-```
-
-Use `d3d11` / `D3D11` for Direct3D 11.
+---
 
 ## Controls
 
@@ -129,7 +237,9 @@ Use `d3d11` / `D3D11` for Direct3D 11.
 | `F` or double-click in the object list | Focus selected object |
 | `P` | Perspective / orthographic |
 
-Horizontal mouse-look is inverted by default. You can change that in Camera Settings.
+> [!NOTE]
+> Horizontal mouse-look is inverted by default. You can change that in
+> Camera Settings.
 
 ### Editing
 
@@ -142,39 +252,167 @@ Horizontal mouse-look is inverted by default. You can change that in Camera Sett
 | `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
 | `Ctrl` + `D` | Duplicate |
 | `Delete` | Delete |
-| `Ctrl` + `S` / `Ctrl` + `O` | Save / load scene |
+| `Ctrl` + `S` | Save project |
+| `Ctrl` + `Shift` + `S` | Save As (project copy) |
+| `Ctrl` + `O` | Open project |
+| `Ctrl` + `N` | New project |
 
-To add an object, right-click the object list. You can also drag masters from the Library tab into the viewport or the object list.
+### Adding things
 
-## If it won't start
+- **Objects:** right-click the object list.
+- **Library masters:** drag them from the Library tab into the viewport or
+  the object list.
+- **Lights:** use the **Add Light** toolbar button.
 
-The editor shows which initialization step failed and writes a log to `%TEMP%\EGEngine-startup.log`. Attach that file if you [open an issue](https://github.com/Boy1developer/EG-engine/issues).
+> [!NOTE]
+> Directional lights can be moved and rotated, but not scaled. While one is
+> selected, Scale and Universal are unavailable and `R`/`T` fall back to
+> Move.
 
-## Tech
+---
 
-| | |
+## Build instructions
+
+**Requirements:** 64-bit Windows and a Direct3D 11 capable GPU. Release
+builds do not need AVX2. Building from source needs
+[CMake](https://cmake.org/) 3.24+ and Git; the first configure downloads the
+dependencies, so you need an internet connection.
+
+### Option 1: download a CI build (easiest)
+
+1. Open the
+   [build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
+   (you have to be signed in to GitHub to download artifacts).
+2. Pick the latest successful run on `main`.
+3. Download `EGEngine-windows-x64-Release` (or `-Debug`) and unzip it.
+4. Run `EGEngine.exe`.
+
+> [!WARNING]
+> These are development builds, not releases, and GitHub deletes them after
+> 14 days.
+
+### Option 2: Visual Studio 2022 (what CI uses)
+
+```powershell
+git clone https://github.com/Boy1developer/EG-engine.git
+cd EG-engine
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\EGEngine.exe
+```
+
+### Option 3: Zig + Ninja (no Visual Studio)
+
+Needs Python available as `python`.
+
+```powershell
+python -m pip install --user ziglang ninja
+.\scripts\build.ps1
+```
+
+The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR`
+before running the script if you want a different folder.
+
+### Linux (engine and tests)
+
+The editor UI is Win32 + Direct3D, so the editor itself stays Windows-only.
+The engine library and the smoke tests are portable C++20 and build on Linux
+(CI runs them on Ubuntu):
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target eg_engine_smoke_tests --parallel
+ctest --test-dir build --output-on-failure
+```
+
+### Picking a renderer
+
+The startup picker, the `--renderer` flag, and the
+`EG_ENGINE_RENDERER_BACKEND` environment variable all select which Diligent
+backend to use (Direct3D 11 or Direct3D 12 underneath); every rendering path
+goes through Diligent.
+
+| Backend | Status |
 | --- | --- |
-| Language | C++20 |
-| Windowing | Win32 |
-| Renderer | Diligent Engine (D3D11, D3D12) |
-| Editor UI | Dear ImGui |
-| Gizmos | ImGuizmo |
-| Math | DirectXMath |
-| FBX import | ufbx |
-| Image decoding | stb_image |
-| Physics (planned) | Jolt Physics |
+| **Direct3D 11** | Default, and the safe choice |
+| **Direct3D 12** | Builds in CI, but has not had a full manual test pass yet |
 
-Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+```powershell
+.\EGEngine.exe --renderer=d3d12
+# or
+$env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
+# or
+.\EGEngine.exe --renderer=d3d11
+```
 
-## Layout
+### Troubleshooting
+
+If the editor will not start, it shows which initialization step failed and
+writes a log to `%TEMP%\EGEngine-startup.log`. Attach that file if you
+[open an issue](https://github.com/Boy1developer/EG-engine/issues). The
+window title shows the build commit (for example `EG Engine [a2a0852]`), so
+you can tell exactly which artifact is running.
+
+---
+
+## Running the tests
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The smoke tests cover scene serialization (including light round trips),
+hierarchy, templates, undo/redo, camera input guards, image loading, and the
+light/shadow math. A second test binary guards renderer backend naming. The
+event tests cover the event sheet data model, expressions, object metrics,
+input latching, the compiled runtime (including zero allocations per tick)
+and sheet history/dirty detection. A separate angle test binary covers the
+shared rotation math (wrapping, Euler extraction, look-at, azimuth and
+elevation), and the math safety binary covers the strict numeric kernel,
+value-range analysis, invalid-condition and invalid-write semantics, plus a
+fuzz and soak pass. CI runs all of them on every push to `main`, on Windows
+and Linux.
+
+<details>
+<summary><strong>Verifying visual or runtime fixes</strong></summary>
+
+<br>
+
+A green CI build is not the same as a working editor, so visual and runtime
+fixes are verified interactively before they are called done:
+
+1. Download the Release CI artifact for the exact commit under test (see
+   [Build instructions](#build-instructions)) and extract the full folder
+   (executable plus `assets`), not just `EGEngine.exe`.
+2. Reproduce the problem in a small controlled scene with known object
+   transforms and settings, and capture the editor viewport.
+3. Compute what should happen independently (for example, project the scene
+   through the light/shadow math) and compare it with what the GPU shows. If
+   the math predicts one thing and the screen shows another, the bug is in
+   GPU data or binding, not in the math.
+4. Measure the result numerically (sample pixel colors at named points: lit
+   surface, caster, shadow) against baselines with the feature turned off,
+   instead of judging a screenshot by eye alone.
+5. Check the wiring before tuning parameters: committed shader-resource
+   bindings, bound samplers, input-layout strides matching the vertex
+   format, and the pipeline state for the pass being drawn.
+6. After the fix, repeat the same reproduction scenes on a fresh CI artifact
+   for the fix commit. Only then is the fix considered verified.
+
+</details>
+
+---
+
+## Project layout
 
 ```text
 EG-engine/
 ├── include/eg/     public headers (engine, editor, render)
 ├── src/
-│   ├── engine/     scene and serialization
+│   ├── engine/     scene, lights, projects, serialization, FBX/image loading
 │   ├── editor/     camera, history, panels, viewport, Win32 host
-│   └── render/     Diligent renderer
+│   └── render/     renderer (viewport drawn through Diligent Engine)
 ├── assets/         icons and shaders
 ├── resources/      Windows icon resource template
 ├── scripts/        local build helper
@@ -182,44 +420,88 @@ EG-engine/
 └── CMakeLists.txt
 ```
 
+### Dependencies
+
+| Library | Used for |
+| --- | --- |
+| [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) | Rendering backends (Direct3D 11 / 12) |
+| Dear ImGui | Editor UI |
+| ImGuizmo | Gizmos |
+| DirectXMath | Math |
+| ufbx | FBX import |
+| stb_image | Image decoding |
+
+Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
 ## Roadmap
 
-Done:
+**Done**
 
 - [x] Scene editor with primitives, materials, selection, gizmos, undo/redo
 - [x] Editor camera and resizable panels
 - [x] Scene save/load and an isolated Play mode
-- [x] Diligent renderer with D3D11 and D3D12 backends
+- [x] Renderer with D3D11 and D3D12 backends (viewport drawn through Diligent)
 - [x] Windows CI with tests and Debug/Release artifacts
 - [x] PBR materials (`.egmat`, texture slots, ORM packing)
-- [x] Extended Unity-style PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
+- [x] Extended PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
 - [x] FBX import with live preview and Edit Object
+- [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
+- [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode
 
-Next:
+**Next**
 
-- [ ] Fix the master/instance library
+1. **Preview window**
+   - [ ] Run the scene in a separate, dockable window instead of the editor viewport
+   - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
+   - [ ] Keeps the editor viewport free for editing while the scene runs
+2. **Components and physics**
+   - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
+   - [ ] Rigid body and collider components, built on the component system
+   - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
+   - [ ] Physics runs only in Play mode; Stop restores the edit scene
+
+**Renderer**
+
 - [ ] Test D3D12 properly and harden the renderer (model import/Apply/Edit has only had a partial manual pass on D3D11)
-- [ ] PBR follow-ups: PMREM image-based lighting (skybox/environment textures) and shadow mapping behind the Cast/Receive Shadows toggles
-- [ ] Behavior system (reusable per-object behaviors, editable in the inspector)
-- [ ] Jolt Physics
+- [ ] Image-based lighting (skybox/environment textures) to replace the gradient ambient approximation
 
-Later:
+**Later**
 
-- [ ] Event Sheets
 - [ ] Optional C++ scripting
 - [ ] Mesh and texture hot reload
 - [ ] Library thumbnails
 - [ ] Custom gizmo axis highlights
 - [ ] More object types and editor tools
 
+### Current limitations
+
+- The object Library (master objects with linked instances) is experimental.
+- At most eight directional lights are shaded at once; additional lights
+  stay in the scene data but contribute nothing.
+- The Vulkan backend is a disabled stub.
+- There is no physics or scripting yet.
+
+---
+
 ## Contributing
 
-Feedback and contributions are welcome. For bigger changes, please open an issue first. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Author
-
-Mostafa Fathy (EG dev), independent developer.
+Contributions are welcome. For bigger changes, please open an issue first.
+See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree
+that your contribution is licensed under AGPL-3.0.
 
 ## License
 
-[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0)
+EG Engine is licensed under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
+
+In short: you may use, study, modify, and share this software, but any modified
+version you distribute, or make available to users over a network, must be
+released with its complete source code under the same license.
+
+Third-party libraries keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Developed by Mostafa Fathy.

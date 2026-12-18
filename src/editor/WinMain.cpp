@@ -401,7 +401,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         }
 
         // File dialogs are modal; run queued actions between completed ImGui frames.
-        editor.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(window), scene);
+        editor.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(window), scene, renderer);
         renderer.BeginFrame();
         renderer.BeginUiFrame();
         editor.Draw(scene, viewport, renderer);
