@@ -2724,9 +2724,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_playViewportHovered = viewportHovered;
         Vec3 playRayOrigin{};
         Vec3 playRayDirection{};
-        m_playRayValid = viewport.MakeRay(io.MousePos.x, io.MousePos.y, viewportPosition.x,
-                                         viewportPosition.y, size.x, size.y,
-                                         playRayOrigin, playRayDirection);
+        m_playRayValid = m_runtimeSession.IsPlaying() &&
+            m_eventRuntime.Sheet().usesMouse() &&
+            viewport.MakeRay(io.MousePos.x, io.MousePos.y, viewportPosition.x,
+                             viewportPosition.y, size.x, size.y, playRayOrigin,
+                             playRayDirection);
         m_playRayOrigin[0] = playRayOrigin.x;
         m_playRayOrigin[1] = playRayOrigin.y;
         m_playRayOrigin[2] = playRayOrigin.z;

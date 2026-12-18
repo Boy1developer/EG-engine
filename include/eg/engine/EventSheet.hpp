@@ -98,6 +98,7 @@ enum class ConditionKind : std::uint8_t {
     MouseWheel,    // mode: 0 = up, 1 = down
     MouseMoved,
     MouseInViewport,
+    MouseOnGround, // the ray hits the ground plane (so ground values are real)
     Count,
 };
 

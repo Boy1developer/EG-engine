@@ -1684,6 +1684,102 @@ void TestMouseConditions()
     }
 }
 
+void TestMouseExpressions()
+{
+    eg::MouseSnapshot mouse;
+    mouse.hasRay = true;
+    mouse.x = 120.0F;
+    mouse.y = 80.0F;
+    mouse.nx = 0.25F;
+    mouse.ny = 0.5F;
+    mouse.deltaX = -3.0F;
+    mouse.deltaY = 4.0F;
+    mouse.wheel = 2.0F;
+    mouse.rayOrigin[0] = 3.0F;
+    mouse.rayOrigin[1] = 10.0F;
+    mouse.rayOrigin[2] = -2.0F;
+    mouse.rayDir[1] = -1.0F;
+
+    eg::ExpressionEnvironment environment;
+    environment.mouse = &mouse;
+    Check(NearlyEqual(EvaluateText("MouseX", environment), 120.0F),
+          "MouseX reads the position");
+    Check(NearlyEqual(EvaluateText("mousey", environment), 80.0F),
+          "mouse names are case-insensitive");
+    Check(NearlyEqual(EvaluateText("MouseNX", environment), 0.25F),
+          "MouseNX reads the normalized x");
+    Check(NearlyEqual(EvaluateText("MouseNY", environment), 0.5F),
+          "MouseNY reads the normalized y");
+    Check(NearlyEqual(EvaluateText("MouseDX", environment), -3.0F),
+          "MouseDX reads the motion");
+    Check(NearlyEqual(EvaluateText("MouseDY", environment), 4.0F),
+          "MouseDY reads the motion");
+    Check(NearlyEqual(EvaluateText("MouseWheel", environment), 2.0F),
+          "MouseWheel reads the wheel");
+    Check(NearlyEqual(EvaluateText("MouseGroundX", environment), 3.0F) &&
+              NearlyEqual(EvaluateText("MouseGroundZ", environment), -2.0F),
+          "a vertical ray from (3, 10, -2) hits the ground at (3, -2)");
+
+    eg::ExpressionEnvironment noMouse;
+    for (const char* name : {"MouseX", "MouseY", "MouseNX", "MouseNY", "MouseDX", "MouseDY",
+                             "MouseWheel", "MouseGroundX", "MouseGroundZ"})
+        Check(NearlyEqual(EvaluateText(name, noMouse), 0.0F),
+              std::string("without a snapshot ") + name + " reads 0");
+
+    eg::MouseSnapshot parallel = mouse;
+    parallel.rayDir[0] = 1.0F;
+    parallel.rayDir[1] = 0.0F;
+    eg::ExpressionEnvironment parallelEnvironment;
+    parallelEnvironment.mouse = &parallel;
+    Check(NearlyEqual(EvaluateText("MouseGroundX", parallelEnvironment), 0.0F),
+          "a ray parallel to the ground reads 0");
+
+    // Mouse values are never constant-folded (like random) and carry their
+    // documented ranges for the analysis.
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    eg::ExpressionAnalysis analysis;
+    Check(eg::CompileExpression("MouseNX", {}, expression, &error, &analysis),
+          "a mouse expression compiles: " + error.message);
+    Check(!expression.isConstant, "a mouse value is not folded to a constant");
+    Check(NearlyEqual(analysis.range.minimum, 0.0F) &&
+              NearlyEqual(analysis.range.maximum, 1.0F),
+          "the normalized mouse range is 0..1");
+    Check(eg::CompileExpression("MouseDX", {}, expression, &error, &analysis),
+          "the motion expression compiles");
+    Check(NearlyEqual(analysis.range.minimum, -eg::kMaxMouseDeltaPerFrame) &&
+              NearlyEqual(analysis.range.maximum, eg::kMaxMouseDeltaPerFrame),
+          "the motion range is the per-frame clamp");
+
+    // MouseOnGround tells a real 0 apart from no intersection.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture fixture = AddEventFixture(scene);
+        fixture.condition->kind = eg::ConditionKind::MouseOnGround;
+        fixture.action->kind = eg::ActionKind::ObjectNumber;
+        fixture.action->objectId = cubeId;
+        fixture.action->property = eg::ObjectProperty::PositionY;
+        fixture.action->modify = eg::ModifyOp::Add;
+        fixture.action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input;
+        input.mouse.hasRay = true;
+        input.mouse.rayOrigin[1] = 10.0F;
+        input.mouse.rayDir[1] = -1.0F;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "the ground condition is true when the ray hits the plane");
+        eg::InputSnapshot noGround;
+        noGround.mouse.hasRay = true;
+        noGround.mouse.rayDir[0] = 1.0F;
+        runtime.Tick(scene, 1.0F / 60.0F, noGround);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "the ground condition is false for a parallel ray");
+    }
+}
+
 void TestEventHistory()
 {
     eg::Scene scene;
@@ -4314,6 +4410,7 @@ int main()
     TestEventSheetSerialization();
     TestEventSheetProjectRoundTrip();
     TestExpressions();
+    TestMouseExpressions();
     TestExpressionNames();
     TestObjectMetrics();
     TestRotationProperties();

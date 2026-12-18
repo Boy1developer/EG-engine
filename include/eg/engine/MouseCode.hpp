@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <type_traits>
 
 namespace eg {
@@ -54,5 +55,22 @@ static_assert(std::is_trivially_copyable_v<MouseSnapshot>,
 // Limits InputLatch applies to one frame of mouse motion and wheel input.
 inline constexpr float kMaxMouseDeltaPerFrame = 2000.0F;
 inline constexpr float kMaxMouseWheelPerFrame = 100.0F;
+
+// Intersection of the snapshot's ray with the ground plane (y = 0). False
+// when there is no valid ray, it is parallel to the plane, or the hit is
+// behind the origin; x/z are always finite on true.
+inline bool MouseGroundPosition(const MouseSnapshot& mouse, float& x, float& z)
+{
+    x = 0.0F;
+    z = 0.0F;
+    if (!mouse.hasRay || std::abs(mouse.rayDir[1]) < 1.0e-6F)
+        return false;
+    const float distance = -mouse.rayOrigin[1] / mouse.rayDir[1];
+    if (!std::isfinite(distance) || distance < 0.0F)
+        return false;
+    x = mouse.rayOrigin[0] + mouse.rayDir[0] * distance;
+    z = mouse.rayOrigin[2] + mouse.rayDir[2] * distance;
+    return std::isfinite(x) && std::isfinite(z);
+}
 
 } // namespace eg

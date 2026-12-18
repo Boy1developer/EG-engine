@@ -1047,10 +1047,39 @@ private:
                     : ValueRange{0.0F, (std::numeric_limits<float>::max)()});
             return true;
         }
+        struct MouseNameEntry {
+            std::string_view name;
+            MouseChannel channel;
+            float minimum;
+            float maximum;
+        };
+        // The ranges EventAnalysis uses for "always/never true" warnings.
+        static constexpr MouseNameEntry mouseNames[] = {
+            {"mousex", MouseChannel::X, 0.0F, 65536.0F},
+            {"mousey", MouseChannel::Y, 0.0F, 65536.0F},
+            {"mousenx", MouseChannel::NX, 0.0F, 1.0F},
+            {"mouseny", MouseChannel::NY, 0.0F, 1.0F},
+            {"mousedx", MouseChannel::DX, -kMaxMouseDeltaPerFrame, kMaxMouseDeltaPerFrame},
+            {"mousedy", MouseChannel::DY, -kMaxMouseDeltaPerFrame, kMaxMouseDeltaPerFrame},
+            {"mousewheel", MouseChannel::Wheel, -kMaxMouseWheelPerFrame, kMaxMouseWheelPerFrame},
+            {"mousegroundx", MouseChannel::GroundX, -1.0e6F, 1.0e6F},
+            {"mousegroundz", MouseChannel::GroundZ, -1.0e6F, 1.0e6F},
+        };
+        for (const MouseNameEntry& entry : mouseNames) {
+            if (lowered != entry.name)
+                continue;
+            ExprOp op;
+            op.opcode = ExprOpCode::PushMouse;
+            op.function = static_cast<std::uint8_t>(entry.channel);
+            Push(op, ValueRange{entry.minimum, entry.maximum});
+            return true;
+        }
         std::string suggestion;
         std::size_t bestDifference = std::string::npos;
         for (const std::string_view candidate :
-             {"pi", "tau", "e", "TimeDelta", "TimeElapsed", "TickCount"})
+             {"pi", "tau", "e", "TimeDelta", "TimeElapsed", "TickCount", "MouseX", "MouseY",
+              "MouseNX", "MouseNY", "MouseDX", "MouseDY", "MouseWheel", "MouseGroundX",
+              "MouseGroundZ"})
             ConsiderSuggestion(word, candidate, suggestion, bestDifference);
         std::string message = "Unknown name '" + std::string(word) + "'";
         if (!suggestion.empty())
@@ -1248,6 +1277,33 @@ float EvaluateExpression(const ExprOp* const code, const std::size_t length,
                 ? environment.readObject(environment.objectContext, op.object, op.property)
                 : 0.0F;
             break;
+        case ExprOpCode::PushMouse: {
+            const MouseSnapshot* mouse = environment.mouse;
+            float value = 0.0F;
+            if (mouse != nullptr) {
+                const auto channel = static_cast<MouseChannel>(op.function);
+                switch (channel) {
+                case MouseChannel::X: value = mouse->x; break;
+                case MouseChannel::Y: value = mouse->y; break;
+                case MouseChannel::NX: value = mouse->nx; break;
+                case MouseChannel::NY: value = mouse->ny; break;
+                case MouseChannel::DX: value = mouse->deltaX; break;
+                case MouseChannel::DY: value = mouse->deltaY; break;
+                case MouseChannel::Wheel: value = mouse->wheel; break;
+                case MouseChannel::GroundX:
+                case MouseChannel::GroundZ: {
+                    float groundX = 0.0F;
+                    float groundZ = 0.0F;
+                    if (MouseGroundPosition(*mouse, groundX, groundZ))
+                        value = channel == MouseChannel::GroundX ? groundX : groundZ;
+                    break;
+                }
+                case MouseChannel::Count: break;
+                }
+            }
+            stack[depth++] = value;
+            break;
+        }
         case ExprOpCode::Add: --depth; stack[depth - 1] = AddStrict(stack[depth - 1], stack[depth]); break;
         case ExprOpCode::Subtract:
             --depth;

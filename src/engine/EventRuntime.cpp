@@ -934,6 +934,10 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.opcode = ConditionOp::MouseInViewport;
         m_sheet.mouse.motion = true;
         break;
+    case ConditionKind::MouseOnGround:
+        compiled.opcode = ConditionOp::MouseOnGround;
+        m_sheet.mouse.ground = true;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1184,6 +1188,15 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
     if (!CompileExpression(text, context, expression, &error))
         return false;
     for (ExprOp& op : expression.code) {
+        if (op.opcode == ExprOpCode::PushMouse) {
+            // A mouse value in any expression means the sheet needs the
+            // mouse sampled; ground values need the world ray.
+            m_sheet.mouse.motion = true;
+            const auto channel = static_cast<MouseChannel>(op.function);
+            if (channel == MouseChannel::GroundX || channel == MouseChannel::GroundZ)
+                m_sheet.mouse.ground = true;
+            continue;
+        }
         if (op.opcode != ExprOpCode::PushObject)
             continue;
         const std::uint32_t index = FindObjectIndex(scene, op.object);
@@ -1254,6 +1267,12 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             context.input->mouse.deltaY != 0.0F;
         break;
     case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
+    case ConditionOp::MouseOnGround: {
+        float groundX = 0.0F;
+        float groundZ = 0.0F;
+        result = MouseGroundPosition(context.input->mouse, groundX, groundZ);
+        break;
+    }
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
@@ -2504,6 +2523,7 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.timeElapsed = static_cast<float>(m_elapsed);
     context.environment.tickCount = m_tickCount;
     context.environment.randomState = &m_randomState;
+    context.environment.mouse = &input.mouse;
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
     m_meshPairsThisTick = 0;

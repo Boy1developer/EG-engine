@@ -69,6 +69,7 @@ enum class ConditionOp : std::uint8_t {
     MouseWheel,
     MouseMoved,
     MouseInViewport,
+    MouseOnGround,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
