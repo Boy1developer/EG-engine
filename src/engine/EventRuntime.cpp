@@ -742,6 +742,7 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     compiled.property = condition.property;
     compiled.compare = condition.compare;
     compiled.key = condition.key;
+    compiled.button = condition.button;
     compiled.axis = condition.axis;
     compiled.mode = condition.mode;
     compiled.rowId = condition.id;
@@ -900,6 +901,38 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.object = FindObjectIndex(scene, condition.objectId);
         if (compiled.object == kNoObjectIndex)
             compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    case ConditionKind::AnyMouseButtonPressed:
+        compiled.opcode = ConditionOp::AnyMouseButtonPressed;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::AnyMouseButtonReleased:
+        compiled.opcode = ConditionOp::AnyMouseButtonReleased;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseButtonJustPressed:
+        compiled.opcode = ConditionOp::MouseButtonJustPressed;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseButtonPressed:
+        compiled.opcode = ConditionOp::MouseButtonPressed;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseButtonReleased:
+        compiled.opcode = ConditionOp::MouseButtonReleased;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseWheel:
+        compiled.opcode = ConditionOp::MouseWheel;
+        m_sheet.mouse.motion = true;
+        break;
+    case ConditionKind::MouseMoved:
+        compiled.opcode = ConditionOp::MouseMoved;
+        m_sheet.mouse.motion = true;
+        break;
+    case ConditionKind::MouseInViewport:
+        compiled.opcode = ConditionOp::MouseInViewport;
+        m_sheet.mouse.motion = true;
         break;
     default: return false;
     }
@@ -1197,6 +1230,30 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::KeyReleased:
         result = context.input->releasedEdge.test(KeyIndex(condition.key));
         break;
+    case ConditionOp::AnyMouseButtonPressed: result = context.input->mouse.down != 0; break;
+    case ConditionOp::AnyMouseButtonReleased:
+        result = context.input->mouse.releasedEdge != 0;
+        break;
+    case ConditionOp::MouseButtonJustPressed:
+        result = (context.input->mouse.pressedEdge &
+                  MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::MouseButtonPressed:
+        result = (context.input->mouse.down & MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::MouseButtonReleased:
+        result = (context.input->mouse.releasedEdge &
+                  MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::MouseWheel:
+        result = condition.mode == 0 ? context.input->mouse.wheel > 0.0F
+                                     : context.input->mouse.wheel < 0.0F;
+        break;
+    case ConditionOp::MouseMoved:
+        result = context.input->mouse.deltaX != 0.0F ||
+            context.input->mouse.deltaY != 0.0F;
+        break;
+    case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, condition.object, condition.property, objectValue))

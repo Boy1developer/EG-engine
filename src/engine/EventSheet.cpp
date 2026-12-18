@@ -203,6 +203,7 @@ int ConditionModeLimit(const ConditionKind kind)
     case ConditionKind::ObjectTransparencyState: return 3;
     case ConditionKind::MaterialChoice: return 3;
     case ConditionKind::MaterialTexture: return 1;
+    case ConditionKind::MouseWheel: return 1;
     default: return 0;
     }
 }
@@ -258,8 +259,14 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             if (!validEnum(condition.kind, ConditionKind::Count) ||
                 !validEnum(condition.property, ObjectProperty::Count) ||
                 !validEnum(condition.compare, CompareOp::Count) ||
-                !validEnum(condition.key, KeyCode::Count))
+                !validEnum(condition.key, KeyCode::Count) ||
+                !validEnum(condition.button, MouseButton::Count))
                 return fail("Event sheet condition has an invalid type or value.");
+            if ((condition.kind == ConditionKind::MouseButtonJustPressed ||
+                 condition.kind == ConditionKind::MouseButtonPressed ||
+                 condition.kind == ConditionKind::MouseButtonReleased) &&
+                condition.button == MouseButton::None)
+                return fail("Event sheet mouse button condition needs a button.");
             if (condition.axis > 2)
                 return fail("Event sheet condition has an invalid axis.");
             if (condition.mode > ConditionModeLimit(condition.kind))

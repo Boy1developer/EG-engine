@@ -61,6 +61,14 @@ enum class ConditionOp : std::uint8_t {
     MaterialChoice,
     MaterialTexture,
     MaterialTweening,
+    AnyMouseButtonPressed,
+    AnyMouseButtonReleased,
+    MouseButtonJustPressed,
+    MouseButtonPressed,
+    MouseButtonReleased,
+    MouseWheel,
+    MouseMoved,
+    MouseInViewport,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -114,6 +122,7 @@ struct CompiledCondition {
     ObjectProperty property = ObjectProperty::PositionX;
     CompareOp compare = CompareOp::Equal;
     KeyCode key = KeyCode::None;
+    MouseButton button = MouseButton::None;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z
     std::uint8_t mode = 0; // shape / surface type / transparency state
     // Material rows: resolved registry entry and slot; the texture hashes are
@@ -153,6 +162,16 @@ struct CompiledEvent {
     std::uint16_t actionCount = 0;
 };
 
+// What the compiled sheet needs from the mouse, computed once at Compile so a
+// keyboard-only sheet costs nothing (no sampling, no ray, no picking).
+struct MouseUsage {
+    bool buttons = false;    // button conditions
+    bool motion = false;     // moved / wheel / in viewport
+    bool objectPick = false; // hover / click / drag on objects
+    bool ground = false;     // ground position values
+    bool any() const { return buttons || motion || objectPick || ground; }
+};
+
 struct CompiledSheet {
     std::vector<CompiledEvent> events;
     std::vector<CompiledCondition> conditions;
@@ -160,7 +179,9 @@ struct CompiledSheet {
     std::vector<CompiledValue> values;
     std::vector<ExprOp> bytecode;
     std::uint64_t sceneRevision = 0;
+    MouseUsage mouse;
     bool empty() const { return events.empty(); }
+    bool usesMouse() const { return mouse.any(); }
 };
 
 // Supplies the shared collision mesh for an object (models from the editor

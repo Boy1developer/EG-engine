@@ -1329,8 +1329,9 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         mouseContext.viewportWidth = m_playViewportWidth;
         mouseContext.viewportHeight = m_playViewportHeight;
         mouseContext.captureAllowed = m_playMouseToEvents && !inputIo.KeyAlt &&
-            m_playViewportHovered && !m_playViewGizmoHovered && !anyPopupOpen &&
-            !inputIo.WantTextInput && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+            m_eventRuntime.Sheet().usesMouse() && m_playViewportHovered &&
+            !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
+            !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
         mouseContext.rayValid = m_playRayValid;
         for (std::size_t axis = 0; axis < 3; ++axis) {
             mouseContext.rayOrigin[axis] = m_playRayOrigin[axis];
@@ -2632,7 +2633,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         // Play Input Capture: while it is on, the viewport mouse belongs to
         // the events; Alt gives it back to the editor for a moment.
         const bool playMouseCapture = m_runtimeSession.IsPlaying() &&
-            !m_runtimeSession.IsPaused() && m_playMouseToEvents && !io.KeyAlt;
+            !m_runtimeSession.IsPaused() && m_playMouseToEvents &&
+            m_eventRuntime.Sheet().usesMouse() && !io.KeyAlt;
         const bool editorMouse = !playMouseCapture;
         const bool cameraInputAllowed = !io.WantTextInput && !m_addLightPopupOpen;
         const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(

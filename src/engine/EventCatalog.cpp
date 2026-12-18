@@ -46,7 +46,10 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "object_collision_ended", "object_inside", "object_surface_type",
                         "object_transparency_state", "material_number", "material_color",
                         "material_choice", "material_texture", "material_tweening",
-                        "object_opacity_fading"};
+                        "object_opacity_fading", "any_mouse_button_pressed",
+                        "any_mouse_button_released", "mouse_button_just_pressed",
+                        "mouse_button_pressed", "mouse_button_released", "mouse_wheel",
+                        "mouse_moved", "mouse_in_viewport"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -418,6 +421,29 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
     case ConditionKind::ObjectOpacityFading:
         sentence += "Opacity of " + ObjectName(scene, condition.objectId) + " is fading";
         break;
+    case ConditionKind::AnyMouseButtonPressed:
+        sentence += "Any mouse button is pressed";
+        break;
+    case ConditionKind::AnyMouseButtonReleased:
+        sentence += "Any mouse button was released";
+        break;
+    case ConditionKind::MouseButtonJustPressed:
+        sentence += std::string(ToString(condition.button)) +
+            " mouse button was just pressed";
+        break;
+    case ConditionKind::MouseButtonPressed:
+        sentence += std::string(ToString(condition.button)) + " mouse button is pressed";
+        break;
+    case ConditionKind::MouseButtonReleased:
+        sentence += std::string(ToString(condition.button)) +
+            " mouse button was released";
+        break;
+    case ConditionKind::MouseWheel:
+        sentence += condition.mode == 0 ? "Mouse wheel scrolled up"
+                                        : "Mouse wheel scrolled down";
+        break;
+    case ConditionKind::MouseMoved: sentence += "Mouse moved"; break;
+    case ConditionKind::MouseInViewport: sentence += "Mouse is in the viewport"; break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;

@@ -89,6 +89,15 @@ enum class ConditionKind : std::uint8_t {
     MaterialTexture,
     MaterialTweening,
     ObjectOpacityFading,
+    // Mouse (the button conditions use Condition::button).
+    AnyMouseButtonPressed,
+    AnyMouseButtonReleased,
+    MouseButtonJustPressed,
+    MouseButtonPressed,
+    MouseButtonReleased,
+    MouseWheel,    // mode: 0 = up, 1 = down
+    MouseMoved,
+    MouseInViewport,
     Count,
 };
 
@@ -128,6 +137,7 @@ struct Condition {
     std::uint64_t otherObjectId = 0;
     ObjectProperty property = ObjectProperty::PositionX;
     KeyCode key = KeyCode::None;
+    MouseButton button = MouseButton::None; // mouse button conditions
     CompareOp compare = CompareOp::Equal;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z for the angle conditions
     std::uint8_t mode = 0; // shape / surface type / transparency state, per kind

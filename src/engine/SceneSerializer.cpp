@@ -32,10 +32,11 @@
 namespace eg {
 namespace {
 
+// v11: adds the optional mouse fields to event sheet rows ("button").
 // v10: adds the optional "eventSheet" key (per-scene visual logic).
 // v9: stored asset paths are relative to the project root. The loader keeps
 // reading v1-v8, whose paths stay relative to the scene file as before.
-constexpr std::uint64_t kSceneFormatVersion = 10;
+constexpr std::uint64_t kSceneFormatVersion = 11;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 struct JsonValue {
@@ -763,6 +764,8 @@ bool ReadCondition(const JsonValue& value, Condition& result, std::string* error
                             "property", false, error) ||
         !ReadEventSheetEnum(*object, "key", result.key, KeyCodeFromString, "key", false,
                             error) ||
+        !ReadEventSheetEnum(*object, "button", result.button, MouseButtonFromString,
+                            "mouse button", false, error) ||
         !ReadEventSheetEnum(*object, "op", result.compare, CompareOpFromString,
                             "compare operator", false, error))
         return false;
@@ -1181,6 +1184,8 @@ void WriteCondition(std::ostringstream& stream, const Condition& condition)
     stream << ", \"property\": \"" << ToString(condition.property) << '"';
     if (condition.key != KeyCode::None)
         stream << ", \"key\": \"" << ToString(condition.key) << '"';
+    if (condition.button != MouseButton::None)
+        stream << ", \"button\": \"" << ToString(condition.button) << '"';
     if (condition.axis != 0)
         stream << ", \"axis\": " << static_cast<unsigned>(condition.axis);
     if (condition.mode != 0)

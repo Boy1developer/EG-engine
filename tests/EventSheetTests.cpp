@@ -322,8 +322,8 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 10") != std::string::npos,
-          "scene documents are version 10");
+    Check(document.find("\"version\": 11") != std::string::npos,
+          "scene documents are version 11");
 
     eg::Scene loaded;
     Check(eg::DeserializeScene(withEvents, loaded, &error),
@@ -338,14 +338,15 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version10 = "\"version\": 10";
-    const auto versionPosition = document.find(version10);
+    const std::string version11 = "\"version\": 11";
+    const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
-    document.replace(versionPosition, version10.size(), "\"version\": 9");
-    eg::Scene v9Scene;
-    v9Scene.Events().AddEvent();
-    Check(eg::DeserializeScene(document, v9Scene, &error), "a v9 document still loads: " + error);
-    Check(v9Scene.Events().events.empty(), "a v9 document loads with an empty sheet");
+    document.replace(versionPosition, version11.size(), "\"version\": 10");
+    eg::Scene v10Scene;
+    v10Scene.Events().AddEvent();
+    Check(eg::DeserializeScene(document, v10Scene, &error),
+          "a v10 document still loads: " + error);
+    Check(v10Scene.Events().events.empty(), "a v10 document loads with an empty sheet");
 
     const auto withReplacement = [](std::string text, const std::string& from,
                                     const std::string& to) {
@@ -1452,6 +1453,234 @@ void TestEventRuntime()
         runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
         Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
               "the event stops after release-all even while the key is held");
+    }
+}
+
+void TestMouseConditions()
+{
+    std::string error;
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    const std::uint64_t eventId = event->id;
+    const auto addCondition = [&](const eg::ConditionKind kind, const eg::MouseButton button,
+                                  const std::uint8_t mode) {
+        eg::Condition* condition = scene.Events().AddCondition(eventId);
+        Check(condition != nullptr, "the mouse condition is added");
+        condition->kind = kind;
+        condition->button = button;
+        condition->mode = mode;
+        return condition;
+    };
+    addCondition(eg::ConditionKind::AnyMouseButtonPressed, eg::MouseButton::None, 0);
+    addCondition(eg::ConditionKind::AnyMouseButtonReleased, eg::MouseButton::None, 0);
+    addCondition(eg::ConditionKind::MouseButtonJustPressed, eg::MouseButton::Left, 0);
+    addCondition(eg::ConditionKind::MouseButtonPressed, eg::MouseButton::Right, 0);
+    addCondition(eg::ConditionKind::MouseButtonReleased, eg::MouseButton::Middle, 0);
+    addCondition(eg::ConditionKind::MouseWheel, eg::MouseButton::None, 1);
+    addCondition(eg::ConditionKind::MouseMoved, eg::MouseButton::None, 0);
+    addCondition(eg::ConditionKind::MouseInViewport, eg::MouseButton::None, 0);
+
+    Check(eg::ValidateEventSheet(scene.Events(), &error),
+          "the mouse sheet validates: " + error);
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error),
+          "a scene with mouse events serializes: " + error);
+    Check(document.find("\"button\": \"Left\"") != std::string::npos,
+          "the file stores the stable button name");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error),
+          "the mouse sheet loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "mouse rows round trip identically");
+
+    const auto withReplacement = [](std::string text, const std::string& from,
+                                    const std::string& to) {
+        const std::size_t position = text.find(from);
+        Check(position != std::string::npos, "test fixture contains " + from);
+        text.replace(position, from.size(), to);
+        return text;
+    };
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(withReplacement(document, "\"button\": \"Left\"",
+                                                   "\"button\": \"NoSuchButton\""),
+                                    rejected, &error),
+              "an unknown mouse button is rejected");
+    }
+    {
+        eg::EventSheet invalid;
+        eg::Event* invalidEvent = invalid.AddEvent();
+        eg::Condition* row = invalid.AddCondition(invalidEvent->id);
+        row->kind = eg::ConditionKind::MouseButtonPressed;
+        Check(!eg::ValidateEventSheet(invalid, &error),
+              "a button condition without a button is rejected");
+        row->button = eg::MouseButton::Left;
+        Check(eg::ValidateEventSheet(invalid, &error),
+              "the same row validates with a button");
+        row->kind = eg::ConditionKind::MouseWheel;
+        row->mode = 2;
+        Check(!eg::ValidateEventSheet(invalid, &error),
+              "the mouse wheel mode is limited to up and down");
+        row->mode = 1;
+        Check(eg::ValidateEventSheet(invalid, &error), "wheel down validates");
+    }
+
+    // Runtime: every button kind with a hand-made snapshot.
+    {
+        eg::Scene runtimeScene;
+        const std::uint64_t cubeId = runtimeScene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture pressFixture = AddEventFixture(runtimeScene);
+        pressFixture.condition->kind = eg::ConditionKind::MouseButtonJustPressed;
+        pressFixture.condition->button = eg::MouseButton::Left;
+        pressFixture.action->kind = eg::ActionKind::ObjectNumber;
+        pressFixture.action->objectId = cubeId;
+        pressFixture.action->property = eg::ObjectProperty::PositionX;
+        pressFixture.action->modify = eg::ModifyOp::Add;
+        pressFixture.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(runtimeScene, {});
+        Check(runtime.Sheet().usesMouse(),
+              "a mouse row marks the sheet as using the mouse");
+        eg::InputSnapshot input;
+        input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(runtimeScene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "the left press edge runs the action");
+        runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(runtimeScene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "the action stops without the edge");
+        input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Right);
+        runtime.Tick(runtimeScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(runtimeScene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "another button does not fire the left condition");
+    }
+    {
+        eg::Scene heldScene;
+        const std::uint64_t cubeId = heldScene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture held = AddEventFixture(heldScene);
+        held.condition->kind = eg::ConditionKind::MouseButtonPressed;
+        held.condition->button = eg::MouseButton::Right;
+        held.action->kind = eg::ActionKind::ObjectNumber;
+        held.action->objectId = cubeId;
+        held.action->property = eg::ObjectProperty::PositionX;
+        held.action->modify = eg::ModifyOp::Add;
+        held.action->args = {"1"};
+        const EventFixture released = AddEventFixture(heldScene);
+        released.condition->kind = eg::ConditionKind::MouseButtonReleased;
+        released.condition->button = eg::MouseButton::Middle;
+        released.action->kind = eg::ActionKind::ObjectNumber;
+        released.action->objectId = cubeId;
+        released.action->property = eg::ObjectProperty::PositionY;
+        released.action->modify = eg::ModifyOp::Add;
+        released.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(heldScene, {});
+        eg::InputSnapshot input;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Right);
+        input.mouse.releasedEdge = eg::MouseButtonMask(eg::MouseButton::Middle);
+        runtime.Tick(heldScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(heldScene.FindObject(cubeId)->transform.position.x, 1.0F) &&
+                  NearlyEqual(heldScene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "a held button and a release edge drive their rows");
+    }
+    {
+        eg::Scene wheelScene;
+        const std::uint64_t cubeId = wheelScene.AddObject(eg::ObjectType::Cube).id;
+        const auto addWheelRow = [&](const std::uint8_t mode, const char* amount) {
+            const EventFixture fixture = AddEventFixture(wheelScene);
+            fixture.condition->kind = eg::ConditionKind::MouseWheel;
+            fixture.condition->mode = mode;
+            fixture.action->kind = eg::ActionKind::ObjectNumber;
+            fixture.action->objectId = cubeId;
+            fixture.action->property = eg::ObjectProperty::PositionY;
+            fixture.action->modify = eg::ModifyOp::Add;
+            fixture.action->args = {amount};
+        };
+        addWheelRow(0, "1");
+        addWheelRow(1, "10");
+
+        eg::EventRuntime runtime;
+        runtime.Start(wheelScene, {});
+        eg::InputSnapshot input;
+        input.mouse.wheel = 1.0F;
+        runtime.Tick(wheelScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(wheelScene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "wheel up runs only the up row");
+        input.mouse.wheel = -1.0F;
+        runtime.Tick(wheelScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(wheelScene.FindObject(cubeId)->transform.position.y, 11.0F),
+              "wheel down runs only the down row");
+    }
+    {
+        eg::Scene stateScene;
+        const std::uint64_t cubeId = stateScene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture moved = AddEventFixture(stateScene);
+        moved.condition->kind = eg::ConditionKind::MouseMoved;
+        moved.action->kind = eg::ActionKind::ObjectNumber;
+        moved.action->objectId = cubeId;
+        moved.action->property = eg::ObjectProperty::PositionZ;
+        moved.action->modify = eg::ModifyOp::Add;
+        moved.action->args = {"1"};
+        const EventFixture inside = AddEventFixture(stateScene);
+        inside.condition->kind = eg::ConditionKind::MouseInViewport;
+        inside.action->kind = eg::ActionKind::ObjectNumber;
+        inside.action->objectId = cubeId;
+        inside.action->property = eg::ObjectProperty::PositionY;
+        inside.action->modify = eg::ModifyOp::Add;
+        inside.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(stateScene, {});
+        eg::InputSnapshot input;
+        input.mouse.deltaX = 3.0F;
+        input.mouse.inViewport = true;
+        runtime.Tick(stateScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(stateScene.FindObject(cubeId)->transform.position.z, 1.0F) &&
+                  NearlyEqual(stateScene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "motion and viewport state drive their rows");
+        runtime.Tick(stateScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(stateScene.FindObject(cubeId)->transform.position.z, 1.0F) &&
+                  NearlyEqual(stateScene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "no motion and a cursor outside stop them");
+    }
+    {
+        eg::Scene anyScene;
+        const std::uint64_t cubeId = anyScene.AddObject(eg::ObjectType::Cube).id;
+        const EventFixture pressed = AddEventFixture(anyScene);
+        pressed.condition->kind = eg::ConditionKind::AnyMouseButtonPressed;
+        pressed.action->kind = eg::ActionKind::ObjectNumber;
+        pressed.action->objectId = cubeId;
+        pressed.action->property = eg::ObjectProperty::PositionX;
+        pressed.action->modify = eg::ModifyOp::Add;
+        pressed.action->args = {"1"};
+        const EventFixture released = AddEventFixture(anyScene);
+        released.condition->kind = eg::ConditionKind::AnyMouseButtonReleased;
+        released.action->kind = eg::ActionKind::ObjectNumber;
+        released.action->objectId = cubeId;
+        released.action->property = eg::ObjectProperty::PositionY;
+        released.action->modify = eg::ModifyOp::Add;
+        released.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(anyScene, {});
+        eg::InputSnapshot input;
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Right);
+        input.mouse.releasedEdge = eg::MouseButtonMask(eg::MouseButton::X1);
+        runtime.Tick(anyScene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(anyScene.FindObject(cubeId)->transform.position.x, 1.0F) &&
+                  NearlyEqual(anyScene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "any button press and release drive their rows");
+    }
+    {
+        eg::Scene keyboardScene;
+        const EventFixture fixture = AddEventFixture(keyboardScene);
+        fixture.condition->kind = eg::ConditionKind::KeyPressed;
+        fixture.condition->key = eg::KeyCode::W;
+        eg::EventRuntime runtime;
+        runtime.Start(keyboardScene, {});
+        Check(!runtime.Sheet().usesMouse(),
+              "a keyboard-only sheet does not use the mouse");
     }
 }
 
@@ -4091,6 +4320,7 @@ int main()
     TestInputLatch();
     TestMouseLatch();
     TestEventRuntime();
+    TestMouseConditions();
     TestAngleActions();
     TestAngleConditions();
     TestEventHistory();
