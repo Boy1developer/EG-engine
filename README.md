@@ -10,7 +10,7 @@ Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 [![Linux Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 ![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 ![Status: early prototype](https://img.shields.io/badge/status-early%20prototype-orange)
@@ -51,7 +51,7 @@ renderer.
 | **Scene format** | `.egscene` documents (JSON, v10) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **UI** | Dear ImGui + ImGuizmo |
-| **License** | [MIT](LICENSE) |
+| **License** | [AGPL-3.0](LICENSE) |
 
 ---
 
@@ -500,4 +500,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE) · Developed by Mostafa Fathy.
+EG Engine is licensed under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
+
+In short: you may use, study, modify, and share this software, but any modified
+version you distribute, or make available to users over a network, must be
+released with its complete source code under the same license.
+
+Third-party libraries keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Developed by Mostafa Fathy.
