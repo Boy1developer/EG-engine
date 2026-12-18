@@ -759,6 +759,15 @@ bool MaterialTextField(std::string& text)
     return browse;
 }
 
+// Red note under a texture path the runtime would reject.
+void MaterialTexturePathHint(const std::string& text)
+{
+    if (text.empty() || IsValidMaterialTexturePath(text))
+        return;
+    ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F),
+        "The path must be relative to the project (forward slashes, png/jpg/jpeg/tga).");
+}
+
 // Texture paths already used by Set material texture actions in this sheet,
 // the ones for the selected property first. The condition can pick from them
 // instead of typing the path.
@@ -1889,6 +1898,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                     ImGui::TextUnformatted("Texture path");
                     if (MaterialTextField(draft.text))
                         m_textureBrowseRequested = true;
+                    MaterialTexturePathHint(draft.text);
                     // The sheet's texture actions already name the images:
                     // offer the ones for this property first, then the rest.
                     std::vector<std::string> sameProperty;
@@ -1992,6 +2002,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 ImGui::TextUnformatted("Texture path");
                 if (MaterialTextField(draft.text))
                     m_textureBrowseRequested = true;
+                MaterialTexturePathHint(draft.text);
             } else if (draft.kind == ActionKind::TweenMaterialNumber ||
                        draft.kind == ActionKind::TweenMaterialColor ||
                        draft.kind == ActionKind::FadeOpacity) {

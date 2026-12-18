@@ -150,6 +150,26 @@ std::string LeafName(const std::string& utf8Path)
                                           : utf8Path.substr(separator + 1);
 }
 
+// Copies an image picked outside the project into assets/textures and returns
+// its project-relative path, so event texture rows stay portable.
+bool CopyTextureIntoProject(const std::filesystem::path& source,
+                            const eg::Project& project, std::string& storedPath)
+{
+    const std::filesystem::path texturesDir = project.rootPath / "assets" / "textures";
+    std::error_code error;
+    std::filesystem::create_directories(texturesDir, error);
+    if (error)
+        return false;
+    const std::filesystem::path destination = texturesDir / source.filename();
+    std::filesystem::copy_file(source, destination,
+                               std::filesystem::copy_options::overwrite_existing, error);
+    if (error)
+        return false;
+    storedPath = PathToUtf8(std::filesystem::path("assets") / "textures" /
+                            destination.filename());
+    return true;
+}
+
 // Scene names may not start or end with whitespace (the manifest writer
 // rejects them), so trim what the rename box returns before validating.
 std::string TrimmedName(const std::string& text)
@@ -379,10 +399,21 @@ void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene
     while (!m_fileDialogResults.empty() &&
            m_fileDialogResults.front().purpose == FileDialogPurpose::EventTexturePath) {
         const auto result = TakeFileDialogResult();
-        if (result && result->path)
-            m_pendingEventTexturePath = m_hasProject
-                ? StoredPathForPickedFile(*result->path, m_project)
-                : PathToUtf8(*result->path);
+        if (!result || !result->path)
+            continue;
+        std::string stored = PathToUtf8(*result->path);
+        if (m_hasProject) {
+            if (const auto relative =
+                    eg::MakeProjectRelativePath(m_project.rootPath, *result->path)) {
+                stored = *relative;
+            } else if (CopyTextureIntoProject(*result->path, m_project, stored)) {
+                SetStatus("Texture copied into the project: " + stored);
+            } else {
+                SetStatus("Could not copy the texture into the project folder");
+                continue;
+            }
+        }
+        m_pendingEventTexturePath = stored;
     }
     ApplyImportMaterialResults();
     ProcessProjectDialogResults(scene, renderer, ownerWindow);
