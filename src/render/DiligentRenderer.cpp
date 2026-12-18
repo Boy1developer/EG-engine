@@ -1532,8 +1532,10 @@ public:
             packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
             packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.metallic));
             eg::ImageData packed;
-            if (eg::PackOrmImage(loaded[0], loaded[1], loaded[2], 1.0F,
-                                 material.roughness, material.metallic, packed)) {
+            // Missing channels are packed neutrally (1.0) and marked unused
+            // in OrmChannels (see applyMaterial), so the scalar is applied
+            // once by the shader instead of twice.
+            if (eg::PackOrmImage(loaded[0], loaded[1], loaded[2], 1.0F, 1.0F, 1.0F, packed)) {
                 binding.textures[2] = UploadTexture(packedKey, packed, false);
                 if (binding.textures[2] != InvalidTextureHandle)
                     views[2] = static_cast<ITextureView*>(TextureView(binding.textures[2]));
@@ -2198,9 +2200,18 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
             materialConstants.specularOptions = {material.ior,
                 material.specularHighlights ? 1.0F : 0.0F,
                 material.environmentReflections ? 1.0F : 0.0F, material.heightScale};
-            materialConstants.ormChannels = {static_cast<float>(material.aoChannel),
-                static_cast<float>(material.roughnessChannel),
-                static_cast<float>(material.metallicChannel),
+            // With separate maps, a missing channel is packed neutrally and
+            // marked unused (-1): the shader then takes the scalar directly
+            // instead of multiplying it by the packed copy (double scalar).
+            const bool separateMaps = !material.roughnessMap.empty() ||
+                !material.metallicMap.empty() || !material.aoMap.empty();
+            materialConstants.ormChannels = {
+                separateMaps && material.aoMap.empty()
+                    ? -1.0F : static_cast<float>(material.aoChannel),
+                separateMaps && material.roughnessMap.empty()
+                    ? -1.0F : static_cast<float>(material.roughnessChannel),
+                separateMaps && material.metallicMap.empty()
+                    ? -1.0F : static_cast<float>(material.metallicChannel),
                 material.triplanar ? 1.0F : 0.0F};
             materialConstants.featureFlags = {
                 material.heightMap.empty() ? 0.0F : 1.0F,
