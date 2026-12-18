@@ -342,9 +342,47 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     case ConditionKind::MaterialNumber:
     case ConditionKind::MaterialColor:
     case ConditionKind::MaterialChoice:
-    case ConditionKind::MaterialTexture:
+    case ConditionKind::MaterialTexture: {
+        compiled.opcode = condition.kind == ConditionKind::MaterialNumber
+            ? ConditionOp::MaterialNumber
+            : condition.kind == ConditionKind::MaterialColor
+            ? ConditionOp::MaterialColor
+            : condition.kind == ConditionKind::MaterialChoice
+            ? ConditionOp::MaterialChoice
+            : ConditionOp::MaterialTexture;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.materialProperty = condition.materialProperty;
+        compiled.slot = condition.slot;
+        if (compiled.object == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        if (condition.kind == ConditionKind::MaterialNumber ||
+            condition.kind == ConditionKind::MaterialColor) {
+            if (!AppendExpression(condition.value, scene, compiled.value))
+                return false;
+            compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+            compiled.constant = m_sheet.values[compiled.value].constant;
+            break;
+        }
+        if (condition.kind == ConditionKind::MaterialTexture) {
+            const MaterialPropertyInfo* property =
+                MaterialPropertyAt(condition.materialProperty);
+            std::string_view path;
+            if (property == nullptr ||
+                !ReadMaterialTexture(*property, scene.Objects()[compiled.object],
+                                     condition.slot, path)) {
+                compiled.opcode = ConditionOp::AlwaysFalse;
+                break;
+            }
+            compiled.textHash = MaterialTextureHash(condition.text);
+            compiled.textureHash = MaterialTextureHash(path);
+            compiled.textureEmpty = path.empty();
+        }
+        break;
+    }
     case ConditionKind::MaterialTweening:
-        // The material runtime steps compile these for real.
+        // The tween table arrives in the tween step.
         compiled.opcode = ConditionOp::AlwaysFalse;
         break;
     default: return false;
@@ -697,6 +735,57 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         result = contained;
         break;
     }
+    case ConditionOp::MaterialNumber: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
+        float propertyValue = 0.0F;
+        if (property == nullptr ||
+            !ReadMaterialNumber(*property, context.scene->Objects()[condition.object],
+                                condition.slot, propertyValue)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(propertyValue, value, condition.compare);
+        break;
+    }
+    case ConditionOp::MaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
+        float propertyValue = 0.0F;
+        if (property == nullptr ||
+            !ReadMaterialColorChannel(*property, context.scene->Objects()[condition.object],
+                                      condition.slot, condition.axis, propertyValue)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(propertyValue, value, condition.compare);
+        break;
+    }
+    case ConditionOp::MaterialChoice: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
+        int propertyValue = 0;
+        if (property == nullptr ||
+            !ReadMaterialChoice(*property, context.scene->Objects()[condition.object],
+                                condition.slot, propertyValue)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = propertyValue == MaterialChoiceValue(*property, condition.mode);
+        break;
+    }
+    case ConditionOp::MaterialTexture:
+        // The hashes are the current path state maintained by the runtime.
+        result = condition.mode == 1 ? condition.textureHash == condition.textHash
+                                     : !condition.textureEmpty;
+        break;
     default: return false;
     }
     return condition.negate ? !result : result;

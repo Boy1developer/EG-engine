@@ -4,6 +4,7 @@
 #include <eg/engine/CollisionMesh.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/KeyCode.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
 
@@ -53,6 +54,10 @@ enum class ConditionOp : std::uint8_t {
     ObjectInside,
     ObjectSurfaceType,
     ObjectTransparencyState,
+    MaterialNumber,
+    MaterialColor,
+    MaterialChoice,
+    MaterialTexture,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -101,6 +106,13 @@ struct CompiledCondition {
     KeyCode key = KeyCode::None;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z
     std::uint8_t mode = 0; // shape / surface type / transparency state
+    // Material rows: resolved registry entry and slot; the texture hashes are
+    // compared instead of the path strings.
+    std::uint16_t materialProperty = 0; // 1-based registry index
+    std::uint8_t slot = 0; // 0 = all slots
+    std::uint64_t textHash = 0; // hash of Condition::text ("is exactly")
+    std::uint64_t textureHash = 0; // hash of the current path
+    bool textureEmpty = true; // the current path is empty
 };
 
 struct CompiledAction {

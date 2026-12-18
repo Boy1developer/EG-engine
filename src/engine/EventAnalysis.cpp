@@ -2,12 +2,16 @@
 
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/MathKernel.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/ValueRange.hpp>
 
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <locale>
+#include <sstream>
 
 namespace eg {
 
@@ -113,6 +117,18 @@ bool IsRotationProperty(const ObjectProperty property)
         property == ObjectProperty::RotationY || property == ObjectProperty::RotationZ;
 }
 
+// Compact range text for material diagnostics, for example "0..1".
+std::string RangeText(const float minimum, const float maximum)
+{
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(4) << minimum;
+    if (maximum >= kMaximum)
+        return stream.str() + " and up";
+    stream << ".." << maximum;
+    return stream.str();
+}
+
 } // namespace
 
 std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition& condition)
@@ -150,6 +166,21 @@ std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition&
     case ConditionKind::ObjectAngle: leftRange = {-180.0F, 180.0F}; break;
     case ConditionKind::ObjectFacingObject:
     case ConditionKind::ObjectAngleBetween: leftRange = {0.0F, 180.0F}; break;
+    case ConditionKind::MaterialNumber:
+    case ConditionKind::MaterialColor: {
+        const MaterialPropertyInfo* property =
+            MaterialPropertyAt(condition.materialProperty);
+        if (property == nullptr)
+            return diagnostics;
+        if (condition.kind == ConditionKind::MaterialNumber &&
+            property->type != MaterialPropertyType::Number)
+            return diagnostics;
+        if (condition.kind == ConditionKind::MaterialColor &&
+            property->type != MaterialPropertyType::Color)
+            return diagnostics;
+        leftRange = {property->minimum, property->maximum};
+        break;
+    }
     default: return diagnostics;
     }
 
@@ -272,6 +303,62 @@ std::vector<RowDiagnostic> AnalyzeAction(const Scene&, const Action& action)
                     "Position values are limited to ±10,000,000.");
                 break;
             }
+        }
+        break;
+    }
+    case ActionKind::SetMaterialNumber:
+    case ActionKind::SetMaterialColor:
+    case ActionKind::TweenMaterialNumber:
+    case ActionKind::TweenMaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr)
+            break;
+        const bool color = action.kind == ActionKind::SetMaterialColor ||
+            action.kind == ActionKind::TweenMaterialColor;
+        const bool tween = action.kind == ActionKind::TweenMaterialNumber ||
+            action.kind == ActionKind::TweenMaterialColor;
+        if ((color && property->type != MaterialPropertyType::Color) ||
+            (!color && property->type != MaterialPropertyType::Number))
+            break;
+        const float span = property->maximum - property->minimum;
+        bool clamped = false;
+        const std::size_t valueCount = color ? 3 : 1;
+        for (std::size_t index = 0; index < valueCount; ++index) {
+            ValueRange range;
+            if (!ArgumentRange(action, index, range))
+                continue;
+            if (action.kind == ActionKind::SetMaterialNumber ||
+                action.kind == ActionKind::SetMaterialColor) {
+                if (action.modify == ModifyOp::Set
+                        ? (range.lo < property->minimum || range.hi > property->maximum)
+                        : (range.lo < -span || range.hi > span))
+                    clamped = true;
+            }
+        }
+        if (clamped) {
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "The value is clamped to the material range " +
+                    RangeText(property->minimum, property->maximum) + ".");
+        }
+        if (tween) {
+            const std::size_t durationIndex = color ? 3 : 1;
+            float duration = 0.0F;
+            if (ConstantArgument(action, durationIndex, duration) && !(duration > 0.0F)) {
+                Add(diagnostics, RowDiagnosticSeverity::Error,
+                    "A tween duration must be greater than zero.");
+            } else {
+                ValueRange range;
+                if (ArgumentRange(action, durationIndex, range) && range.lo <= 0.0F) {
+                    Add(diagnostics, RowDiagnosticSeverity::Warning,
+                        "The tween duration can be zero or negative; the tween then snaps.");
+                }
+            }
+        }
+        if (action.kind == ActionKind::SetMaterialNumber &&
+            action.modify == ModifyOp::Divide) {
+            float divisor = 0.0F;
+            if (argument(0, divisor) && !(std::abs(divisor) >= kDivisionEpsilon))
+                Add(diagnostics, RowDiagnosticSeverity::Error, "Division by zero.");
         }
         break;
     }

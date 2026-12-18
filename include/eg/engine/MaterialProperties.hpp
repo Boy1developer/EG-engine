@@ -93,6 +93,20 @@ bool MaterialChoiceModeValid(const MaterialPropertyInfo& property, std::uint8_t 
 inline constexpr std::size_t kMaxMaterialTexturePathLength = 1024;
 bool IsValidMaterialTexturePath(std::string_view path);
 
+// Stable 64-bit hash of a texture path (FNV-1a): texture state compares by
+// hash in Tick instead of by string compare.
+inline constexpr std::uint64_t kMaterialTextureHashOffset = 14695981039346656037ULL;
+inline constexpr std::uint64_t kMaterialTextureHashPrime = 1099511628211ULL;
+inline std::uint64_t MaterialTextureHash(const std::string_view path)
+{
+    std::uint64_t hash = kMaterialTextureHashOffset;
+    for (const char c : path) {
+        hash ^= static_cast<std::uint64_t>(static_cast<unsigned char>(c));
+        hash *= kMaterialTextureHashPrime;
+    }
+    return hash;
+}
+
 // The material validity rule shared by the scene/material serializers and
 // the event runtime writes: a write must never produce a material the
 // editor could not save and load again.

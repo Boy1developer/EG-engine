@@ -833,6 +833,30 @@ void TestRowAnalysis()
                                eg::CompareOp::Less, "1").empty(),
           "a possible opacity comparison is quiet");
 
+    const auto materialConditionDiagnostics = [&scene](const eg::ConditionKind kind,
+                                                       const std::string_view property,
+                                                       const eg::CompareOp compare,
+                                                       const char* value) {
+        eg::Condition condition;
+        condition.kind = kind;
+        condition.materialProperty = eg::MaterialPropertyIndex(property);
+        condition.compare = compare;
+        condition.value = value;
+        return eg::AnalyzeCondition(scene, condition);
+    };
+    Check(materialConditionDiagnostics(eg::ConditionKind::MaterialNumber, "roughness",
+                                       eg::CompareOp::Less, "-1").size() == 1,
+          "a roughness below zero is flagged");
+    Check(materialConditionDiagnostics(eg::ConditionKind::MaterialNumber, "roughness",
+                                       eg::CompareOp::Less, "0.5").empty(),
+          "a possible roughness comparison is quiet");
+    Check(materialConditionDiagnostics(eg::ConditionKind::MaterialColor, "baseColor",
+                                       eg::CompareOp::GreaterEqual, "2").size() == 1,
+          "a color channel above one is flagged");
+    Check(materialConditionDiagnostics(eg::ConditionKind::MaterialNumber, "albedoMap",
+                                       eg::CompareOp::Less, "-1").empty(),
+          "a mismatched property type is not analyzed");
+
     const auto actionDiagnostics = [&scene](const eg::ActionKind kind,
                                             const eg::ObjectProperty property,
                                             const eg::ModifyOp modify,
@@ -874,6 +898,30 @@ void TestRowAnalysis()
                                     eg::ObjectProperty::PositionX, eg::ModifyOp::Add,
                                     {"1e8"})),
           "a position beyond the transform limit is an error");
+
+    const auto materialActionDiagnostics = [&scene](const eg::ActionKind kind,
+                                                     const std::string_view property,
+                                                     const eg::ModifyOp modify,
+                                                     std::vector<std::string> args) {
+        eg::Action action;
+        action.kind = kind;
+        action.materialProperty = eg::MaterialPropertyIndex(property);
+        action.modify = modify;
+        action.args = std::move(args);
+        return eg::AnalyzeAction(scene, action);
+    };
+    Check(hasError(materialActionDiagnostics(eg::ActionKind::TweenMaterialNumber, "roughness",
+                                             eg::ModifyOp::Set, {"0.5", "0"})),
+          "a tween with a zero duration is an error");
+    Check(materialActionDiagnostics(eg::ActionKind::SetMaterialNumber, "roughness",
+                                    eg::ModifyOp::Set, {"0.5"}).empty(),
+          "a possible material write is quiet");
+    Check(materialActionDiagnostics(eg::ActionKind::SetMaterialNumber, "roughness",
+                                    eg::ModifyOp::Set, {"2"}).size() == 1,
+          "a material write above the range is clamped");
+    Check(hasError(materialActionDiagnostics(eg::ActionKind::SetMaterialNumber, "roughness",
+                                             eg::ModifyOp::Divide, {"0"})),
+          "dividing a material value by zero is an error");
 
     Check(actionDiagnostics(eg::ActionKind::ObjectNumber, eg::ObjectProperty::PositionX,
                             eg::ModifyOp::Divide, {"2"}).empty(),
@@ -1054,6 +1102,26 @@ void TestSoak()
             condition->kind = static_cast<eg::ConditionKind>(
                 generator.Pick(static_cast<int>(eg::ConditionKind::Count)));
             condition->objectId = pickObject();
+            switch (condition->kind) {
+            case eg::ConditionKind::MaterialNumber:
+                condition->materialProperty = eg::MaterialPropertyIndex("roughness");
+                break;
+            case eg::ConditionKind::MaterialColor:
+                condition->materialProperty = eg::MaterialPropertyIndex("baseColor");
+                break;
+            case eg::ConditionKind::MaterialChoice:
+                condition->materialProperty = eg::MaterialPropertyIndex("surfaceType");
+                condition->mode = 1;
+                break;
+            case eg::ConditionKind::MaterialTexture:
+                condition->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+                condition->text = "textures/test.png";
+                break;
+            case eg::ConditionKind::MaterialTweening:
+                condition->materialProperty = eg::MaterialPropertyIndex("opacity");
+                break;
+            default: break;
+            }
             if (condition->kind == eg::ConditionKind::ObjectDistance ||
                 condition->kind == eg::ConditionKind::ObjectFacingObject ||
                 condition->kind == eg::ConditionKind::ObjectAngleBetween)
@@ -1075,6 +1143,31 @@ void TestSoak()
             action->kind = static_cast<eg::ActionKind>(
                 generator.Pick(static_cast<int>(eg::ActionKind::Count)));
             action->objectId = pickObject();
+            switch (action->kind) {
+            case eg::ActionKind::SetMaterialNumber:
+                action->materialProperty = eg::MaterialPropertyIndex("roughness");
+                break;
+            case eg::ActionKind::SetMaterialColor:
+                action->materialProperty = eg::MaterialPropertyIndex("baseColor");
+                break;
+            case eg::ActionKind::SetMaterialChoice:
+                action->materialProperty = eg::MaterialPropertyIndex("surfaceType");
+                action->mode = 1;
+                break;
+            case eg::ActionKind::SetMaterialTexture:
+                action->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+                break;
+            case eg::ActionKind::TweenMaterialNumber:
+                action->materialProperty = eg::MaterialPropertyIndex("roughness");
+                break;
+            case eg::ActionKind::TweenMaterialColor:
+                action->materialProperty = eg::MaterialPropertyIndex("baseColor");
+                break;
+            case eg::ActionKind::ResetMaterialProperty:
+                action->materialProperty = eg::MaterialPropertyIndex("opacity");
+                break;
+            default: break;
+            }
             if (eg::ActionNeedsOtherObject(action->kind))
                 action->otherObjectId = pickObject();
             action->localAxis = static_cast<std::uint8_t>(generator.Pick(3));

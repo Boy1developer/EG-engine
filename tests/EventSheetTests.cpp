@@ -2820,6 +2820,217 @@ void TestMaterialEventModel()
     }
 }
 
+// Adds one event with a material condition and a marker action, runs one tick
+// and reports whether the event ran (the marker cube moved).
+bool MaterialConditionRuns(eg::Scene& scene, const eg::ConditionKind kind,
+                           const std::string_view property, const std::uint8_t slot,
+                           const std::uint8_t mode, const std::string& text,
+                           const std::uint64_t objectId, const eg::CompareOp compare,
+                           const std::string& value, std::vector<eg::EventLogEntry>* logs,
+                           const bool negate = false, const std::uint8_t axis = 0)
+{
+    const std::uint64_t markerId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Condition* condition = scene.Events().AddCondition(event->id);
+    condition->kind = kind;
+    condition->materialProperty = eg::MaterialPropertyIndex(property);
+    condition->slot = slot;
+    condition->mode = mode;
+    condition->text = text;
+    condition->objectId = objectId;
+    condition->compare = compare;
+    condition->value = value;
+    condition->negate = negate;
+    condition->axis = axis;
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::ObjectNumber;
+    action->objectId = markerId;
+    action->property = eg::ObjectProperty::PositionX;
+    action->modify = eg::ModifyOp::Add;
+    action->args = {"1"};
+    eg::EventRuntimeSettings settings;
+    if (logs != nullptr) {
+        settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+            static_cast<std::vector<eg::EventLogEntry>*>(context)->push_back(entry);
+        };
+        settings.logContext = logs;
+    }
+    eg::EventRuntime runtime;
+    runtime.Start(scene, settings);
+    runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    return NearlyEqual(scene.FindObject(markerId)->transform.position.x, 1.0F);
+}
+
+void TestMaterialConditions()
+{
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 0, 0,
+                                    "", cubeId, eg::CompareOp::Less, "0.6", nullptr),
+              "a material number condition reads the default roughness");
+        scene.FindObject(cubeId)->material.roughness = 0.9F;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 0,
+                                     0, "", cubeId, eg::CompareOp::Less, "0.6", nullptr),
+              "the condition reads the live material value");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.roughness = std::numeric_limits<float>::quiet_NaN();
+        std::vector<eg::EventLogEntry> logs;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 0,
+                                     0, "", cubeId, eg::CompareOp::Less, "1", &logs),
+              "a NaN material value never satisfies the condition");
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::InvalidCondition,
+              "the NaN read is logged once as an invalid condition");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t modelId = scene.AddObject(eg::ObjectType::Model).id;
+        eg::SceneObject* model = scene.FindObject(modelId);
+        model->materialSlots = {eg::Material{}, eg::Material{}};
+        model->materialSlots[0].roughness = 0.2F;
+        model->materialSlots[1].roughness = 0.8F;
+        model->materialSlots[0].opacity = 0.9F;
+        model->materialSlots[1].opacity = 0.4F;
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 0, 0,
+                                    "", modelId, eg::CompareOp::Equal, "0.2", nullptr),
+              "slot 0 aggregates numbers with the First rule");
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "opacity", 0, 0,
+                                    "", modelId, eg::CompareOp::Equal, "0.4", nullptr),
+              "slot 0 aggregates opacity with the Min rule");
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 2, 0,
+                                    "", modelId, eg::CompareOp::Equal, "0.8", nullptr),
+              "slot 2 reads the second slot");
+        std::vector<eg::EventLogEntry> logs;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 3, 0,
+                                     "", modelId, eg::CompareOp::Equal, "0.8", &logs),
+              "a slot past the slot count is false");
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::InvalidCondition,
+              "the invalid slot is logged once");
+        std::vector<eg::EventLogEntry> negatedLogs;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 3,
+                                     0, "", modelId, eg::CompareOp::Equal, "0.8",
+                                     &negatedLogs, true),
+              "an invalid slot stays false even when negated");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 1, 0,
+                                    "", cubeId, eg::CompareOp::Greater, "-1", nullptr),
+              "a primitive accepts slot 1");
+        std::vector<eg::EventLogEntry> logs;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 2, 0,
+                                     "", cubeId, eg::CompareOp::Greater, "-1", &logs),
+              "a primitive has no slot 2");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        std::vector<eg::EventLogEntry> logs;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialNumber, "roughness", 0, 0,
+                                     "", lightId, eg::CompareOp::Less, "1", &logs),
+              "a light has no material to read");
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::InvalidCondition,
+              "a material read on a light is logged");
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialChoice, "castShadow", 0, 1,
+                                    "", lightId, eg::CompareOp::Equal, "", nullptr),
+              "the object shadow property reads the light's flag");
+        scene.FindObject(lightId)->castShadow = false;
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialChoice, "castShadow", 0,
+                                     1, "", lightId, eg::CompareOp::Equal, "", nullptr),
+              "the object shadow property follows the scene flag");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.baseColor = {0.2F, 0.5F, 0.8F};
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialColor, "baseColor", 0, 0,
+                                    "", cubeId, eg::CompareOp::Equal, "0.5", nullptr, false, 1),
+              "a color condition compares the G channel");
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialColor, "baseColor", 0, 0,
+                                     "", cubeId, eg::CompareOp::Equal, "0.5", nullptr, false, 2),
+              "the B channel is 0.8, not 0.5");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        cube->material.surfaceType = eg::SurfaceType::Fade;
+        cube->material.triplanar = false;
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialChoice, "surfaceType", 0,
+                                    2, "", cubeId, eg::CompareOp::Equal, "", nullptr),
+              "a choice condition matches the enum value");
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialChoice, "surfaceType", 0,
+                                     0, "", cubeId, eg::CompareOp::Equal, "", nullptr),
+              "a choice condition rejects another enum value");
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialChoice, "triplanar", 0, 0,
+                                    "", cubeId, eg::CompareOp::Equal, "", nullptr),
+              "a choice condition reads a bool property");
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialChoice, "aoChannel", 0, 1,
+                                    "", cubeId, eg::CompareOp::Equal, "", nullptr),
+              "a channel mode is the stored value plus one");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.albedoMap = "textures/brick.png";
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialTexture, "albedoMap", 0,
+                                    0, "", cubeId, eg::CompareOp::Equal, "", nullptr),
+              "a texture condition sees a set texture");
+        Check(MaterialConditionRuns(scene, eg::ConditionKind::MaterialTexture, "albedoMap", 0,
+                                    1, "textures/brick.png", cubeId, eg::CompareOp::Equal, "",
+                                    nullptr),
+              "a texture condition matches the exact path");
+        Check(!MaterialConditionRuns(scene, eg::ConditionKind::MaterialTexture, "albedoMap", 0,
+                                     1, "textures/other.png", cubeId, eg::CompareOp::Equal, "",
+                                     nullptr),
+              "a texture condition rejects another path");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* number = scene.Events().AddCondition(event->id);
+        number->kind = eg::ConditionKind::MaterialNumber;
+        number->materialProperty = eg::MaterialPropertyIndex("roughness");
+        number->objectId = cubeId;
+        number->compare = eg::CompareOp::Less;
+        number->value = "1";
+        eg::Condition* color = scene.Events().AddCondition(event->id);
+        color->kind = eg::ConditionKind::MaterialColor;
+        color->materialProperty = eg::MaterialPropertyIndex("baseColor");
+        color->objectId = cubeId;
+        color->compare = eg::CompareOp::Greater;
+        color->value = "-1";
+        eg::Condition* choice = scene.Events().AddCondition(event->id);
+        choice->kind = eg::ConditionKind::MaterialChoice;
+        choice->materialProperty = eg::MaterialPropertyIndex("surfaceType");
+        choice->mode = 0;
+        choice->objectId = cubeId;
+        eg::Condition* texture = scene.Events().AddCondition(event->id);
+        texture->kind = eg::ConditionKind::MaterialTexture;
+        texture->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        texture->objectId = cubeId;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand material condition ticks allocate nothing");
+    }
+}
+
 } // namespace
 
 int main()
@@ -2852,6 +3063,7 @@ int main()
     TestCollisionConditions();
     TestMeshCollisionConditions();
     TestMaterialEventModel();
+    TestMaterialConditions();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";
