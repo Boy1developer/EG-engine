@@ -65,11 +65,12 @@ void DrawKeyboard(const Painter& painter)
 
 void DrawMouse(const Painter& painter)
 {
-    // A mouse from above: rounded body, the button split and the wheel.
-    painter.Rect(5.0F, 1.5F, 11.0F, 14.5F, 3.0F);
+    // A mouse from above: wide enough to read at text size, with the button
+    // split and the wheel dot.
+    painter.Rect(4.0F, 1.5F, 12.0F, 14.5F, 3.5F);
     painter.Line(8.0F, 1.5F, 8.0F, 6.5F);
-    painter.Line(5.0F, 6.5F, 11.0F, 6.5F);
-    painter.Dot(8.0F, 9.5F, 1.2F);
+    painter.Line(4.0F, 6.5F, 12.0F, 6.5F);
+    painter.Dot(8.0F, 9.8F, 1.3F);
 }
 
 void DrawPosition(const Painter& painter)
