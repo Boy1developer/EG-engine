@@ -540,15 +540,16 @@ void EventRuntime::UpdateMaterialTweens(Scene& scene, const float delta)
             tween.listed = false;
             continue;
         }
+        Material& target = *material;
         if (property->type == MaterialPropertyType::Number) {
             const float value = progress >= 1.0F
                 ? tween.target[0]
                 : tween.start[0] + (tween.target[0] - tween.start[0]) * eased;
-            material.*property->number = value;
+            target.*property->number = value;
             if (property->id == "opacity")
-                PromoteOpacity(tween.object, tween.slot, *material);
+                PromoteOpacity(tween.object, tween.slot, target);
         } else if (property->type == MaterialPropertyType::Color) {
-            Vec3& color = material.*(property->color);
+            Vec3& color = target.*(property->color);
             float* channels[3] = {&color.x, &color.y, &color.z};
             for (int channel = 0; channel < 3; ++channel) {
                 *channels[channel] = progress >= 1.0F
@@ -1903,7 +1904,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         bool clamped = false;
         bool nonFinite = false;
         const bool ok = ForEachMaterialSlot(
-            object, action.slot, [&](Material& material, const std::uint8_t) {
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
                 const Vec3 current = material.*property->color;
                 const Vec3 result{ApplyModify(current.x, action.modify, value.x),
                                   ApplyModify(current.y, action.modify, value.y),
