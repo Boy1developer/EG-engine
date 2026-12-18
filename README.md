@@ -516,7 +516,8 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 ## Contributing
 
 Contributions are welcome. For bigger changes, please open an issue first.
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree
+that your contribution is licensed under AGPL-3.0.
 
 ## License
 
