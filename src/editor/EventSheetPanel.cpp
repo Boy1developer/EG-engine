@@ -178,7 +178,8 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
         condition.kind == ConditionKind::MouseWheel ||
         condition.kind == ConditionKind::MouseMoved ||
         condition.kind == ConditionKind::MouseInViewport ||
-        condition.kind == ConditionKind::MouseOnGround)
+        condition.kind == ConditionKind::MouseOnGround ||
+        condition.kind == ConditionKind::CursorLocked)
         return {};
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
@@ -189,6 +190,11 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
 
 std::string ActionIncompleteReason(const Action& action, const Scene& scene)
 {
+    if (action.kind == ActionKind::SetCursorMode) {
+        if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
+            return "The cursor mode is invalid.";
+        return {};
+    }
     if (action.objectId == 0 || scene.FindObject(action.objectId) == nullptr)
         return "The object no longer exists.";
     if (action.otherObjectId != 0 && scene.FindObject(action.otherObjectId) == nullptr)

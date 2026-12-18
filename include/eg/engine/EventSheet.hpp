@@ -104,6 +104,7 @@ enum class ConditionKind : std::uint8_t {
     MouseOverEnded,
     ObjectClicked,  // button pressed while hovering the object
     ObjectDragging, // the press started on the object and the button is held
+    CursorLocked,   // the game has the cursor locked (MouseSnapshot::locked)
     Count,
 };
 
@@ -132,6 +133,7 @@ enum class ActionKind : std::uint8_t {
     TweenMaterialColor,
     ResetMaterialProperty,
     FadeOpacity,
+    SetCursorMode, // mode = CursorMode (global action, no object)
     Count,
 };
 

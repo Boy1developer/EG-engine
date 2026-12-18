@@ -81,6 +81,7 @@ add_library(eg_engine_core
     src/engine/Expression.cpp
     src/engine/ObjectMetrics.cpp
     src/engine/RayMath.cpp
+    src/engine/CursorLockPolicy.cpp
     src/engine/MaterialProperties.cpp
     src/engine/MaterialKey.cpp
     src/engine/MaterialBindingCache.cpp

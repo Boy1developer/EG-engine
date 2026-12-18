@@ -13,6 +13,7 @@
 #include <eg/editor/ModelImportDialog.hpp>
 #include <eg/editor/RecentProjects.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
+#include <eg/engine/CursorLockPolicy.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
@@ -71,7 +72,11 @@ public:
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
-    bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
+    // Cursor mode the OS should apply this frame (from CursorLockPolicy).
+    eg::CursorMode WantedCursorMode() const { return m_cursorLockDecision.effective; }
+    // True while a native file dialog is queued (the host releases the cursor
+    // before opening one).
+    bool HasPendingFileDialog() const { return !m_pendingFileDialogs.empty(); }
 
 private:
     void DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer);

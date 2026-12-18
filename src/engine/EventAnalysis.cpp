@@ -262,6 +262,22 @@ std::vector<RowDiagnostic> AnalyzeAction(const Scene& scene, const Action& actio
     };
 
     switch (action.kind) {
+    case ActionKind::SetCursorMode:
+        if (action.mode == static_cast<std::uint8_t>(CursorMode::Locked)) {
+            bool hasRelease = false;
+            for (const Event& event : scene.Events().events) {
+                for (const Action& row : event.actions) {
+                    hasRelease = hasRelease ||
+                        (row.kind == ActionKind::SetCursorMode &&
+                         row.mode == static_cast<std::uint8_t>(CursorMode::Normal));
+                }
+            }
+            if (!hasRelease)
+                Add(diagnostics, RowDiagnosticSeverity::Warning,
+                    "No Set cursor mode (Normal) row exists in this sheet; Alt, Pause, "
+                    "Stop and focus loss always release the cursor.");
+        }
+        break;
     case ActionKind::SeparateObjects:
         if (action.objectId != 0 && action.objectId == action.otherObjectId)
             Add(diagnostics, RowDiagnosticSeverity::Warning,

@@ -150,6 +150,7 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_tickCount = 0;
     m_randomState = settings.randomSeed;
     m_running = true;
+    m_requestedCursor = CursorMode::Normal;
     // A new run starts with no hover history and no drag.
     m_hoverFrame = 0xffffffffU;
     m_dragObject = kNoObjectIndex;
@@ -193,6 +194,7 @@ void EventRuntime::Stop()
     m_dragObject = kNoObjectIndex;
     m_dragObjectId = 0;
     m_dragButton = MouseButton::None;
+    m_requestedCursor = CursorMode::Normal;
     m_elapsed = 0.0;
     m_tickCount = 0;
 }
@@ -997,6 +999,10 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.opcode = ConditionOp::MouseOnGround;
         m_sheet.mouse.ground = true;
         break;
+    case ConditionKind::CursorLocked:
+        compiled.opcode = ConditionOp::CursorLocked;
+        m_sheet.mouse.cursorLock = true;
+        break;
     case ConditionKind::MouseOverObject:
         compiled.opcode = ConditionOp::MouseOverObject;
         compiled.object = FindObjectIndex(scene, condition.objectId);
@@ -1046,6 +1052,14 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
     compiled.modify = action.modify;
     compiled.localAxis = action.localAxis;
     compiled.rowId = action.id;
+    if (action.kind == ActionKind::SetCursorMode) {
+        // A global action: it needs no object.
+        compiled.opcode = ActionOp::SetCursorMode;
+        compiled.mode = action.mode;
+        m_sheet.mouse.cursorLock = true;
+        m_sheet.actions.push_back(compiled);
+        return true;
+    }
     compiled.object = FindObjectIndex(scene, action.objectId);
     if (compiled.object == kNoObjectIndex)
         return true; // missing object: the action is skipped, the event stays
@@ -1362,6 +1376,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             context.input->mouse.deltaY != 0.0F;
         break;
     case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
+    case ConditionOp::CursorLocked: result = context.input->mouse.locked; break;
     case ConditionOp::MouseOnGround: {
         float groundX = 0.0F;
         float groundZ = 0.0F;
@@ -2025,6 +2040,12 @@ void EventRuntime::RollEdgeStates(TickContext& context)
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
                              TickContext& context)
 {
+    if (action.opcode == ActionOp::SetCursorMode) {
+        // The last write of the frame wins; the editor applies it through
+        // CursorLockPolicy (Alt, Pause, Stop and focus loss override it).
+        m_requestedCursor = static_cast<CursorMode>(action.mode);
+        return;
+    }
     SceneObject& object = context.scene->Objects()[action.object];
     const auto argument = [&](const std::size_t index) {
         return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);

@@ -75,6 +75,7 @@ enum class ConditionOp : std::uint8_t {
     MouseOverEnded,
     ObjectClicked,  // button pressed while hovering the object
     ObjectDragging, // the press started on the object and the button is held
+    CursorLocked,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -103,6 +104,7 @@ enum class ActionOp : std::uint8_t {
     ResetMaterialProperty,
     TweenMaterialNumber,
     TweenMaterialColor,
+    SetCursorMode,
     Count,
 };
 
@@ -180,7 +182,11 @@ struct MouseUsage {
     bool ground = false;     // ground position values
     bool drag = false;       // drag capture needs the topmost object
     bool topMost = false;    // a TopMost hover row needs the nearest object
-    bool any() const { return buttons || motion || objectPick || ground; }
+    bool cursorLock = false; // a cursor mode action or locked condition
+    bool any() const
+    {
+        return buttons || motion || objectPick || ground || cursorLock;
+    }
 };
 
 struct CompiledSheet {
@@ -292,6 +298,9 @@ public:
 
     bool IsRunning() const { return m_running; }
     const CompiledSheet& Sheet() const { return m_sheet; }
+    // Cursor mode the sheet asked for (the editor decides whether it can be
+    // applied through CursorLockPolicy).
+    CursorMode RequestedCursorMode() const { return m_requestedCursor; }
     const EventRuntimeStats& Stats() const { return m_stats; }
     // Rows dropped by the last Compile (invalid expressions).
     std::size_t DroppedRowCount() const { return m_droppedRows; }
@@ -448,6 +457,8 @@ private:
     std::uint32_t m_dragObject = kNoObjectIndex;
     std::uint64_t m_dragObjectId = 0;
     MouseButton m_dragButton = MouseButton::None;
+    // Last Set cursor mode write of the frame; reset by Start and Stop.
+    CursorMode m_requestedCursor = CursorMode::Normal;
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;

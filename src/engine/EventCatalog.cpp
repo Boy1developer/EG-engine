@@ -51,7 +51,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "mouse_button_pressed", "mouse_button_released", "mouse_wheel",
                         "mouse_moved", "mouse_in_viewport", "mouse_on_ground",
                         "mouse_over_object", "mouse_over_started", "mouse_over_ended",
-                        "object_clicked", "object_dragging"};
+                        "object_clicked", "object_dragging", "cursor_locked"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -59,7 +59,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
                      "rotate_world", "match_rotation", "look_at_object", "look_at_position",
                      "rotate_toward_angle", "set_material_number", "set_material_color",
                      "set_material_choice", "set_material_texture", "tween_material_number",
-                     "tween_material_color", "reset_material_property", "fade_opacity"};
+                     "tween_material_color", "reset_material_property", "fade_opacity",
+                     "set_cursor_mode"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -86,6 +87,12 @@ constexpr auto kMouseButtonNames = std::to_array<std::string_view>({
 });
 static_assert(kMouseButtonNames.size() == static_cast<std::size_t>(MouseButton::Count),
               "every MouseButton needs exactly one stable name");
+// Must stay in the same order as MouseCode.hpp.
+constexpr auto kCursorModeNames = std::to_array<std::string_view>({
+    "Normal", "Hidden", "Locked",
+});
+static_assert(kCursorModeNames.size() == static_cast<std::size_t>(CursorMode::Count),
+              "every CursorMode needs exactly one stable name");
 
 constexpr std::array<EventCatalogItem, 0> kNoItems{};
 
@@ -101,6 +108,7 @@ std::string_view ToString(const ConditionKind kind) { return NameOf(kind, kCondi
 std::string_view ToString(const ActionKind kind) { return NameOf(kind, kActionKindNames); }
 std::string_view ToString(const KeyCode key) { return NameOf(key, kKeyCodeNames); }
 std::string_view ToString(const MouseButton button) { return NameOf(button, kMouseButtonNames); }
+std::string_view ToString(const CursorMode mode) { return NameOf(mode, kCursorModeNames); }
 
 std::optional<CompareOp> CompareOpFromString(const std::string_view name)
 {
@@ -135,6 +143,11 @@ std::optional<KeyCode> KeyCodeFromString(const std::string_view name)
 std::optional<MouseButton> MouseButtonFromString(const std::string_view name)
 {
     return EnumFromName<MouseButton>(name, kMouseButtonNames);
+}
+
+std::optional<CursorMode> CursorModeFromString(const std::string_view name)
+{
+    return EnumFromName<CursorMode>(name, kCursorModeNames);
 }
 
 std::size_t ActionArgumentCount(const ActionKind kind)
@@ -465,6 +478,7 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
         sentence += ObjectName(scene, condition.objectId) + " is dragged with the " +
             std::string(ToString(condition.button)) + " mouse button";
         break;
+    case ConditionKind::CursorLocked: sentence += "The mouse cursor is locked"; break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;
@@ -568,6 +582,8 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     case ActionKind::FadeOpacity:
         return "Fade opacity of " + name + " to " + Argument(action, 0) + " over " +
             Argument(action, 1) + " seconds" + EasingSuffix(action.mode);
+    case ActionKind::SetCursorMode:
+        return "Set mouse cursor to " + std::string(ToString(static_cast<CursorMode>(action.mode)));
     default: return "Unknown action";
     }
 }

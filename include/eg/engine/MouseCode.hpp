@@ -22,6 +22,11 @@ enum class MouseButton : std::uint8_t {
 
 inline constexpr std::size_t kMouseButtonCount = 5; // without None
 
+// What the editor does with the system cursor while Play runs. Normal shows
+// it, Hidden hides it inside the window, Locked clips it to one point and
+// reads raw (unaccelerated) movement.
+enum class CursorMode : std::uint8_t { Normal = 0, Hidden, Locked, Count };
+
 // Bit of a button inside MouseSnapshot's down/edge sets: bit (button - 1).
 constexpr std::uint8_t MouseButtonMask(const MouseButton button)
 {
@@ -38,6 +43,8 @@ struct MouseSnapshot {
     std::uint8_t releasedEdge = 0;
     bool inViewport = false; // the cursor is over the viewport (hover is valid)
     bool hasRay = false;     // rayOrigin/rayDir are valid
+    bool locked = false;     // the game actually has the cursor locked
+    bool rayFromCenter = false; // the ray came from the viewport center
     float x = 0.0F;          // logical pixels inside the viewport
     float y = 0.0F;
     float nx = 0.0F;         // 0..1 across the viewport

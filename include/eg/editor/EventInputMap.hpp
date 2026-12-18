@@ -27,6 +27,11 @@ struct MouseSampleContext {
     float viewportHeight = 0.0F;
     bool captureAllowed = false;
     bool rayValid = false;
+    // The game has the cursor locked: position is frozen at the lock point,
+    // the cursor counts as inside the viewport and the ray comes from its
+    // center (a crosshair).
+    bool locked = false;
+    bool rayFromCenter = false;
     float rayOrigin[3]{};
     float rayDirection[3]{};
 };
