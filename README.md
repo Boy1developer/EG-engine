@@ -48,7 +48,7 @@ renderer.
 | **Language** | C++20 |
 | **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
 | **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
-| **Scene format** | `.egscene` documents (JSON, v10) embedded in `.egproj` projects |
+| **Scene format** | `.egscene` documents (JSON, v11) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [AGPL-3.0](LICENSE) |
@@ -174,8 +174,8 @@ discards them.
 - Old `.egscene` files are no longer opened directly: version 1 projects
   that reference them still load (their scenes are read into the project
   and saved in the new format), and loose scene files can be converted to
-  a project with the engine's conversion helper. Scene format v10 is
-  current; v1-v9 scene documents inside old projects load and are
+  a project with the engine's conversion helper. Scene format v11 is
+  current; v1-v10 scene documents inside old projects load and are
   upgraded on the next save.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
@@ -184,7 +184,8 @@ discards them.
   conditions (all must pass) and actions that run in order. Click a row to
   edit it, use `+ Add condition` / `+ Add action` to add rows and
   `+ Add event` for a new event; long rows wrap and the selected row is
-  outlined. The picker offers keyboard conditions, object position, size,
+  outlined. The picker offers keyboard and mouse conditions, object
+  position, size,
   rotation and angle conditions (angle on an axis, facing another object,
   angle between two rotations), transparency conditions (opacity, alpha
   cutoff, transmission, surface type, transparency state), collision
@@ -201,6 +202,16 @@ discards them.
   autocomplete and the fx palette. Rotations are Euler degrees (X pitch,
   Y yaw, Z roll), wrapped to [-180, 180). Sheets are saved inside the
   scene document, run in Play mode, and are read-only while playing.
+
+  Mouse conditions cover button press/release edges, the wheel, motion,
+  the viewport and the ground plane, plus hover started/ended, click and
+  drag on objects (topmost or ignore-occlusion). `MouseX`, `MouseY`,
+  `MouseNX`, `MouseNY`, `MouseDX`, `MouseDY`, `MouseWheel`, `MouseGroundX`
+  and `MouseGroundZ` are available in expressions. While Play runs and the
+  sheet uses the mouse, the viewport mouse belongs to the events: the
+  camera, selection and gizmo are suspended, the viewport shows a
+  "Mouse -> Events" badge, the Play row has a **Mouse to events** toggle,
+  and holding `Alt` gives the editor mouse back temporarily.
 
   Invalid math is caught while you type it: `sqrt(-1)`, `tan(90)`, `1/0` or
   `1e30*1e30` are errors and cannot be added, and expressions that are only
@@ -370,9 +381,10 @@ The smoke tests cover scene serialization (including light round trips),
 hierarchy, templates, undo/redo, camera input guards, image loading, and the
 light/shadow math. A second test binary guards renderer backend naming. The
 event tests cover the event sheet data model, expressions, object metrics,
-input latching, the compiled runtime (including zero allocations per tick),
-material control (conditions, clamped writes, reset, tweens, texture swaps,
-a 600-tick soak) and sheet history/dirty detection. A material property
+input latching (keyboard and mouse), the compiled runtime (including zero
+allocations per tick), material control (conditions, clamped writes, reset,
+tweens, texture swaps, a 600-tick soak), mouse conditions, expressions and
+picking, and sheet history/dirty detection. A material property
 binary covers the PBR registry, the allocation-free binding keys and the
 binding LRU. A separate angle test binary covers the
 shared rotation math (wrapping, Euler extraction, look-at, azimuth and
@@ -456,7 +468,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
-- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events and mouse input (conditions, picking, expressions)
 
 **Next**
 
