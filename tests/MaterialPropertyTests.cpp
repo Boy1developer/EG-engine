@@ -1,4 +1,5 @@
 // Material property registry tests (see .codex/MATERIAL_CONTROL_PLAN.md).
+#include <eg/engine/MaterialBindingCache.hpp>
 #include <eg/engine/MaterialKey.hpp>
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/SceneSerializer.hpp>
@@ -547,6 +548,24 @@ void TestMaterialBindingKeys()
     Check(g_allocationCount == 0, "computing a binding key allocates nothing");
 }
 
+void TestBindingLru()
+{
+    eg::MaterialBindingLru lru(2);
+    Check(!lru.Touch({1, 1}).has_value(), "a first use fits");
+    Check(!lru.Touch({2, 2}).has_value(), "a second use fits");
+    Check(!lru.Touch({1, 1}).has_value(), "a repeated use refreshes");
+    const std::optional<eg::MaterialBindingKey> victim = lru.Touch({3, 3});
+    Check(victim.has_value() && *victim == eg::MaterialBindingKey{2, 2},
+          "the least recently used key is evicted");
+    Check(lru.Size() == 2, "the policy stays at its capacity");
+    lru.Remove({1, 1});
+    Check(lru.Size() == 1, "a removed key leaves the policy");
+    lru.Clear();
+    Check(lru.Size() == 0, "clear empties the policy");
+    eg::MaterialBindingLru zero(0);
+    Check(zero.Capacity() == 1, "a zero capacity still keeps one entry");
+}
+
 void TestValidityHelpers()
 {
     Check(eg::IsValidMaterial(eg::Material{}), "the default material is valid");
@@ -579,6 +598,7 @@ int main()
     TestChoiceValues();
     TestTexturePathRules();
     TestMaterialBindingKeys();
+    TestBindingLru();
     TestAccessorsRoundTrip();
     TestInsideRangeStaysValid();
     TestValidityHelpers();

@@ -1575,7 +1575,13 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
             runtimeSettings.logSink = RuntimeLogSink;
             runtimeSettings.logContext = &m_consoleMessages;
+            runtimeSettings.projectRoot = m_project.rootPath;
             m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
+            for (const eg::MaterialPrewarmRequest& request : m_eventRuntime.PrewarmRequests())
+                renderer.PrewarmMaterial(request.material, request.variantMask);
+            if (m_eventRuntime.PrewarmOverflowed())
+                m_consoleMessages.push_back(
+                    "Some texture swap combinations are not prewarmed; they will load on first use");
             if (m_eventRuntime.DroppedRowCount() > 0) {
                 m_consoleMessages.push_back(
                     std::to_string(m_eventRuntime.DroppedRowCount()) +
@@ -1606,6 +1612,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
             m_eventRuntime.Stop();
+            renderer.ClearMaterialCache();
             m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
         }

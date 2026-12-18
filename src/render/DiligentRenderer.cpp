@@ -3,7 +3,9 @@
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/MaterialBindingCache.hpp>
 #include <eg/engine/MaterialKey.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
@@ -49,6 +51,7 @@
 #include <exception>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -504,6 +507,7 @@ public:
     };
     std::unordered_map<eg::MaterialBindingKey, MaterialBinding, eg::MaterialBindingKeyHash>
         materialBindings;
+    eg::MaterialBindingLru materialBindingLru;
     RefCntAutoPtr<ITexture> viewportColor;
     RefCntAutoPtr<ITextureView> viewportTarget;
     RefCntAutoPtr<ITextureView> viewportShaderView;
@@ -1067,6 +1071,8 @@ public:
     std::uint32_t bindingCreations = 0;
     std::uint32_t bindingHits = 0;
     std::uint32_t constantUploadsSkipped = 0;
+    std::uint32_t textureDecodes = 0;
+    std::uint32_t evictions = 0;
     bool initialized = false;
     const wchar_t* initializationError = L"Renderer initialization did not complete.";
     std::filesystem::path shaderPath;
@@ -1296,14 +1302,15 @@ public:
                                 const bool srgb)
     {
         if (!initialized || cacheKey.empty()) return InvalidTextureHandle;
-        std::vector<eg::ImageMip> mips;
-        if (!eg::GenerateMipChain(image, srgb, mips)) return InvalidTextureHandle;
         std::string key(cacheKey);
         key += srgb ? "|srgb" : "|linear";
+        // Check the cache before doing any work: a hit only bumps the count.
         if (const auto found = textureKeys.find(key); found != textureKeys.end()) {
             ++textures.at(found->second).references;
             return found->second;
         }
+        std::vector<eg::ImageMip> mips;
+        if (!eg::GenerateMipChain(image, srgb, mips)) return InvalidTextureHandle;
 
         std::vector<TextureSubResData> subresources(mips.size());
         for (std::size_t index = 0; index < mips.size(); ++index) {
@@ -1429,6 +1436,7 @@ public:
                 if (handle != InvalidTextureHandle) ReleaseTexture(handle);
         }
         materialBindings.clear();
+        materialBindingLru.Clear();
     }
 
     IShaderResourceBinding* MaterialResources(const eg::Material& material,
@@ -1469,6 +1477,15 @@ public:
                                                              const std::size_t handleIndex) {
             if (texturePath.empty()) return static_cast<ITextureView*>(nullptr);
             const std::filesystem::path path = ResolveMaterialPath(material, texturePath);
+            // Cache first: the same resolved path in the same color space is
+            // shared, and decoding it again would be pure waste.
+            std::string key = PathToUtf8(path);
+            key += srgb ? "|srgb" : "|linear";
+            if (const auto found = textureKeys.find(key); found != textureKeys.end()) {
+                ++textures.at(found->second).references;
+                binding.textures[handleIndex] = found->second;
+                return static_cast<ITextureView*>(TextureView(found->second));
+            }
             eg::ImageData image;
             std::string error;
             if (!eg::LoadImage(path, image, &error)) {
@@ -1476,6 +1493,7 @@ public:
                                     PathToUtf8(path) + ": " + error + "\n").c_str());
                 return static_cast<ITextureView*>(nullptr);
             }
+            ++textureDecodes;
             binding.textures[handleIndex] = UploadTexture(PathToUtf8(path), image, srgb);
             return binding.textures[handleIndex] == InvalidTextureHandle
                 ? nullptr : static_cast<ITextureView*>(TextureView(binding.textures[handleIndex]));
@@ -1549,6 +1567,19 @@ public:
         const auto [iterator, inserted] = materialBindings.emplace(key, std::move(binding));
         (void)inserted;
         ++bindingCreations;
+        // Bound the cache: the least recently used binding releases its
+        // textures and disappears.
+        if (const std::optional<eg::MaterialBindingKey> victim =
+                materialBindingLru.Touch(key)) {
+            if (const auto found = materialBindings.find(*victim);
+                found != materialBindings.end()) {
+                for (const TextureHandle handle : found->second.textures)
+                    if (handle != InvalidTextureHandle)
+                        ReleaseTexture(handle);
+                materialBindings.erase(found);
+                ++evictions;
+            }
+        }
         return iterator->second.resources;
     }
 
@@ -2016,6 +2047,8 @@ void DiligentRenderer::BeginFrame()
         m_impl->bindingCreations = 0;
         m_impl->bindingHits = 0;
         m_impl->constantUploadsSkipped = 0;
+        m_impl->textureDecodes = 0;
+        m_impl->evictions = 0;
         m_impl->ReloadShaderIfChanged();
     }
 }
@@ -2352,6 +2385,24 @@ void DiligentRenderer::SetAssetBasePath(const std::filesystem::path& path)
     m_impl->assetBasePath = path;
 }
 
+void DiligentRenderer::PrewarmMaterial(const eg::Material& material,
+                                      const std::uint32_t variantMask)
+{
+    if (!m_impl->initialized)
+        return;
+    for (int variant = 0; variant < static_cast<int>(eg::kMaterialVariantCount); ++variant) {
+        if ((variantMask & (1U << static_cast<unsigned>(variant))) == 0)
+            continue;
+        m_impl->MaterialResources(material, variant);
+    }
+}
+
+void DiligentRenderer::ClearMaterialCache()
+{
+    if (m_impl)
+        m_impl->ClearMaterialBindings();
+}
+
 bool DiligentRenderer::HasMesh(const std::string_view cacheKey) const
 {
     return m_impl->HasMesh(cacheKey);
@@ -2477,6 +2528,8 @@ RendererStats DiligentRenderer::Stats() const
     stats.bindingCreations = m_impl->bindingCreations;
     stats.bindingHits = m_impl->bindingHits;
     stats.constantUploadsSkipped = m_impl->constantUploadsSkipped;
+    stats.textureDecodes = m_impl->textureDecodes;
+    stats.evictions = m_impl->evictions;
     return stats;
 }
 
