@@ -12,7 +12,7 @@ An open-source engine project with an Event Sheet workflow as its primary script
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 ![Language](https://img.shields.io/badge/language-C%2B%2B20-blue?style=for-the-badge&logo=cplusplus)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=for-the-badge&logo=windows)
-![License: MIT](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
+![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue?style=for-the-badge)
 
 [**✨ Features**](#-features) ·
 [**🚀 Build from Source**](#-build-from-source) ·
@@ -221,7 +221,7 @@ Contributions and feedback are welcome. For larger changes, open an issue first 
 
 ## 📄 License
 
-This project is released under the [MIT License](LICENSE).
+This project is released under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
 
 <div align="center">
 
