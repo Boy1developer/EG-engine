@@ -87,6 +87,11 @@ int MaterialChoiceValue(const MaterialPropertyInfo& property, std::uint8_t mode)
 bool MaterialChoiceProperty(const MaterialPropertyInfo& property);
 bool MaterialChoiceModeValid(const MaterialPropertyInfo& property, std::uint8_t mode);
 
+// Pipeline variant of a material: blend index * 3 + cull index. Blend:
+// opaque/cutout 0, fade 1, transparent 2; cull: front 0, back 1, both 2.
+inline constexpr std::size_t kMaterialVariantCount = 9;
+int MaterialVariantIndex(const Material& material);
+
 // Texture paths written by events must stay inside the project: relative,
 // forward slashes only, no drive letters, empty, "." or ".." segments, and an
 // extension LoadImage supports (png, jpg, jpeg, tga).

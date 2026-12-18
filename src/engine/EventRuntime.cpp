@@ -4,6 +4,7 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/MaterialQuery.hpp>
+#include <eg/engine/ProjectPaths.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -141,7 +142,7 @@ bool RestoreMaterialProperty(Material& material, const MaterialPropertyInfo& pro
 
 } // namespace
 
-void EventRuntime::Start(const Scene& scene, const EventRuntimeSettings& settings)
+void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
 {
     m_settings = settings;
     m_elapsed = 0.0;
@@ -169,6 +170,11 @@ void EventRuntime::Stop()
     m_objectTweens.clear();
     m_pendingTweens.clear();
     m_tweenMask = 0;
+    m_textureStates.clear();
+    m_pendingTextures.clear();
+    m_prewarmRequests.clear();
+    m_textureMask = 0;
+    m_prewarmOverflow = false;
     m_pairCacheMask = 0;
     m_stats = EventRuntimeStats{};
     m_firedEvents.clear();
@@ -193,7 +199,7 @@ void EventRuntime::InvalidateTransforms()
         edge.evaluated = false;
 }
 
-void EventRuntime::Compile(const Scene& scene)
+void EventRuntime::Compile(Scene& scene)
 {
     m_sheet = CompiledSheet{};
     m_sheet.sceneRevision = scene.StructureRevision();
@@ -201,6 +207,9 @@ void EventRuntime::Compile(const Scene& scene)
     m_resetSnapshots.clear();
     m_pendingPromotions.clear();
     m_pendingTweens.clear();
+    m_pendingTextures.clear();
+    m_prewarmRequests.clear();
+    m_prewarmOverflow = false;
     m_derived.Reset(scene.Objects().size());
 
     for (const Event& event : scene.Events().events) {
@@ -283,6 +292,8 @@ void EventRuntime::Compile(const Scene& scene)
     m_firedEvents.reserve(m_sheet.events.size());
     CompileMaterialPromotions();
     CompileMaterialTweens(scene);
+    CompileMaterialTextures(scene);
+    BuildPrewarmRequests(scene);
 }
 
 void EventRuntime::CompileMaterialPromotions()
@@ -410,7 +421,7 @@ void EventRuntime::CompileMaterialTweens(const Scene& scene)
     m_activeTweens.reserve(targetCount);
     m_objectTweens.assign(scene.Objects().size(), 0);
     for (std::size_t index = 0; index < targetCount; ++index) {
-        const MaterialTweenKey& key = m_pendingTweens[index];
+        const MaterialTargetKey& key = m_pendingTweens[index];
         const std::uint64_t objectId =
             key.object < scene.Objects().size() ? scene.Objects()[key.object].id : 0;
         InsertTween(key, objectId);
@@ -441,7 +452,7 @@ void EventRuntime::CompileMaterialTweens(const Scene& scene)
     }
 }
 
-void EventRuntime::InsertTween(const MaterialTweenKey& key, const std::uint64_t objectId)
+void EventRuntime::InsertTween(const MaterialTargetKey& key, const std::uint64_t objectId)
 {
     if (m_tweens.empty())
         return;
@@ -572,6 +583,158 @@ void EventRuntime::UpdateMaterialTweens(Scene& scene, const float delta)
     m_activeTweens.resize(write);
 }
 
+void EventRuntime::CompileMaterialTextures(const Scene& scene)
+{
+    std::size_t size = 4;
+    while (size < m_pendingTextures.size() * 2)
+        size *= 2;
+    m_textureStates.assign(size, MaterialTextureState{});
+    m_textureMask = static_cast<std::uint32_t>(size - 1);
+    for (const MaterialTargetKey& key : m_pendingTextures) {
+        std::uint64_t hash = kMaterialTextureHashOffset;
+        bool empty = true;
+        const MaterialPropertyInfo* property = MaterialPropertyAt(key.materialProperty);
+        if (property != nullptr && property->texture != nullptr) {
+            if (const Material* material =
+                    MaterialForSlot(scene.Objects()[key.object], key.slot)) {
+                const std::string& path = material->*property->texture;
+                hash = MaterialTextureHash(path);
+                empty = path.empty();
+            }
+        }
+        InsertTextureState(key, hash, empty);
+    }
+    m_pendingTextures.clear();
+}
+
+void EventRuntime::InsertTextureState(const MaterialTargetKey& key,
+                                      const std::uint64_t hash, const bool empty)
+{
+    if (m_textureStates.empty())
+        return;
+    std::uint32_t index = ((key.object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(key.materialProperty) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(key.slot) * 0xc2b2ae35U)) &
+        m_textureMask;
+    for (std::size_t probe = 0; probe < m_textureStates.size(); ++probe) {
+        MaterialTextureState& state = m_textureStates[index];
+        if (state.object == kNoObjectIndex) {
+            state.object = key.object;
+            state.materialProperty = key.materialProperty;
+            state.slot = key.slot;
+            state.hash = hash;
+            state.empty = empty;
+            return;
+        }
+        if (state.object == key.object && state.materialProperty == key.materialProperty &&
+            state.slot == key.slot)
+            return;
+        index = (index + 1) & m_textureMask;
+    }
+}
+
+EventRuntime::MaterialTextureState* EventRuntime::FindTextureState(
+    const std::uint32_t object, const std::uint8_t slot, const std::uint16_t property)
+{
+    if (m_textureStates.empty())
+        return nullptr;
+    std::uint32_t index = ((object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(property) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(slot) * 0xc2b2ae35U)) &
+        m_textureMask;
+    for (std::size_t probe = 0; probe < m_textureStates.size(); ++probe) {
+        MaterialTextureState& state = m_textureStates[index];
+        if (state.object == kNoObjectIndex)
+            return nullptr;
+        if (state.object == object && state.materialProperty == property &&
+            state.slot == slot)
+            return &state;
+        index = (index + 1) & m_textureMask;
+    }
+    return nullptr;
+}
+
+void EventRuntime::AddPrewarmRequest(const Material& material,
+                                     const std::uint32_t variantMask)
+{
+    for (MaterialPrewarmRequest& request : m_prewarmRequests) {
+        if (request.material == material) {
+            request.variantMask |= variantMask;
+            return;
+        }
+    }
+    m_prewarmRequests.push_back({material, variantMask});
+}
+
+void EventRuntime::BuildPrewarmRequests(const Scene& scene)
+{
+    // Counts the bindings one source (object, slot) requested, for the cap.
+    struct Source {
+        std::uint32_t object;
+        std::uint8_t slot;
+        std::size_t count;
+    };
+    std::vector<Source> sources;
+    const auto sourceIndex = [&sources](const std::uint32_t object, const std::uint8_t slot) {
+        for (std::size_t index = 0; index < sources.size(); ++index) {
+            if (sources[index].object == object && sources[index].slot == slot)
+                return index;
+        }
+        sources.push_back({object, slot, 0});
+        return sources.size() - 1;
+    };
+    for (const CompiledAction& action : m_sheet.actions) {
+        if (action.materialProperty == 0 || action.object == kNoObjectIndex)
+            continue;
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->target != MaterialTarget::Material)
+            continue;
+        const SceneObject& object = scene.Objects()[action.object];
+        ForEachTargetSlot(object, action.slot, [&](const std::uint8_t actualSlot) {
+            const Material* material = MaterialForSlot(object, actualSlot);
+            if (material == nullptr)
+                return;
+            std::uint32_t mask =
+                1U << static_cast<unsigned>(MaterialVariantIndex(*material));
+            Material variant = *material;
+            bool hasVariant = false;
+            if (action.opcode == ActionOp::SetMaterialChoice &&
+                property->id == "surfaceType") {
+                variant.surfaceType = static_cast<SurfaceType>(
+                    MaterialChoiceValue(*property, action.mode));
+                hasVariant = true;
+            } else if (action.opcode == ActionOp::SetMaterialChoice &&
+                       property->id == "renderFace") {
+                variant.renderFace = static_cast<RenderFace>(
+                    MaterialChoiceValue(*property, action.mode));
+                hasVariant = true;
+            } else if (property->id == "opacity" &&
+                       material->surfaceType == SurfaceType::Opaque) {
+                variant.surfaceType = SurfaceType::Fade;
+                hasVariant = true;
+            }
+            if (hasVariant)
+                mask |= 1U << static_cast<unsigned>(MaterialVariantIndex(variant));
+            const bool texture =
+                action.opcode == ActionOp::SetMaterialTexture &&
+                property->type == MaterialPropertyType::Texture;
+            const std::size_t index = sourceIndex(action.object, actualSlot);
+            if (sources[index].count + (texture ? 2U : 1U) >
+                kMaximumPrewarmBindingsPerMaterial) {
+                m_prewarmOverflow = true;
+                return;
+            }
+            AddPrewarmRequest(*material, mask);
+            ++sources[index].count;
+            if (texture) {
+                Material swapped = *material;
+                (swapped.*property->texture) = action.text;
+                AddPrewarmRequest(swapped, mask);
+                ++sources[index].count;
+            }
+        });
+    }
+}
 bool EventRuntime::CompileCondition(const Condition& condition, const Scene& scene)
 {
     CompiledCondition compiled;
@@ -709,16 +872,21 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         if (condition.kind == ConditionKind::MaterialTexture) {
             const MaterialPropertyInfo* property =
                 MaterialPropertyAt(condition.materialProperty);
-            std::string_view path;
-            if (property == nullptr ||
-                !ReadMaterialTexture(*property, scene.Objects()[compiled.object],
-                                     condition.slot, path)) {
+            if (property == nullptr) {
                 compiled.opcode = ConditionOp::AlwaysFalse;
                 break;
             }
             compiled.textHash = MaterialTextureHash(condition.text);
-            compiled.textureHash = MaterialTextureHash(path);
-            compiled.textureEmpty = path.empty();
+            std::uint8_t actualSlot = 0;
+            if (!FirstTargetSlot(scene.Objects()[compiled.object], condition.slot,
+                                 actualSlot)) {
+                compiled.opcode = ConditionOp::AlwaysFalse;
+                break;
+            }
+            // The state table holds the current path hash for both reads
+            // and writes.
+            m_pendingTextures.push_back(
+                {compiled.object, condition.materialProperty, actualSlot});
         }
         break;
     }
@@ -739,7 +907,7 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     return true;
 }
 
-bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
+bool EventRuntime::CompileAction(const Action& action, Scene& scene)
 {
     CompiledAction compiled;
     compiled.property = action.property;
@@ -916,9 +1084,40 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
         });
         break;
     }
-    case ActionKind::SetMaterialTexture:
-        // Texture swaps arrive in their own step.
-        return true;
+    case ActionKind::SetMaterialTexture: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->texture == nullptr)
+            return true; // invalid row: the runtime skips it
+        if (!action.text.empty()) {
+            if (!IsValidMaterialTexturePath(action.text))
+                return false; // dropped row, reported at Play start
+            if (!m_settings.projectRoot.empty()) {
+                const std::optional<std::filesystem::path> file =
+                    ResolveProjectPath(m_settings.projectRoot, action.text);
+                std::error_code code;
+                if (!file || !std::filesystem::is_regular_file(*file, code))
+                    return false;
+            }
+        }
+        compiled.opcode = ActionOp::SetMaterialTexture;
+        compiled.materialProperty = action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.text = action.text;
+        compiled.textHash = MaterialTextureHash(action.text);
+        SceneObject& target = scene.Objects()[compiled.object];
+        ForEachTargetSlot(target, action.slot,
+                          [this, &compiled, &property, &target](const std::uint8_t actualSlot) {
+            m_pendingTextures.push_back(
+                {compiled.object, compiled.materialProperty, actualSlot});
+            // assign() into this capacity never allocates in Tick.
+            if (Material* material = MaterialForSlot(target, actualSlot)) {
+                std::string& field = material->*property->texture;
+                if (field.capacity() < compiled.text.size())
+                    field.reserve(compiled.text.size());
+            }
+        });
+        break;
+    }
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -1208,11 +1407,22 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         result = propertyValue == MaterialChoiceValue(*property, condition.mode);
         break;
     }
-    case ConditionOp::MaterialTexture:
-        // The hashes are the current path state maintained by the runtime.
-        result = condition.mode == 1 ? condition.textureHash == condition.textHash
-                                     : !condition.textureEmpty;
+    case ConditionOp::MaterialTexture: {
+        std::uint8_t actualSlot = 0;
+        if (!FirstTargetSlot(context.scene->Objects()[condition.object], condition.slot,
+                             actualSlot)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        const MaterialTextureState* state =
+            FindTextureState(condition.object, actualSlot, condition.materialProperty);
+        if (state == nullptr) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = condition.mode == 1 ? state->hash == condition.textHash : !state->empty;
         break;
+    }
     case ConditionOp::MaterialTweening: {
         if (condition.materialProperty == 0) {
             result = condition.object < m_objectTweens.size() &&
@@ -2028,11 +2238,22 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             if (material == nullptr)
                 continue;
             if (property == nullptr) {
-                for (const MaterialPropertyInfo& info : MaterialProperties()) {
+                const std::span<const MaterialPropertyInfo> properties = MaterialProperties();
+                for (std::size_t index = 0; index < properties.size(); ++index) {
+                    const MaterialPropertyInfo& info = properties[index];
                     if (info.target != MaterialTarget::Material)
                         continue;
-                    changed = RestoreMaterialProperty(*material, info, snapshot.material) ||
-                        changed;
+                    changed =
+                        RestoreMaterialProperty(*material, info, snapshot.material) || changed;
+                    if (info.type != MaterialPropertyType::Texture)
+                        continue;
+                    MaterialTextureState* state = FindTextureState(
+                        action.object, snapshot.slot, static_cast<std::uint16_t>(index + 1));
+                    if (state == nullptr)
+                        continue;
+                    const std::string& path = material->*info.texture;
+                    state->hash = MaterialTextureHash(path);
+                    state->empty = path.empty();
                 }
                 // Cancel every tween on the restored slot.
                 for (const std::uint32_t tweenIndex : m_activeTweens) {
@@ -2047,6 +2268,15 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                 CancelTween(action.object, snapshot.slot, action.materialProperty);
                 if (property->id == "opacity" || property->id == "surfaceType")
                     RestorePromotion(action.object, snapshot.slot, *material);
+                if (property->type == MaterialPropertyType::Texture) {
+                    MaterialTextureState* state = FindTextureState(
+                        action.object, snapshot.slot, action.materialProperty);
+                    if (state != nullptr) {
+                        const std::string& path = material->*property->texture;
+                        state->hash = MaterialTextureHash(path);
+                        state->empty = path.empty();
+                    }
+                }
             }
         }
         if (changed)
@@ -2153,6 +2383,37 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         if (clamped) {
             ++m_stats.clampedWrites;
             skip(EventLogKind::OutOfRange);
+        }
+        return;
+    }
+    case ActionOp::SetMaterialTexture: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->texture == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        bool wrote = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                MaterialTextureState* state =
+                    FindTextureState(action.object, actualSlot, action.materialProperty);
+                if (state == nullptr || state->hash == action.textHash)
+                    return; // no-op swap
+                // Capacity was reserved at Compile: assign never allocates.
+                (material.*property->texture).assign(action.text);
+                state->hash = action.textHash;
+                state->empty = action.text.empty();
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (wrote) {
+            ++m_stats.materialWrites;
+            ++m_stats.textureSwaps;
+        } else {
+            ++m_stats.skippedWrites;
         }
         return;
     }

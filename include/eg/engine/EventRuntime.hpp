@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <utility>
 #include <vector>
 
@@ -84,6 +85,7 @@ enum class ActionOp : std::uint8_t {
     SetMaterialNumber,
     SetMaterialColor,
     SetMaterialChoice,
+    SetMaterialTexture,
     ResetMaterialProperty,
     TweenMaterialNumber,
     TweenMaterialColor,
@@ -119,8 +121,6 @@ struct CompiledCondition {
     std::uint16_t materialProperty = 0; // 1-based registry index
     std::uint8_t slot = 0; // 0 = all slots
     std::uint64_t textHash = 0; // hash of Condition::text ("is exactly")
-    std::uint64_t textureHash = 0; // hash of the current path
-    bool textureEmpty = true; // the current path is empty
 };
 
 struct CompiledAction {
@@ -140,6 +140,9 @@ struct CompiledAction {
     std::uint8_t mode = 0; // choice value / tween easing
     std::uint32_t resetBegin = 0;
     std::uint32_t resetCount = 0;
+    // Texture actions: the validated path and its hash (assigned at Tick).
+    std::string text;
+    std::uint64_t textHash = 0;
 };
 
 struct CompiledEvent {
@@ -182,6 +185,7 @@ struct EventRuntimeStats {
     std::uint64_t skippedWrites = 0;
     std::uint64_t resets = 0;
     std::uint64_t tweenUpdates = 0;
+    std::uint64_t textureSwaps = 0;
 };
 
 // One slot of the flat pair cache (open addressing, sized at Compile).
@@ -210,14 +214,31 @@ struct EventRuntimeSettings {
     EventLogSink logSink = nullptr;
     void* logContext = nullptr;
     std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;
+    // Project root for validating texture paths at Compile (empty = the
+    // syntactic rules only).
+    std::filesystem::path projectRoot;
 };
+
+// One material the renderer should prepare at Play start: the material and
+// the pipeline variants it can reach (bit i = variant i, i = blend * 3 +
+// cull). Produced by Compile, consumed by the renderer's prewarm.
+struct MaterialPrewarmRequest {
+    Material material;
+    std::uint32_t variantMask = 0;
+};
+
+// Per-material prewarm cap (MATERIAL_CONTROL_PLAN 6.4 item 16): past it
+// bindings are created lazily and PrewarmOverflowed() reports it.
+inline constexpr std::size_t kMaximumPrewarmBindingsPerMaterial = 64;
 
 struct TickContext;
 
 class EventRuntime {
 public:
     // Compiles the scene's sheet, seeds the random state and resets time.
-    void Start(const Scene& scene, const EventRuntimeSettings& settings);
+    // May reserve texture string capacity in the scene (the runtime scene
+    // copy), never in an edit scene the caller keeps.
+    void Start(Scene& scene, const EventRuntimeSettings& settings);
     // Executes one fixed tick on the runtime scene. Recompiles first when the
     // scene's structure revision changed since the last compile.
     void Tick(Scene& scene, float fixedDelta, const InputSnapshot& input);
@@ -238,6 +259,13 @@ public:
     const EventRuntimeStats& Stats() const { return m_stats; }
     // Rows dropped by the last Compile (invalid expressions).
     std::size_t DroppedRowCount() const { return m_droppedRows; }
+    // Materials the renderer should prepare at Play start.
+    const std::vector<MaterialPrewarmRequest>& PrewarmRequests() const
+    {
+        return m_prewarmRequests;
+    }
+    // True when one material needed more prewarmed bindings than the cap.
+    bool PrewarmOverflowed() const { return m_prewarmOverflow; }
 
 private:
     enum class PairOutcome : std::uint8_t { Invalid, Separated, Overlapping };
@@ -278,20 +306,38 @@ private:
         bool listed = false; // present in m_activeTweens
     };
 
-    // One tween target collected during Compile.
-    struct MaterialTweenKey {
+    // One target key (object, slot, property) collected during Compile.
+    struct MaterialTargetKey {
         std::uint32_t object = kNoObjectIndex;
         std::uint16_t materialProperty = 0;
         std::uint8_t slot = 0;
     };
 
     void CompileMaterialTweens(const Scene& scene);
-    void InsertTween(const MaterialTweenKey& key, std::uint64_t objectId);
+    void InsertTween(const MaterialTargetKey& key, std::uint64_t objectId);
     MaterialTween* FindTween(std::uint32_t object, std::uint8_t slot, std::uint16_t property);
     void ActivateTween(MaterialTween& tween);
     void DeactivateTween(MaterialTween& tween);
     void UpdateMaterialTweens(Scene& scene, float delta);
     void CancelTween(std::uint32_t object, std::uint8_t slot, std::uint16_t property);
+
+    // One (object, slot, texture property) current path hash: conditions read
+    // it and texture writes update it, so Tick never hashes or compares
+    // strings. Open addressing sized at Compile.
+    struct MaterialTextureState {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+        std::uint64_t hash = 0;
+        bool empty = true;
+    };
+
+    void CompileMaterialTextures(const Scene& scene);
+    void InsertTextureState(const MaterialTargetKey& key, std::uint64_t hash, bool empty);
+    MaterialTextureState* FindTextureState(std::uint32_t object, std::uint8_t slot,
+                                           std::uint16_t property);
+    void BuildPrewarmRequests(const Scene& scene);
+    void AddPrewarmRequest(const Material& material, std::uint32_t variantMask);
 
     void CompileMaterialPromotions();
     void InsertPromotion(std::uint32_t object, std::uint8_t slot);
@@ -300,9 +346,9 @@ private:
     void ClearPromotion(std::uint32_t object, std::uint8_t slot);
     void RestorePromotion(std::uint32_t object, std::uint8_t slot, Material& material);
 
-    void Compile(const Scene& scene);
+    void Compile(Scene& scene);
     bool CompileCondition(const Condition& condition, const Scene& scene);
-    bool CompileAction(const Action& action, const Scene& scene);
+    bool CompileAction(const Action& action, Scene& scene);
     bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
     bool EvaluateCondition(std::size_t conditionIndex, const CompiledCondition& condition,
@@ -337,7 +383,12 @@ private:
     std::uint32_t m_tweenMask = 0;
     std::vector<std::uint32_t> m_activeTweens;
     std::vector<std::uint32_t> m_objectTweens;
-    std::vector<MaterialTweenKey> m_pendingTweens;
+    std::vector<MaterialTargetKey> m_pendingTweens;
+    std::vector<MaterialTextureState> m_textureStates;
+    std::uint32_t m_textureMask = 0;
+    std::vector<MaterialTargetKey> m_pendingTextures;
+    std::vector<MaterialPrewarmRequest> m_prewarmRequests;
+    bool m_prewarmOverflow = false;
     EventRuntimeStats m_stats;
     std::uint32_t m_pairCacheMask = 0;
     std::vector<std::uint64_t> m_firedEvents;

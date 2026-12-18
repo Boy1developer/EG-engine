@@ -290,6 +290,28 @@ inline bool ReadMaterialTexture(const MaterialPropertyInfo& property,
     return true;
 }
 
+// The single slot a First-aggregate read uses (slot 0 = the first slot).
+inline bool FirstTargetSlot(const SceneObject& object, const std::uint8_t slot,
+                            std::uint8_t& actualSlot)
+{
+    if (object.type == ObjectType::DirectionalLight)
+        return false;
+    if (object.type != ObjectType::Model || object.materialSlots.empty()) {
+        if (slot > 1)
+            return false;
+        actualSlot = 0;
+        return true;
+    }
+    if (slot == 0) {
+        actualSlot = 1;
+        return true;
+    }
+    if (slot - 1 >= object.materialSlots.size())
+        return false;
+    actualSlot = slot;
+    return true;
+}
+
 // Calls visit(actualSlot) for every slot a row targets: 0 is the single
 // material of a primitive or slot-less model, k is model slot k-1.
 template <typename Visit>

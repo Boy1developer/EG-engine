@@ -449,6 +449,17 @@ bool MaterialChoiceModeValid(const MaterialPropertyInfo& property, const std::ui
         static_cast<float>(value) <= property.maximum;
 }
 
+int MaterialVariantIndex(const Material& material)
+{
+    const int blend = material.surfaceType == SurfaceType::Fade
+        ? 1
+        : material.surfaceType == SurfaceType::Transparent ? 2 : 0;
+    const int cull = material.renderFace == RenderFace::Back
+        ? 1
+        : material.renderFace == RenderFace::Both ? 2 : 0;
+    return blend * 3 + cull;
+}
+
 bool IsValidMaterialTexturePath(const std::string_view path)
 {
     if (path.empty() || path.size() > kMaxMaterialTexturePathLength)

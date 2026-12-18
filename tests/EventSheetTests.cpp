@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <new>
@@ -3640,6 +3641,207 @@ void TestMaterialTweens()
     }
 }
 
+void TestMaterialTextures()
+{
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg-engine-material-textures";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "textures");
+    const auto createTexture = [&root](const std::string& name) {
+        std::ofstream file(root / "textures" / name, std::ios::binary);
+        file << "not a real image";
+    };
+    createTexture("brick.png");
+    createTexture("tile.png");
+    for (int index = 0; index < 40; ++index)
+        createTexture("many_" + std::to_string(index) + ".png");
+    eg::EventRuntimeSettings settings;
+    settings.projectRoot = root;
+
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetMaterialTexture;
+        action->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        action->objectId = cubeId;
+        action->text = "textures/brick.png";
+        const std::uint64_t markerId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* check = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(check->id);
+        condition->kind = eg::ConditionKind::MaterialTexture;
+        condition->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        condition->mode = 1;
+        condition->text = "textures/brick.png";
+        condition->objectId = cubeId;
+        eg::Action* marker = scene.Events().AddAction(check->id);
+        marker->kind = eg::ActionKind::ObjectNumber;
+        marker->objectId = markerId;
+        marker->property = eg::ObjectProperty::PositionX;
+        marker->modify = eg::ModifyOp::Add;
+        marker->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->material.albedoMap == "textures/brick.png",
+              "a texture action writes the path");
+        Check(NearlyEqual(scene.FindObject(markerId)->transform.position.x, 1.0F),
+              "the texture condition sees the swap in the same tick");
+        Check(runtime.Stats().textureSwaps == 1, "the swap is counted");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(runtime.Stats().skippedWrites >= 1,
+              "a repeated swap to the same texture is a no-op");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.albedoMap = "textures/brick.png";
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* clear = scene.Events().AddAction(event->id);
+        clear->kind = eg::ActionKind::SetMaterialTexture;
+        clear->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        clear->objectId = cubeId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->material.albedoMap.empty(),
+              "an empty texture path clears the slot");
+    }
+    {
+        const auto droppedFor = [&settings](const std::string& path) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Action* action = scene.Events().AddAction(event->id);
+            action->kind = eg::ActionKind::SetMaterialTexture;
+            action->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+            action->objectId = cubeId;
+            action->text = path;
+            eg::EventRuntime runtime;
+            runtime.Start(scene, settings);
+            return runtime.DroppedRowCount() == 1;
+        };
+        Check(droppedFor("textures/missing.png"), "a missing texture file drops the row");
+        Check(droppedFor("C:/textures/brick.png"), "a drive path drops the row");
+        Check(droppedFor("../textures/brick.png"), "a parent path drops the row");
+        Check(droppedFor("textures/brick.bmp"), "an unknown extension drops the row");
+        Check(droppedFor(std::string(1025, 'a') + ".png"), "an over-long path drops the row");
+        Check(!droppedFor("textures/brick.png"), "an existing project texture is accepted");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* first = scene.Events().AddAction(event->id);
+        first->kind = eg::ActionKind::SetMaterialTexture;
+        first->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        first->objectId = cubeId;
+        first->text = "textures/brick.png";
+        eg::Action* second = scene.Events().AddAction(event->id);
+        second->kind = eg::ActionKind::SetMaterialTexture;
+        second->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        second->objectId = cubeId;
+        second->text = "textures/tile.png";
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand texture swaps allocate nothing");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetMaterialTexture;
+        action->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        action->objectId = cubeId;
+        action->text = "textures/brick.png";
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        const std::vector<eg::MaterialPrewarmRequest>& requests = runtime.PrewarmRequests();
+        bool hasBase = false;
+        bool hasSwap = false;
+        for (const eg::MaterialPrewarmRequest& request : requests) {
+            if (request.material.albedoMap.empty())
+                hasBase = true;
+            if (request.material.albedoMap == "textures/brick.png")
+                hasSwap = true;
+        }
+        Check(hasBase && hasSwap, "the base material and the single override are prewarmed");
+        Check(!runtime.PrewarmOverflowed(), "a small sheet does not overflow the cap");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        cube->material.surfaceType = eg::SurfaceType::Opaque;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetMaterialChoice;
+        action->materialProperty = eg::MaterialPropertyIndex("surfaceType");
+        action->objectId = cubeId;
+        action->mode = 3; // Transparent
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        eg::Material fade = cube->material;
+        fade.surfaceType = eg::SurfaceType::Transparent;
+        const std::uint32_t expected =
+            (1U << static_cast<unsigned>(eg::MaterialVariantIndex(cube->material))) |
+            (1U << static_cast<unsigned>(eg::MaterialVariantIndex(fade)));
+        bool found = false;
+        for (const eg::MaterialPrewarmRequest& request : runtime.PrewarmRequests()) {
+            if (request.material == cube->material)
+                found = request.variantMask == expected;
+        }
+        Check(found, "a surface action prewarms both variants");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        cube->material.surfaceType = eg::SurfaceType::Opaque;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetMaterialNumber;
+        action->materialProperty = eg::MaterialPropertyIndex("opacity");
+        action->objectId = cubeId;
+        action->args = {"0.5"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        eg::Material promoted = cube->material;
+        promoted.surfaceType = eg::SurfaceType::Fade;
+        bool found = false;
+        for (const eg::MaterialPrewarmRequest& request : runtime.PrewarmRequests()) {
+            if (request.material == cube->material)
+                found = (request.variantMask &
+                         (1U << static_cast<unsigned>(eg::MaterialVariantIndex(promoted)))) != 0;
+        }
+        Check(found, "an opacity action prewarms the fade variant");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        for (int index = 0; index < 40; ++index) {
+            eg::Action* action = scene.Events().AddAction(event->id);
+            action->kind = eg::ActionKind::SetMaterialTexture;
+            action->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+            action->objectId = cubeId;
+            action->text = "textures/many_" + std::to_string(index) + ".png";
+        }
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        Check(runtime.PrewarmOverflowed(), "the prewarm cap reports overflow");
+        Check(runtime.PrewarmRequests().size() <= 64, "the prewarm list stays under the cap");
+    }
+    std::filesystem::remove_all(root);
+}
+
 } // namespace
 
 int main()
@@ -3675,6 +3877,7 @@ int main()
     TestMaterialConditions();
     TestMaterialWrites();
     TestMaterialTweens();
+    TestMaterialTextures();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";
