@@ -3923,10 +3923,14 @@ void TestMaterialSoak()
     };
     eg::Scene first = scene;
     eg::Scene second = scene;
+    eg::EventRuntime measured;
+    measured.Start(first, {});
     g_allocationCount = 0;
     g_countAllocations = true;
-    const eg::EventRuntimeStats firstStats = run(first);
+    for (int tick = 0; tick < 600; ++tick)
+        measured.Tick(first, 1.0F / 60.0F, eg::InputSnapshot{});
     g_countAllocations = false;
+    const eg::EventRuntimeStats firstStats = measured.Stats();
     Check(g_allocationCount == 0, "the material soak allocates nothing per tick");
     const eg::EventRuntimeStats secondStats = run(second);
     Check(firstStats.tweenUpdates == secondStats.tweenUpdates &&
