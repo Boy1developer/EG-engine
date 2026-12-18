@@ -1,4 +1,5 @@
 // Material property registry tests (see .codex/MATERIAL_CONTROL_PLAN.md).
+#include <eg/engine/MaterialKey.hpp>
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
@@ -12,10 +13,37 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <new>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
+
+namespace {
+std::size_t g_allocationCount = 0;
+bool g_countAllocations = false;
+} // namespace
+
+// Counts heap allocations for the binding-key test.
+void* operator new(const std::size_t size)
+{
+    if (g_countAllocations)
+        ++g_allocationCount;
+    if (void* pointer = std::malloc(size == 0 ? 1 : size))
+        return pointer;
+    throw std::bad_alloc();
+}
+
+void operator delete(void* pointer) noexcept
+{
+    std::free(pointer);
+}
+
+void operator delete(void* pointer, std::size_t) noexcept
+{
+    std::free(pointer);
+}
 
 namespace {
 
@@ -465,6 +493,60 @@ void TestTexturePathRules()
           "a path over the limit is invalid");
 }
 
+void TestMaterialBindingKeys()
+{
+    eg::Material base;
+    base.albedoMap = "textures/a.png";
+    base.normalMap = "textures/n.png";
+    const eg::MaterialBindingKey key = eg::ComputeMaterialBindingKey(base, 0);
+    Check(key == eg::ComputeMaterialBindingKey(base, 0), "equal materials give equal keys");
+
+    eg::Material changed = base;
+    changed.roughness = 0.9F;
+    Check(eg::ComputeMaterialBindingKey(changed, 0) == key,
+          "roughness is not in the key without separate maps");
+    changed = base;
+    changed.occlusionStrength = 0.1F;
+    Check(eg::ComputeMaterialBindingKey(changed, 0) == key,
+          "occlusion strength is never in the key");
+    changed = base;
+    changed.albedoMap = "textures/b.png";
+    Check(eg::ComputeMaterialBindingKey(changed, 0) != key, "a texture path changes the key");
+    changed = base;
+    changed.sourceFile = "materials/m.egmat";
+    Check(eg::ComputeMaterialBindingKey(changed, 0) != key, "sourceFile changes the key");
+    Check(eg::ComputeMaterialBindingKey(base, 1) != key, "the variant index changes the key");
+
+    eg::Material separate = base;
+    separate.roughnessMap = "textures/r.png";
+    const eg::MaterialBindingKey separateKey = eg::ComputeMaterialBindingKey(separate, 0);
+    separate.roughness = 0.9F;
+    Check(eg::ComputeMaterialBindingKey(separate, 0) != separateKey,
+          "roughness is in the key when separate maps are packed");
+
+    // Distribution: 100k generated materials give 100k distinct keys.
+    std::unordered_set<eg::MaterialBindingKey, eg::MaterialBindingKeyHash> keys;
+    for (int index = 0; index < 100000; ++index) {
+        eg::Material material;
+        material.roughness = static_cast<float>(index) * 0.001F;
+        material.metallic = static_cast<float>(index % 97) * 0.01F;
+        material.albedoMap = "textures/a" + std::to_string(index) + ".png";
+        material.emissive = {static_cast<float>(index % 13) * 0.1F, 0.0F, 0.0F};
+        keys.insert(eg::ComputeMaterialBindingKey(material, index % 9));
+    }
+    Check(keys.size() == 100000, "generated keys do not collide");
+
+    g_allocationCount = 0;
+    g_countAllocations = true;
+    for (int index = 0; index < 1000; ++index) {
+        const eg::MaterialBindingKey computed = eg::ComputeMaterialBindingKey(base, index % 9);
+        if (computed.high == 0 && computed.low == 0)
+            std::cerr << "unexpected zero key\n";
+    }
+    g_countAllocations = false;
+    Check(g_allocationCount == 0, "computing a binding key allocates nothing");
+}
+
 void TestValidityHelpers()
 {
     Check(eg::IsValidMaterial(eg::Material{}), "the default material is valid");
@@ -496,6 +578,7 @@ int main()
     TestRegistryLookupHelpers();
     TestChoiceValues();
     TestTexturePathRules();
+    TestMaterialBindingKeys();
     TestAccessorsRoundTrip();
     TestInsideRangeStaysValid();
     TestValidityHelpers();

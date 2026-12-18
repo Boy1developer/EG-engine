@@ -40,6 +40,11 @@ inline std::string ModelMeshKey(const std::string_view modelPath,
 
 struct RendererStats {
     std::uint32_t drawCalls = 0;
+    // Material binding cache: created bindings, reuses, and constant buffer
+    // uploads skipped because the previous draw had identical data.
+    std::uint32_t bindingCreations = 0;
+    std::uint32_t bindingHits = 0;
+    std::uint32_t constantUploadsSkipped = 0;
 };
 
 // Graphics abstraction consumed by the editor. Backend API headers stay inside

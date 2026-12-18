@@ -81,6 +81,7 @@ add_library(eg_engine_core
     src/engine/Expression.cpp
     src/engine/ObjectMetrics.cpp
     src/engine/MaterialProperties.cpp
+    src/engine/MaterialKey.cpp
     src/engine/KeyCode.cpp
     src/engine/EventRuntime.cpp
 )
