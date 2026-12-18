@@ -1036,6 +1036,9 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         objectSnapshot.objectLevel = true;
         objectSnapshot.castShadow = target.castShadow;
         objectSnapshot.receiveShadow = target.receiveShadow;
+        // The hard limit bounds the table: a row past it becomes a no-op.
+        if (m_resetSnapshots.size() >= EventSheet::MaxResetSnapshots)
+            return true;
         m_resetSnapshots.push_back(std::move(objectSnapshot));
         const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
         if (property == nullptr || property->target == MaterialTarget::Material) {
@@ -1048,6 +1051,8 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
                     m_pendingPromotions.emplace_back(compiled.object, actualSlot);
                 const Material* material = MaterialForSlot(target, actualSlot);
                 if (material == nullptr)
+                    return;
+                if (m_resetSnapshots.size() >= EventSheet::MaxResetSnapshots)
                     return;
                 MaterialResetSnapshot snapshot;
                 snapshot.material = *material;

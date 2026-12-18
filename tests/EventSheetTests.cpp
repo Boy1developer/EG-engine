@@ -3342,7 +3342,9 @@ void TestMaterialWrites()
             action->objectId = ids[static_cast<std::size_t>(next()) % ids.size()];
             action->materialProperty = static_cast<std::uint16_t>(propertyIndex + 1);
             action->slot = static_cast<std::uint8_t>(next() % 4U);
-            const std::string value = (next() % 2U) == 0 ? "0.5" : "-2";
+            static const char* const kValues[] = {"0.5", "-2", "1e30", "TimeDelta * 1e10",
+                                                  "0 - 1e30", "1 / (TimeDelta - TimeDelta)"};
+            const std::string value = kValues[next() % 6U];
             switch (property.type) {
             case eg::MaterialPropertyType::Number:
             case eg::MaterialPropertyType::Color:
@@ -3367,6 +3369,8 @@ void TestMaterialWrites()
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         for (int tick = 0; tick < 50; ++tick) {
+            if (tick == 25)
+                scene.AddObject(eg::ObjectType::Cube); // forces a recompile mid-run
             runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
             for (const eg::SceneObject& object : scene.Objects()) {
                 Check(eg::IsValidMaterial(object.material),
@@ -3842,6 +3846,108 @@ void TestMaterialTextures()
     std::filesystem::remove_all(root);
 }
 
+void TestMaterialSoak()
+{
+    eg::Scene scene;
+    for (int index = 0; index < 2000; ++index) {
+        eg::SceneObject& object = scene.AddObject(
+            index % 5 == 0 ? eg::ObjectType::Model : eg::ObjectType::Cube);
+        if (object.type == eg::ObjectType::Model)
+            object.materialSlots = {eg::Material{}, eg::Material{}};
+    }
+    std::vector<std::uint64_t> ids;
+    for (const eg::SceneObject& object : scene.Objects())
+        ids.push_back(object.id);
+    const std::span<const eg::MaterialPropertyInfo> properties = eg::MaterialProperties();
+    std::uint32_t state = 0xabcdef01U;
+    const auto next = [&state]() {
+        state = state * 1664525U + 1013904223U;
+        return state >> 8U;
+    };
+    const auto randomId = [&]() {
+        return ids[static_cast<std::size_t>(next()) % ids.size()];
+    };
+    for (int eventIndex = 0; eventIndex < 500; ++eventIndex) {
+        eg::Event* event = scene.Events().AddEvent();
+        const int actionCount = 1 + static_cast<int>(next() % 3U);
+        for (int index = 0; index < actionCount; ++index) {
+            eg::Action* action = scene.Events().AddAction(event->id);
+            action->objectId = randomId();
+            const std::size_t propertyIndex =
+                static_cast<std::size_t>(next()) % properties.size();
+            const eg::MaterialPropertyInfo& property = properties[propertyIndex];
+            action->materialProperty = static_cast<std::uint16_t>(propertyIndex + 1);
+            action->slot = static_cast<std::uint8_t>(next() % 3U);
+            switch (property.type) {
+            case eg::MaterialPropertyType::Number:
+                action->kind = next() % 2U == 0 ? eg::ActionKind::SetMaterialNumber
+                                               : eg::ActionKind::TweenMaterialNumber;
+                action->modify = static_cast<eg::ModifyOp>(next() % 5U);
+                action->args = action->kind == eg::ActionKind::SetMaterialNumber
+                    ? std::vector<std::string>{"0.5"}
+                    : std::vector<std::string>{"0.5", "0.5"};
+                break;
+            case eg::MaterialPropertyType::Color:
+                action->kind = next() % 2U == 0 ? eg::ActionKind::SetMaterialColor
+                                               : eg::ActionKind::TweenMaterialColor;
+                action->args = action->kind == eg::ActionKind::SetMaterialColor
+                    ? std::vector<std::string>{"0.5", "0.5", "0.5"}
+                    : std::vector<std::string>{"0.5", "0.5", "0.5", "0.5"};
+                break;
+            case eg::MaterialPropertyType::Choice:
+            case eg::MaterialPropertyType::Bool:
+            case eg::MaterialPropertyType::Channel:
+                action->kind = eg::ActionKind::SetMaterialChoice;
+                action->mode = static_cast<std::uint8_t>(next() % 4U);
+                break;
+            case eg::MaterialPropertyType::Texture:
+                action->kind = eg::ActionKind::SetMaterialTexture;
+                action->text = next() % 2U == 0 ? "textures/soak.png" : "";
+                break;
+            }
+        }
+        eg::Action* reset = scene.Events().AddAction(event->id);
+        reset->kind = eg::ActionKind::ResetMaterialProperty;
+        reset->objectId = randomId();
+        reset->materialProperty = next() % 2U == 0
+            ? static_cast<std::uint16_t>(0)
+            : eg::MaterialPropertyIndex("roughness");
+    }
+
+    const auto run = [](eg::Scene& target) {
+        eg::EventRuntime runtime;
+        runtime.Start(target, {});
+        for (int tick = 0; tick < 600; ++tick)
+            runtime.Tick(target, 1.0F / 60.0F, eg::InputSnapshot{});
+        return runtime.Stats();
+    };
+    eg::Scene first = scene;
+    eg::Scene second = scene;
+    g_allocationCount = 0;
+    g_countAllocations = true;
+    const eg::EventRuntimeStats firstStats = run(first);
+    g_countAllocations = false;
+    Check(g_allocationCount == 0, "the material soak allocates nothing per tick");
+    const eg::EventRuntimeStats secondStats = run(second);
+    Check(firstStats.tweenUpdates == secondStats.tweenUpdates &&
+              firstStats.materialWrites == secondStats.materialWrites &&
+              firstStats.textureSwaps == secondStats.textureSwaps,
+          "two identical soak runs produce the same counters");
+    for (std::size_t index = 0; index < first.Objects().size(); ++index) {
+        const eg::SceneObject& left = first.Objects()[index];
+        const eg::SceneObject& right = second.Objects()[index];
+        Check(left.material == right.material, "the soak is deterministic");
+        Check(left.materialSlots == right.materialSlots,
+              "the soak is deterministic per slot");
+        Check(eg::IsValidMaterial(left.material), "the soak keeps the material valid");
+        for (const eg::Material& slot : left.materialSlots)
+            Check(eg::IsValidMaterial(slot), "the soak keeps every slot valid");
+    }
+    Check(firstStats.tweenUpdates > 0, "the soak exercised tweens");
+    Check(firstStats.skippedWrites > 0, "the soak exercised no-op writes");
+    Check(firstStats.materialWrites > 0, "the soak exercised writes");
+}
+
 } // namespace
 
 int main()
@@ -3878,6 +3984,7 @@ int main()
     TestMaterialWrites();
     TestMaterialTweens();
     TestMaterialTextures();
+    TestMaterialSoak();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";
