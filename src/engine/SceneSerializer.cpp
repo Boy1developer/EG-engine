@@ -1,5 +1,6 @@
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
@@ -372,20 +373,6 @@ bool ReadFloat(const JsonValue::Object& object, const std::string_view key, floa
     return std::isfinite(result);
 }
 
-bool ValidColor(const Vec3& color)
-{
-    return std::isfinite(color.x) && std::isfinite(color.y) && std::isfinite(color.z) &&
-        color.x >= 0.0F && color.x <= 1.0F && color.y >= 0.0F && color.y <= 1.0F &&
-        color.z >= 0.0F && color.z <= 1.0F;
-}
-
-bool ValidEmissive(const Vec3& emissive)
-{
-    return std::isfinite(emissive.x) && std::isfinite(emissive.y) &&
-        std::isfinite(emissive.z) && emissive.x >= 0.0F && emissive.y >= 0.0F &&
-        emissive.z >= 0.0F;
-}
-
 const JsonValue* Find(const JsonValue::Object& object, const std::string_view key)
 {
     const auto it = object.find(key);
@@ -574,7 +561,7 @@ bool ReadMaterialObject(const JsonValue::Object& material, Material& result,
         result.roughnessChannel = static_cast<std::int8_t>(roughnessChannel);
         result.metallicChannel = static_cast<std::int8_t>(metallicChannel);
     }
-    return ValidColor(result.baseColor) && ValidEmissive(result.emissive);
+    return IsValidMaterialColor(result.baseColor) && IsValidMaterialEmissive(result.emissive);
 }
 
 bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t formatVersion)
@@ -674,7 +661,7 @@ bool ReadObject(const JsonValue& value, SceneObject& result, const std::uint64_t
                                         0.0F, 0.1F) ||
                     !ReadOptionalBool(*lightObject, "showShadowVolume",
                                        light.showShadowVolume) ||
-                    !ValidColor(light.color))
+                    !IsValidMaterialColor(light.color))
                     return false;
                 result.directionalLight = light;
             }
@@ -700,7 +687,7 @@ bool ReadHemisphereLight(const JsonValue& value, HemisphereLight& result)
         !ReadOptionalVec3(*object, "groundColor", result.groundColor) ||
         !ReadOptionalVec3(*object, "up", result.up) ||
         !ReadOptionalFloat(*object, "intensity", result.intensity, 0.0F, 8.0F) ||
-        !ValidColor(result.skyColor) || !ValidColor(result.groundColor) ||
+        !IsValidMaterialColor(result.skyColor) || !IsValidMaterialColor(result.groundColor) ||
         !std::isfinite(result.up.x) || !std::isfinite(result.up.y) ||
         !std::isfinite(result.up.z))
         return false;
@@ -940,55 +927,10 @@ bool ReadEventSheet(const JsonValue& value, EventSheet& result, std::string* err
 
 namespace {
 
-bool ValidPbrMaterial(const Material& material)
-{
-    const auto inRange = [](const float value, const float minimum, const float maximum) {
-        return std::isfinite(value) && value >= minimum && value <= maximum;
-    };
-    const auto validChannel = [](const std::int8_t channel) {
-        return channel >= -1 && channel <= 2;
-    };
-    return ValidColor(material.baseColor) && ValidEmissive(material.emissive) &&
-        ValidColor(material.specularColor) && ValidColor(material.sheenColor) &&
-        inRange(material.metallic, 0.0F, 1.0F) && inRange(material.roughness, 0.0F, 1.0F) &&
-        std::isfinite(material.normalScale) && material.normalScale >= 0.0F &&
-        inRange(material.occlusionStrength, 0.0F, 1.0F) &&
-        inRange(material.opacity, 0.0F, 1.0F) && inRange(material.alphaCutoff, 0.0F, 1.0F) &&
-        std::isfinite(material.emissionIntensity) && material.emissionIntensity >= 0.0F &&
-        inRange(material.ior, 1.0F, 4.0F) &&
-        static_cast<int>(material.surfaceType) >= 0 && static_cast<int>(material.surfaceType) <= 3 &&
-        static_cast<int>(material.renderFace) >= 0 && static_cast<int>(material.renderFace) <= 2 &&
-        static_cast<int>(material.workflow) >= 0 && static_cast<int>(material.workflow) <= 1 &&
-        static_cast<int>(material.smoothnessSource) >= 0 &&
-        static_cast<int>(material.smoothnessSource) <= 2 &&
-        validChannel(material.aoChannel) && validChannel(material.roughnessChannel) &&
-        validChannel(material.metallicChannel) && inRange(material.heightScale, 0.0F, 10.0F) &&
-        inRange(material.mainTilingU, -10000.0F, 10000.0F) &&
-        inRange(material.mainTilingV, -10000.0F, 10000.0F) &&
-        inRange(material.mainOffsetU, -10000.0F, 10000.0F) &&
-        inRange(material.mainOffsetV, -10000.0F, 10000.0F) &&
-        inRange(material.emissiveTilingU, -10000.0F, 10000.0F) &&
-        inRange(material.emissiveTilingV, -10000.0F, 10000.0F) &&
-        inRange(material.emissiveOffsetU, -10000.0F, 10000.0F) &&
-        inRange(material.emissiveOffsetV, -10000.0F, 10000.0F) &&
-        inRange(material.detailTilingU, -10000.0F, 10000.0F) &&
-        inRange(material.detailTilingV, -10000.0F, 10000.0F) &&
-        inRange(material.detailOffsetU, -10000.0F, 10000.0F) &&
-        inRange(material.detailOffsetV, -10000.0F, 10000.0F) &&
-        inRange(material.triplanarSharpness, 0.0F, 64.0F) &&
-        std::isfinite(material.detailNormalScale) && material.detailNormalScale >= 0.0F &&
-        inRange(material.clearCoat, 0.0F, 1.0F) &&
-        inRange(material.clearCoatSmoothness, 0.0F, 1.0F) &&
-        inRange(material.anisotropy, -1.0F, 1.0F) &&
-        inRange(material.anisotropyRotation, -3600.0F, 3600.0F) &&
-        inRange(material.sheenRoughness, 0.0F, 1.0F) &&
-        inRange(material.transmission, 0.0F, 1.0F) && inRange(material.thickness, 0.0F, 1000.0F);
-}
-
 bool WriteMaterialObject(std::ostringstream& stream, const Material& material,
                          const char* materialError, std::string* error)
 {
-    if (!ValidPbrMaterial(material)) {
+    if (!IsValidMaterial(material)) {
         SetError(error, materialError);
         return false;
     }
@@ -1151,7 +1093,7 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
                                       const float maximum) {
             return std::isfinite(value) && value >= minimum && value <= maximum;
         };
-        if (!ValidColor(light.color) ||
+        if (!IsValidMaterialColor(light.color) ||
             !finiteInRange(light.intensity, 0.0F, 16.0F) ||
             !finiteInRange(light.shadowStrength, 0.0F, 1.0F) ||
             !finiteInRange(light.shadowBias, 0.0F, 0.1F)) {
@@ -1322,7 +1264,7 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
             return std::isfinite(value) && value >= minimum && value <= maximum;
         };
         if (light.id == 0 || light.id == std::numeric_limits<std::uint64_t>::max() ||
-            !ValidColor(light.skyColor) || !ValidColor(light.groundColor) ||
+            !IsValidMaterialColor(light.skyColor) || !IsValidMaterialColor(light.groundColor) ||
             !std::isfinite(light.up.x) || !std::isfinite(light.up.y) ||
             !std::isfinite(light.up.z) ||
             !finiteInRange(light.intensity, 0.0F, 8.0F)) {
@@ -1547,7 +1489,7 @@ bool SerializeMaterial(const MaterialDocument& document, std::string& output,
                        std::string* error)
 {
     const Material& material = document.material;
-    if (document.name.empty() || !ValidPbrMaterial(material)) {
+    if (document.name.empty() || !IsValidMaterial(material)) {
         SetError(error, "Material document contains an invalid name or PBR value.");
         return false;
     }
@@ -1715,7 +1657,7 @@ bool DeserializeMaterial(const std::string_view input, MaterialDocument& documen
         !ReadFloat(*object, "normalScale", result.material.normalScale, 0.0F,
                    std::numeric_limits<float>::max()) ||
         !ReadFloat(*object, "occlusionStrength", result.material.occlusionStrength, 0.0F, 1.0F) ||
-        !ValidColor(result.material.baseColor) || !ValidEmissive(result.material.emissive)) {
+        !IsValidMaterialColor(result.material.baseColor) || !IsValidMaterialEmissive(result.material.emissive)) {
         SetError(error, "Material document contains invalid PBR values.");
         return false;
     }
@@ -1809,7 +1751,7 @@ bool DeserializeMaterial(const std::string_view input, MaterialDocument& documen
             ReadOptionalFloat(*extended, "sheenRoughness", result.material.sheenRoughness, 0.0F, 1.0F) &&
             ReadOptionalFloat(*extended, "transmission", result.material.transmission, 0.0F, 1.0F) &&
             ReadOptionalFloat(*extended, "thickness", result.material.thickness, 0.0F, 1000.0F);
-        if (!extendedOk || !ValidPbrMaterial(result.material)) {
+        if (!extendedOk || !IsValidMaterial(result.material)) {
             SetError(error, "Material document contains invalid extended PBR values.");
             return false;
         }
