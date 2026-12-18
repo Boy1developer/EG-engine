@@ -205,6 +205,15 @@ bool ChooseRendererBackend(const wchar_t* commandLine,
     return true;
 }
 
+// Next RAWINPUT structure in a GetRawInputBuffer batch: dwSize rounded up to
+// the header alignment (the SDK macro is not portable across SDK versions).
+RAWINPUT* NextRawInputBlock(RAWINPUT* input)
+{
+    const std::size_t aligned =
+        (input->header.dwSize + sizeof(RAWINPUTHEADER) - 1) & ~(sizeof(RAWINPUTHEADER) - 1);
+    return reinterpret_cast<RAWINPUT*>(reinterpret_cast<BYTE*>(input) + aligned);
+}
+
 void SetRawInputEnabled(const HWND window, const bool enabled)
 {
     if (enabled == g_rawInputRegistered)
@@ -288,7 +297,7 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
                         g_rawDy += mouse.lLastY;
                     }
                 }
-                input = NEXTRAWINPUTBLOCK(input);
+                input = NextRawInputBlock(input);
             }
         }
         DefWindowProcW(window, message, wParam, lParam);
