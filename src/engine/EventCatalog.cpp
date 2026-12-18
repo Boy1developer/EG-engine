@@ -75,6 +75,12 @@ constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
 });
 static_assert(kKeyCodeNames.size() == static_cast<std::size_t>(KeyCode::Count),
               "every KeyCode needs exactly one stable name");
+// Must stay in the same order as MouseCode.hpp.
+constexpr auto kMouseButtonNames = std::to_array<std::string_view>({
+    "None", "Left", "Right", "Middle", "X1", "X2",
+});
+static_assert(kMouseButtonNames.size() == static_cast<std::size_t>(MouseButton::Count),
+              "every MouseButton needs exactly one stable name");
 
 constexpr std::array<EventCatalogItem, 0> kNoItems{};
 
@@ -89,6 +95,7 @@ std::string_view ToString(const ObjectProperty property)
 std::string_view ToString(const ConditionKind kind) { return NameOf(kind, kConditionKindNames); }
 std::string_view ToString(const ActionKind kind) { return NameOf(kind, kActionKindNames); }
 std::string_view ToString(const KeyCode key) { return NameOf(key, kKeyCodeNames); }
+std::string_view ToString(const MouseButton button) { return NameOf(button, kMouseButtonNames); }
 
 std::optional<CompareOp> CompareOpFromString(const std::string_view name)
 {
@@ -118,6 +125,11 @@ std::optional<ActionKind> ActionKindFromString(const std::string_view name)
 std::optional<KeyCode> KeyCodeFromString(const std::string_view name)
 {
     return EnumFromName<KeyCode>(name, kKeyCodeNames);
+}
+
+std::optional<MouseButton> MouseButtonFromString(const std::string_view name)
+{
+    return EnumFromName<MouseButton>(name, kMouseButtonNames);
 }
 
 std::size_t ActionArgumentCount(const ActionKind kind)

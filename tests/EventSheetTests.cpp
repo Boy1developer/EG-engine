@@ -879,6 +879,21 @@ void TestInputLatch()
               eg::ToString(eg::KeyCode::LeftShift) == "LeftShift",
           "key names are stable");
 
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::MouseButton::Count); ++index) {
+        const auto button = static_cast<eg::MouseButton>(index);
+        Check(eg::MouseButtonFromString(eg::ToString(button)) == button,
+              "every mouse button round trips through its stable name");
+    }
+    Check(eg::ToString(eg::MouseButton::Left) == "Left" &&
+              eg::ToString(eg::MouseButton::X2) == "X2",
+          "mouse button names are stable");
+    Check(eg::MouseButtonMask(eg::MouseButton::None) == 0 &&
+              eg::MouseButtonMask(eg::MouseButton::Left) == 1 &&
+              eg::MouseButtonMask(eg::MouseButton::X2) == 16,
+          "button masks use bit (button - 1)");
+    Check(std::is_trivially_copyable_v<eg::MouseSnapshot>,
+          "the mouse snapshot stays trivially copyable");
+
     const auto keyIndex = static_cast<std::size_t>(eg::KeyCode::W);
     eg::InputLatch latch;
     eg::InputSnapshot frame;
@@ -948,6 +963,110 @@ void TestInputLatch()
     const eg::InputSnapshot lateRelease = many.ConsumeForTick();
     Check(lateRelease.releasedEdge.test(keyIndex),
           "a release survives a frame with no ticks");
+}
+
+void TestMouseLatch()
+{
+    const std::uint8_t left = eg::MouseButtonMask(eg::MouseButton::Left);
+    const std::uint8_t right = eg::MouseButtonMask(eg::MouseButton::Right);
+
+    eg::InputLatch latch;
+    eg::InputSnapshot frame;
+    frame.mouse.down = left;
+    latch.BeginFrame(frame);
+    const eg::InputSnapshot firstTick = latch.ConsumeForTick();
+    Check(firstTick.mouse.down == left && firstTick.mouse.pressedEdge == left,
+          "the first tick sees the mouse press edge");
+    const eg::InputSnapshot secondTick = latch.ConsumeForTick();
+    Check(secondTick.mouse.down == left && secondTick.mouse.pressedEdge == 0,
+          "later ticks keep the mouse level but not the edge");
+
+    latch.BeginFrame(frame);
+    Check(latch.ConsumeForTick().mouse.pressedEdge == 0,
+          "a held mouse button does not repeat its press edge");
+
+    // Motion and wheel are delivered once even with eight ticks in a frame.
+    frame.mouse.deltaX = 10.0F;
+    frame.mouse.deltaY = -4.0F;
+    frame.mouse.wheel = 1.0F;
+    latch.BeginFrame(frame);
+    float totalDeltaX = 0.0F;
+    float totalDeltaY = 0.0F;
+    float totalWheel = 0.0F;
+    for (int tick = 0; tick < 8; ++tick) {
+        const eg::InputSnapshot tickInput = latch.ConsumeForTick();
+        totalDeltaX += tickInput.mouse.deltaX;
+        totalDeltaY += tickInput.mouse.deltaY;
+        totalWheel += tickInput.mouse.wheel;
+    }
+    Check(NearlyEqual(totalDeltaX, 10.0F) && NearlyEqual(totalDeltaY, -4.0F) &&
+              NearlyEqual(totalWheel, 1.0F),
+          "motion and wheel are delivered once per frame, not once per tick");
+
+    // A frame with no ticks keeps its motion for the next one.
+    eg::InputLatch noTick;
+    eg::InputSnapshot moved;
+    moved.mouse.deltaX = 7.0F;
+    noTick.BeginFrame(moved);
+    noTick.BeginFrame(eg::InputSnapshot{});
+    Check(NearlyEqual(noTick.ConsumeForTick().mouse.deltaX, 7.0F),
+          "motion survives frames with zero ticks");
+    Check(NearlyEqual(noTick.ConsumeForTick().mouse.deltaX, 0.0F),
+          "the motion is delivered once");
+
+    eg::InputLatch clamped;
+    eg::InputSnapshot huge;
+    huge.mouse.deltaX = 1e9F;
+    huge.mouse.wheel = -1e9F;
+    clamped.BeginFrame(huge);
+    const eg::InputSnapshot clampedTick = clamped.ConsumeForTick();
+    Check(NearlyEqual(clampedTick.mouse.deltaX, eg::kMaxMouseDeltaPerFrame) &&
+              NearlyEqual(clampedTick.mouse.wheel, -eg::kMaxMouseWheelPerFrame),
+          "huge motion and wheel values are clamped");
+
+    eg::InputLatch nonFinite;
+    eg::InputSnapshot bad;
+    bad.mouse.deltaX = std::numeric_limits<float>::quiet_NaN();
+    bad.mouse.wheel = std::numeric_limits<float>::infinity();
+    bad.mouse.x = std::numeric_limits<float>::quiet_NaN();
+    nonFinite.BeginFrame(bad);
+    const eg::InputSnapshot badTick = nonFinite.ConsumeForTick();
+    Check(badTick.mouse.deltaX == 0.0F && badTick.mouse.wheel == 0.0F &&
+              badTick.mouse.x == 0.0F,
+          "non-finite mouse values become zero");
+
+    eg::InputLatch tapLatch;
+    eg::InputSnapshot tap;
+    tap.mouse.pressedEdge = left;
+    tap.mouse.releasedEdge = left;
+    tapLatch.BeginFrame(tap);
+    const eg::InputSnapshot tapTick = tapLatch.ConsumeForTick();
+    Check(tapTick.mouse.pressedEdge == left && tapTick.mouse.releasedEdge == left,
+          "a mouse tap that went down and up inside one frame is delivered");
+
+    eg::InputLatch released;
+    eg::InputSnapshot held;
+    held.mouse.down = static_cast<std::uint8_t>(left | right);
+    released.BeginFrame(held);
+    released.ConsumeForTick();
+    released.ReleaseAll();
+    const eg::InputSnapshot cleared = released.ConsumeForTick();
+    Check(cleared.mouse.down == 0 &&
+              cleared.mouse.releasedEdge == static_cast<std::uint8_t>(left | right) &&
+              cleared.mouse.pressedEdge == 0,
+          "release-all drops held buttons and reports their release");
+    // The buttons are still physically held after focus returns: no press.
+    released.BeginFrame(held);
+    const eg::InputSnapshot stillHeld = released.ConsumeForTick();
+    Check(stillHeld.mouse.down == 0 && stillHeld.mouse.pressedEdge == 0,
+          "held buttons after release-all do not fabricate a press edge");
+    released.BeginFrame(eg::InputSnapshot{});
+    released.ConsumeForTick();
+    released.BeginFrame(held);
+    const eg::InputSnapshot pressedAgain = released.ConsumeForTick();
+    Check(pressedAgain.mouse.down == static_cast<std::uint8_t>(left | right) &&
+              pressedAgain.mouse.pressedEdge == static_cast<std::uint8_t>(left | right),
+          "a real press works again after the buttons were released");
 }
 
 struct EventFixture {
@@ -3970,6 +4089,7 @@ int main()
     TestObjectMetrics();
     TestRotationProperties();
     TestInputLatch();
+    TestMouseLatch();
     TestEventRuntime();
     TestAngleActions();
     TestAngleConditions();
