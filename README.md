@@ -10,7 +10,7 @@ A 3D game engine and scene editor for Windows, written in C++20. Early prototype
 ![Status](https://img.shields.io/badge/status-early%20prototype-orange)
 ![Language](https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 
 </div>
 
@@ -222,4 +222,4 @@ Mostafa Fathy (EG dev), independent developer.
 
 ## License
 
-[MIT](LICENSE)
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0)
