@@ -72,6 +72,10 @@ public:
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
+    // Per-frame Win32 counters from the host (raw input and cursor calls);
+    // shown in the viewport stats overlay and expected to stay 0 when idle.
+    void SetMouseDebugCounters(std::uint64_t rawEvents, std::uint64_t rawBatches,
+                               std::uint64_t cursorCalls);
     // Cursor mode the OS should apply this frame (from CursorLockPolicy).
     eg::CursorMode WantedCursorMode() const { return m_cursorLockDecision.effective; }
     // True while a native file dialog is queued (the host releases the cursor
@@ -210,6 +214,13 @@ private:
     // An image picked for the event picker's texture field, waiting for the
     // next Events draw to be handed over.
     std::optional<std::string> m_pendingEventTexturePath;
+    // This frame's cursor decision; effective doubles as the previous one
+    // for the next frame (discardNextDelta on a change).
+    eg::CursorLockDecision m_cursorLockDecision;
+    // Per-frame Win32 counters from the host.
+    std::uint64_t m_debugRawEvents = 0;
+    std::uint64_t m_debugRawBatches = 0;
+    std::uint64_t m_debugCursorCalls = 0;
     EventSheetPanel m_eventSheetPanel;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first

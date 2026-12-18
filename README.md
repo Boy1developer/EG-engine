@@ -213,6 +213,14 @@ discards them.
   "Mouse -> Events" badge, the Play row has a **Mouse to events** toggle,
   and holding `Alt` gives the editor mouse back temporarily.
 
+  Cursor rows: the **Set cursor mode** action (Normal / Hidden / Locked) and
+  the **Cursor is locked** condition. While locked the cursor is clipped in
+  place (it returns exactly where it was on release), the game reads raw,
+  unaccelerated device movement - `MouseDX` / `MouseDY` are device counts,
+  not pixels, so scale them in the sheet - and `Alt`, Pause, Stop, a file
+  dialog or losing focus always release it. The viewport shows
+  "Cursor locked - hold Alt to release" while the game holds the lock.
+
   Invalid math is caught while you type it: `sqrt(-1)`, `tan(90)`, `1/0` or
   `1e30*1e30` are errors and cannot be added, and expressions that are only
   *sometimes* invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) get an amber warning.

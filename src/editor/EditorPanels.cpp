@@ -1308,6 +1308,15 @@ void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
     m_rawMouseDeltaY += deltaY;
 }
 
+void EditorPanels::SetMouseDebugCounters(const std::uint64_t rawEvents,
+                                         const std::uint64_t rawBatches,
+                                         const std::uint64_t cursorCalls)
+{
+    m_debugRawEvents = rawEvents;
+    m_debugRawBatches = rawBatches;
+    m_debugCursorCalls = cursorCalls;
+}
+
 void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                         eg::render::IRenderer& renderer)
 {
@@ -1352,12 +1361,25 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                 m_eventRuntime.Sheet().usesMouse() && m_playViewportHovered &&
                 !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
                 !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+            mouseContext.locked = m_cursorLockDecision.lockedByGame;
+            mouseContext.rayFromCenter = m_cursorLockDecision.lockedByGame;
             mouseContext.rayValid = m_playRayValid;
             for (std::size_t axis = 0; axis < 3; ++axis) {
                 mouseContext.rayOrigin[axis] = m_playRayOrigin[axis];
                 mouseContext.rayDirection[axis] = m_playRayDirection[axis];
             }
             frameInput.mouse = eg::editor::SampleMouse(mouseContext);
+            if (m_cursorLockDecision.discardNextDelta) {
+                // The cursor jumped because the mode changed: drop that delta.
+                frameInput.mouse.deltaX = 0.0F;
+                frameInput.mouse.deltaY = 0.0F;
+            } else if (m_cursorLockDecision.effective == eg::CursorMode::Locked) {
+                // The clipped cursor cannot move; use the raw device delta.
+                frameInput.mouse.deltaX = std::clamp(m_rawMouseDeltaX,
+                    -eg::kMaxMouseDeltaPerFrame, eg::kMaxMouseDeltaPerFrame);
+                frameInput.mouse.deltaY = std::clamp(m_rawMouseDeltaY,
+                    -eg::kMaxMouseDeltaPerFrame, eg::kMaxMouseDeltaPerFrame);
+            }
             m_playMouseHeld |= frameInput.mouse.pressedEdge;
             m_playMouseHeld &=
                 static_cast<std::uint8_t>(~frameInput.mouse.releasedEdge);
@@ -1376,6 +1398,19 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                                                      static_cast<float>(fixedDelta),
                                                      m_inputLatch.ConsumeForTick());
                              });
+    // Cursor decision once per frame: the events ask, the policy decides.
+    {
+        eg::CursorLockInputs lockInputs;
+        lockInputs.requested = m_eventRuntime.RequestedCursorMode();
+        lockInputs.playing = m_runtimeSession.IsPlaying();
+        lockInputs.paused = m_runtimeSession.IsPaused();
+        lockInputs.windowFocused = !inputIo.AppFocusLost;
+        lockInputs.altHeld = inputIo.KeyAlt;
+        lockInputs.blockedByUi = anyPopupOpen || inputIo.WantTextInput;
+        lockInputs.cameraFlying = m_camera.IsFlying();
+        m_cursorLockDecision =
+            eg::ResolveCursorLock(lockInputs, m_cursorLockDecision.effective);
+    }
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
@@ -1449,6 +1484,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     }
     if (m_importDialog.ConsumeApplyRequest())
         ApplyModelImport(scene);
+    // Raw mouse delta is collected for the whole frame (events and camera);
+    // clear it here so it cannot pile up when the viewport is not drawn.
+    m_rawMouseDeltaX = 0.0F;
+    m_rawMouseDeltaY = 0.0F;
 }
 
 void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer)
@@ -2543,6 +2582,9 @@ void EditorPanels::DrawEventSheet(Scene& scene)
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 eg::render::IRenderer& renderer)
 {
+    // Decided in Draw (after the ticks): the ray comes from the center and
+    // the editor mouse is suspended while the game holds the lock.
+    const bool lockedByGame = m_cursorLockDecision.lockedByGame;
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
     // Directional lights have no meaningful scale: while any light object
@@ -2739,8 +2781,6 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 m_selectedObjectIds.clear();
             }
         }
-        m_rawMouseDeltaX = 0.0F;
-        m_rawMouseDeltaY = 0.0F;
 
         viewport.UpdateCameraState(m_camera, size.x, size.y);
         // Remember the rectangle and the ray for the event sampling above
@@ -2752,9 +2792,16 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_playViewportHovered = viewportHovered;
         Vec3 playRayOrigin{};
         Vec3 playRayDirection{};
+        const float rayScreenX = lockedByGame
+            ? viewportPosition.x + size.x * 0.5F
+            : io.MousePos.x;
+        const float rayScreenY = lockedByGame
+            ? viewportPosition.y + size.y * 0.5F
+            : io.MousePos.y;
         m_playRayValid = m_runtimeSession.IsPlaying() &&
-            m_eventRuntime.Sheet().usesMouse() &&
-            viewport.MakeRay(io.MousePos.x, io.MousePos.y, viewportPosition.x,
+            (m_eventRuntime.Sheet().mouse.objectPick ||
+             m_eventRuntime.Sheet().mouse.ground) &&
+            viewport.MakeRay(rayScreenX, rayScreenY, viewportPosition.x,
                              viewportPosition.y, size.x, size.y, playRayOrigin,
                              playRayDirection);
         m_playRayOrigin[0] = playRayOrigin.x;
@@ -2815,13 +2862,21 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (m_showViewportStats) {
             const ImGuiIO& statsIo = ImGui::GetIO();
             const eg::render::RendererStats stats = renderer.Stats();
-            char overlay[160]{};
+            const eg::EventRuntimeStats& eventStats = m_eventRuntime.Stats();
+            char overlay[400]{};
             const FrameTimeSummary timing = m_frameTimeProfiler.Summary();
             std::snprintf(overlay, sizeof(overlay),
-                "%.1f FPS | frame %.2f ms (avg %.2f / p95 %.2f) | objects %zu | draws %u | %s",
+                "%.1f FPS | frame %.2f ms (avg %.2f / p95 %.2f) | objects %zu | draws %u | %s | "
+                "mouse tests %llu broad %llu frames %llu | raw %llu batches %llu cursor %llu",
                 statsIo.Framerate, statsIo.DeltaTime * 1000.0F, timing.averageMilliseconds,
                 timing.p95Milliseconds, scene.Objects().size(), stats.drawCalls,
-                renderer.ActiveBackend());
+                renderer.ActiveBackend(),
+                static_cast<unsigned long long>(eventStats.mousePickTests),
+                static_cast<unsigned long long>(eventStats.mousePickBroadReject),
+                static_cast<unsigned long long>(eventStats.mousePickFrames),
+                static_cast<unsigned long long>(m_debugRawEvents),
+                static_cast<unsigned long long>(m_debugRawBatches),
+                static_cast<unsigned long long>(m_debugCursorCalls));
             const ImVec2 textPosition(viewportPosition.x + 10.0F, viewportPosition.y + 10.0F);
             const ImVec2 textSize = ImGui::CalcTextSize(overlay);
             drawList->AddRectFilled({textPosition.x - 5.0F, textPosition.y - 3.0F},
@@ -2838,6 +2893,16 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 {badgePosition.x + badgeSize.x + 5.0F, badgePosition.y + badgeSize.y + 3.0F},
                 IM_COL32(12, 14, 18, 190), 3.0F);
             drawList->AddText(badgePosition, IM_COL32(235, 240, 245, 255), badge);
+        }
+        if (lockedByGame) {
+            constexpr const char* badge = "Cursor locked - hold Alt to release";
+            const ImVec2 badgeSize = ImGui::CalcTextSize(badge);
+            const ImVec2 badgePosition(viewportPosition.x + size.x - badgeSize.x - 18.0F,
+                                       viewportPosition.y + 32.0F);
+            drawList->AddRectFilled({badgePosition.x - 5.0F, badgePosition.y - 3.0F},
+                {badgePosition.x + badgeSize.x + 5.0F, badgePosition.y + badgeSize.y + 3.0F},
+                IM_COL32(12, 14, 18, 190), 3.0F);
+            drawList->AddText(badgePosition, IM_COL32(255, 214, 64, 255), badge);
         }
         // Directional light markers: a disc with short rays plus a whisker
         // along the travel direction, drawn in screen space only (no scene

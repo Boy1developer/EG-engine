@@ -5,8 +5,10 @@
 
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/MouseCode.hpp>
 #include <eg/render/DiligentRenderer.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cwchar>
 
@@ -14,9 +16,18 @@ namespace {
 
 constexpr int kIconResourceId = 101;
 eg::render::DiligentRenderer* g_renderer = nullptr;
-eg::editor::EditorPanels* g_editor = nullptr;
-bool g_cursorCaptured = false;
+// Cursor state shared with the window procedure (see ApplyCursorMode).
+eg::CursorMode g_cursorMode = eg::CursorMode::Normal;
+bool g_windowFocused = true;
 bool g_windowMinimized = false;
+bool g_rawInputRegistered = false;
+POINT g_lockPoint{};
+std::int32_t g_rawDx = 0;
+std::int32_t g_rawDy = 0;
+// Per-frame debug counters (reset by the main loop after they are shown).
+std::uint64_t g_rawEventsThisFrame = 0;
+std::uint64_t g_rawBatchCalls = 0;
+std::uint64_t g_win32CursorCalls = 0;
 
 void ApplyEditorTheme()
 {
@@ -194,23 +205,94 @@ bool ChooseRendererBackend(const wchar_t* commandLine,
     return true;
 }
 
+void SetRawInputEnabled(const HWND window, const bool enabled)
+{
+    if (enabled == g_rawInputRegistered)
+        return;
+    RAWINPUTDEVICE device{};
+    device.usUsagePage = 0x01;
+    device.usUsage = 0x02;
+    device.dwFlags = enabled ? 0U : RIDEV_REMOVE;
+    device.hwndTarget = enabled ? window : nullptr;
+    if (RegisterRawInputDevices(&device, 1, sizeof(device)))
+        g_rawInputRegistered = enabled;
+}
+
+// Puts the one pixel clip back on the lock point (DPI or display change).
+void ReclipCursor()
+{
+    if (g_cursorMode != eg::CursorMode::Locked)
+        return;
+    const RECT clip{g_lockPoint.x, g_lockPoint.y, g_lockPoint.x + 1, g_lockPoint.y + 1};
+    ClipCursor(&clip);
+}
+
+// Applies a cursor mode. Win32 is only touched when the mode changes; the
+// cursor is clipped to one pixel (so it cannot move and comes back exactly
+// where it was) and hidden through WM_SETCURSOR while locked or hidden.
+void ApplyCursorMode(const HWND window, const eg::CursorMode wanted)
+{
+    if (wanted == g_cursorMode)
+        return; // steady state: no Win32 calls
+    g_cursorMode = wanted;
+    ++g_win32CursorCalls;
+    if (ImGui::GetCurrentContext() != nullptr) {
+        ImGuiIO& io = ImGui::GetIO();
+        if (wanted == eg::CursorMode::Normal)
+            io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+        else
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    }
+    switch (wanted) {
+    case eg::CursorMode::Locked:
+        SetRawInputEnabled(window, true);
+        GetCursorPos(&g_lockPoint);
+        ReclipCursor();
+        break;
+    case eg::CursorMode::Hidden:
+        SetRawInputEnabled(window, false);
+        ClipCursor(nullptr);
+        break;
+    default:
+        SetRawInputEnabled(window, false);
+        ClipCursor(nullptr);
+        break;
+    }
+}
+
 LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    if (message == WM_INPUT && g_editor != nullptr) {
-        UINT size = 0;
-        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, nullptr, &size,
-                            sizeof(RAWINPUTHEADER)) == 0 && size > 0) {
-            alignas(RAWINPUT) BYTE buffer[sizeof(RAWINPUT) + sizeof(RAWMOUSE)]{};
-            if (size <= sizeof(buffer) &&
-                GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, buffer, &size,
-                                sizeof(RAWINPUTHEADER)) == size) {
-                const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer);
-                if (raw->header.dwType == RIM_TYPEMOUSE && g_cursorCaptured)
-                    g_editor->AddRawMouseDelta(static_cast<float>(raw->data.mouse.lLastX),
-                                               static_cast<float>(raw->data.mouse.lLastY));
+    if (message == WM_INPUT) {
+        // The flag check comes first: in Normal/Hidden mode a WM_INPUT costs
+        // no syscall (raw input is only registered while locked).
+        if (g_cursorMode != eg::CursorMode::Locked)
+            return DefWindowProcW(window, message, wParam, lParam);
+        // Batched drain: a high polling-rate mouse sends many events per
+        // frame. Fixed stack buffer, no heap allocation.
+        alignas(RAWINPUT) BYTE buffer[16 * sizeof(RAWINPUT) + 8 * sizeof(RAWINPUTHEADER)]{};
+        UINT size = sizeof(buffer);
+        const UINT count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(buffer), &size,
+                                            sizeof(RAWINPUTHEADER));
+        if (count != static_cast<UINT>(-1)) {
+            ++g_rawBatchCalls;
+            RAWINPUT* input = reinterpret_cast<RAWINPUT*>(buffer);
+            for (UINT index = 0; index < count; ++index) {
+                ++g_rawEventsThisFrame;
+                if (input->header.dwType == RIM_TYPEMOUSE) {
+                    const RAWMOUSE& mouse = input->data.mouse;
+                    // Absolute devices (Remote Desktop, VMs, tablets) report
+                    // a position, not a delta: ignore them and fall back to
+                    // the ImGui delta.
+                    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+                        g_rawDx += mouse.lLastX;
+                        g_rawDy += mouse.lLastY;
+                    }
+                }
+                input = NEXTRAWINPUTBLOCK(input);
             }
         }
-        return DefWindowProcW(window, message, wParam, lParam);
+        DefWindowProcW(window, message, wParam, lParam);
+        return 0;
     }
 
     if (g_renderer != nullptr) {
@@ -220,15 +302,37 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
     }
 
     switch (message) {
+    case WM_SETCURSOR:
+        // Cooperates with the ImGui backend: it leaves the cursor alone when
+        // ImGuiConfigFlags_NoMouseCursorChange is set (our Locked/Hidden).
+        if (LOWORD(lParam) == HTCLIENT &&
+            (g_cursorMode == eg::CursorMode::Locked ||
+             g_cursorMode == eg::CursorMode::Hidden)) {
+            SetCursor(nullptr);
+            return TRUE;
+        }
+        break;
     case WM_KILLFOCUS:
-        if (g_cursorCaptured) {
-            g_cursorCaptured = false;
-            ClipCursor(nullptr);
-            while (ShowCursor(TRUE) < 0) {}
+    case WM_CAPTURECHANGED:
+    case WM_ENTERSIZEMOVE:
+        if (message == WM_KILLFOCUS)
+            g_windowFocused = false;
+        ApplyCursorMode(window, eg::CursorMode::Normal);
+        break;
+    case WM_SETFOCUS:
+        // No auto relock: the policy asks again on a later frame.
+        g_windowFocused = true;
+        break;
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            g_windowFocused = false;
+            ApplyCursorMode(window, eg::CursorMode::Normal);
         }
         break;
     case WM_SIZE: {
         g_windowMinimized = wParam == SIZE_MINIMIZED;
+        if (g_windowMinimized)
+            ApplyCursorMode(window, eg::CursorMode::Normal);
         if (g_renderer != nullptr && !g_windowMinimized) {
             const UINT width = static_cast<UINT>(LOWORD(lParam));
             const UINT height = static_cast<UINT>(HIWORD(lParam));
@@ -245,6 +349,7 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         const UINT dpi = HIWORD(wParam);
         if (ImGui::GetCurrentContext() != nullptr)
             ImGui::GetIO().FontGlobalScale = static_cast<float>(dpi) / 96.0F;
+        ReclipCursor();
         return 0;
     }
     case WM_DISPLAYCHANGE:
@@ -255,39 +360,22 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
                 g_renderer->Resize(static_cast<UINT>(client.right),
                                    static_cast<UINT>(client.bottom));
         }
+        ReclipCursor();
         return 0;
     case WM_SYSCOMMAND:
         if ((wParam & 0xfff0U) == SC_KEYMENU)
             return 0;
         break;
     case WM_DESTROY:
+        // Never rely on the OS to release the clip after a crash; the normal
+        // path releases here and again at shutdown.
+        ApplyCursorMode(window, eg::CursorMode::Normal);
         PostQuitMessage(0);
         return 0;
     default:
         break;
     }
     return DefWindowProcW(window, message, wParam, lParam);
-}
-
-void UpdateMouseCapture(HWND window, bool captureMouse)
-{
-    if (captureMouse == g_cursorCaptured)
-        return;
-    g_cursorCaptured = captureMouse;
-    if (captureMouse) {
-        RECT client{};
-        GetClientRect(window, &client);
-        POINT topLeft{client.left, client.top};
-        POINT bottomRight{client.right, client.bottom};
-        ClientToScreen(window, &topLeft);
-        ClientToScreen(window, &bottomRight);
-        const RECT clip{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-        ClipCursor(&clip);
-        while (ShowCursor(FALSE) >= 0) {}
-    } else {
-        ClipCursor(nullptr);
-        while (ShowCursor(TRUE) < 0) {}
-    }
 }
 
 } // namespace
@@ -368,20 +456,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     ApplyEditorTheme();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
-    RAWINPUTDEVICE rawMouse{};
-    rawMouse.usUsagePage = 0x01;
-    rawMouse.usUsage = 0x02;
-    rawMouse.dwFlags = 0;
-    rawMouse.hwndTarget = window;
-    RegisterRawInputDevices(&rawMouse, 1, sizeof(rawMouse));
-
     ShowWindow(window, showCommand);
     UpdateWindow(window);
 
     eg::Scene scene;
     eg::editor::EditorPanels editor;
     eg::editor::SceneViewportRenderer viewport;
-    g_editor = &editor;
     MSG message{};
     bool running = true;
     while (running) {
@@ -400,22 +480,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             continue;
         }
 
+        // Raw input (only while the cursor is locked) becomes one float delta
+        // per frame, clamped like the latch does.
+        editor.AddRawMouseDelta(
+            (std::clamp)(static_cast<float>(g_rawDx), -eg::kMaxMouseDeltaPerFrame,
+                         eg::kMaxMouseDeltaPerFrame),
+            (std::clamp)(static_cast<float>(g_rawDy), -eg::kMaxMouseDeltaPerFrame,
+                         eg::kMaxMouseDeltaPerFrame));
+        g_rawDx = 0;
+        g_rawDy = 0;
+        editor.SetMouseDebugCounters(g_rawEventsThisFrame, g_rawBatchCalls,
+                                     g_win32CursorCalls);
+        g_rawEventsThisFrame = 0;
+        g_rawBatchCalls = 0;
+        g_win32CursorCalls = 0;
+
         // File dialogs are modal; run queued actions between completed ImGui frames.
+        // The cursor is released before a dialog so it is usable there.
+        if (editor.HasPendingFileDialog())
+            ApplyCursorMode(window, eg::CursorMode::Normal);
         editor.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(window), scene, renderer);
         renderer.BeginFrame();
         renderer.BeginUiFrame();
         editor.Draw(scene, viewport, renderer);
-        UpdateMouseCapture(window, editor.IsCameraCapturingMouse());
+        ApplyCursorMode(window, g_windowFocused ? editor.WantedCursorMode()
+                                                : eg::CursorMode::Normal);
         renderer.EndFrame();
     }
 
-    g_editor = nullptr;
     g_renderer = nullptr;
-    if (g_cursorCaptured) {
-        ClipCursor(nullptr);
-        while (ShowCursor(TRUE) < 0) {}
-        g_cursorCaptured = false;
-    }
+    ApplyCursorMode(window, eg::CursorMode::Normal);
     renderer.Shutdown();
     DestroyWindow(window);
     UnregisterClassW(className, instance);
