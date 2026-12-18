@@ -1,11 +1,13 @@
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/EventInputMap.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
 #include <eg/editor/RecentScenes.hpp>
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
 #include <eg/engine/FixedTimestep.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/ProjectCopy.hpp>
 #include <eg/engine/ProjectPaths.hpp>
@@ -27,6 +29,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -447,8 +450,8 @@ void TestModelObjects()
     std::string encoded;
     std::string error;
     Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
-    Check(encoded.find("\"version\": 9") != std::string::npos,
-          "model data is written as scene format version 9");
+    Check(encoded.find("\"version\": 10") != std::string::npos,
+          "model data is written as scene format version 10");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
     const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
@@ -460,7 +463,7 @@ void TestModelObjects()
           loadedInstance->templateId == crateTemplate &&
           loaded.Templates().size() == 3 &&
           loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
-          "model objects, slots, masters and links round-trip through version 9");
+          "model objects, slots, masters and links round-trip through version 10");
 
     const std::filesystem::path fixture =
         std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
@@ -490,6 +493,40 @@ void TestWorldMatrix()
     DirectX::XMStoreFloat3(&transformedX, worldX);
     Check(!NearlyEqual(transformedX.y, 0.0F) && !NearlyEqual(transformedX.z, 0.0F),
           "the shared world matrix consistently composes all three Euler rotations");
+
+    const eg::Mat3 rotation = eg::RotationMatrix(transform.rotation);
+    const DirectX::XMMATRIX reference = DirectX::XMMatrixRotationRollPitchYaw(
+        DirectX::XMConvertToRadians(transform.rotation.x),
+        DirectX::XMConvertToRadians(transform.rotation.y),
+        DirectX::XMConvertToRadians(transform.rotation.z));
+    DirectX::XMFLOAT4X4 referenceValues{};
+    DirectX::XMStoreFloat4x4(&referenceValues, reference);
+    bool rotationMatches = true;
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            rotationMatches = rotationMatches &&
+                NearlyEqual(rotation.m[row][column], referenceValues.m[row][column]);
+        }
+    }
+    Check(rotationMatches,
+          "the core rotation matrix matches DirectXMath's Euler order exactly");
+}
+
+void TestEventInputMap()
+{
+    for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
+        const auto key = static_cast<eg::KeyCode>(index);
+        if (key == eg::KeyCode::None)
+            continue;
+        const ImGuiKey imguiKey = eg::editor::ToImGuiKey(key);
+        Check(imguiKey != ImGuiKey_None, "every engine key maps to an editor key");
+        Check(eg::editor::ToKeyCode(imguiKey) == key,
+              "the editor key maps back to the engine key");
+    }
+    Check(eg::editor::ToImGuiKey(eg::KeyCode::None) == ImGuiKey_None,
+          "None maps to no editor key");
+    Check(eg::editor::ToKeyCode(ImGuiKey_None) == eg::KeyCode::None,
+          "an unmapped editor key is None");
 }
 
 void TestViewportGroundIntersection()
@@ -540,10 +577,14 @@ void TestModelBoundsAndPicking()
     cube.transform.scale = {2.0F, 2.0F, 2.0F};
     eg::Vec3 center{};
     float radius = 0.0F;
-    Check(eg::editor::WorldBounds(cube, nullptr, center, radius) &&
-          NearlyEqual(center.x, 10.0F) && NearlyEqual(center.y, 0.0F) &&
+    const bool worldBoundsOk = eg::editor::WorldBounds(cube, nullptr, center, radius);
+    const std::string worldBoundsMessage =
+        "world bounds account for object position and scale (center " +
+        std::to_string(center.x) + ", " + std::to_string(center.y) + ", " +
+        std::to_string(center.z) + "; radius " + std::to_string(radius) + ")";
+    Check(worldBoundsOk && NearlyEqual(center.x, 10.0F) && NearlyEqual(center.y, 0.0F) &&
           std::abs(radius - 1.7320508F) < 1.0e-4F,
-          "world bounds account for object position and scale");
+          worldBoundsMessage);
 
     eg::editor::EditorCamera camera;
     eg::editor::SceneViewportRenderer viewport;
@@ -923,8 +964,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 9") != std::string::npos,
-          "library masters and links are written as scene format version 9");
+    Check(encoded.find("\"version\": 10") != std::string::npos,
+          "library masters and links are written as scene format version 10");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -1452,9 +1493,9 @@ void TestLights()
         // The same bytes labeled version 7 load with defaults for the new
         // fields (flags on, no hemisphere lights).
         std::string asVersion7 = encoded;
-        const std::string_view version9 = "\"version\": 9";
-        if (const std::size_t at = asVersion7.find(version9); at != std::string::npos)
-            asVersion7.replace(at, version9.size(), "\"version\": 7");
+        const std::string_view currentVersion = "\"version\": 10";
+        if (const std::size_t at = asVersion7.find(currentVersion); at != std::string::npos)
+            asVersion7.replace(at, currentVersion.size(), "\"version\": 7");
         eg::Scene legacy;
         Check(eg::DeserializeScene(asVersion7, legacy, &error),
               "version 7 documents still load: " + error);
@@ -1470,7 +1511,7 @@ void TestLights()
         scene.AddObject(eg::ObjectType::Cube);
         eg::editor::EditorHistory history;
         const eg::editor::SceneSnapshot before = {scene.Objects(),
-                                                  scene.HemisphereLights()};
+                                                  scene.HemisphereLights(), scene.Events()};
         const std::uint64_t lightId = scene.AddDirectionalLight();
         const std::uint64_t hemiId = scene.AddHemisphereLight();
         if (eg::HemisphereLight* hemi = scene.FindHemisphereLight(hemiId))
@@ -1808,9 +1849,9 @@ void TestProjectSystem()
     std::string legacySceneText;
     Check(eg::SerializeScene(legacyScene, legacySceneText, &error),
           "the legacy scene serializes: " + error);
-    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 9");
+    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 10");
     Check(legacyVersionTag != std::string::npos, "the legacy scene has a version tag");
-    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 9").size(),
+    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 10").size(),
                             "\"version\": 8");
     {
         std::ofstream sceneFile(legacyDir / "scenes" / "Main.egscene", std::ios::binary);
@@ -1836,11 +1877,11 @@ void TestProjectSystem()
     std::filesystem::remove_all(legacyDir, ignored);
     std::filesystem::remove_all(projectDir, ignored);
 
-    // Scene format v9 (Phase 2): current scenes write version 9, while a
-    // version 8 document loads unchanged and re-saves to v9 with identical
-    // content. The serializer stores paths verbatim; resolving them against
-    // the project root instead of the scene file lands with the editor
-    // wiring in Phase 3.
+    // Scene format v10: current scenes write version 10, while a version 8
+    // document loads unchanged and re-saves to v10 with identical content.
+    // The serializer stores paths verbatim; resolving them against the
+    // project root instead of the scene file is done by project-aware
+    // callers.
     eg::Scene versionSource;
     const std::uint64_t cubeId = versionSource.AddObject(eg::ObjectType::Cube).id;
     eg::SceneObject* cube = versionSource.FindObject(cubeId);
@@ -1852,16 +1893,16 @@ void TestProjectSystem()
     sun->directionalLight.intensity = 2.5F;
     sun->castShadow = false;
 
-    std::string versionNine;
-    Check(eg::SerializeScene(versionSource, versionNine, &error),
-          "scene serializes for the version 9 test: " + error);
-    Check(versionNine.find("\"version\": 9") != std::string::npos,
-          "scenes are written as format version 9");
+    std::string versionTen;
+    Check(eg::SerializeScene(versionSource, versionTen, &error),
+          "scene serializes for the version 10 test: " + error);
+    Check(versionTen.find("\"version\": 10") != std::string::npos,
+          "scenes are written as format version 10");
 
-    std::string versionEight = versionNine;
-    const std::size_t versionTag = versionEight.find("\"version\": 9");
-    Check(versionTag != std::string::npos, "the version 9 tag is present to forge a v8 twin");
-    versionEight.replace(versionTag, std::string("\"version\": 9").size(), "\"version\": 8");
+    std::string versionEight = versionTen;
+    const std::size_t versionTag = versionEight.find("\"version\": 10");
+    Check(versionTag != std::string::npos, "the version 10 tag is present to forge a v8 twin");
+    versionEight.replace(versionTag, std::string("\"version\": 10").size(), "\"version\": 8");
 
     eg::Scene fromLegacy;
     Check(eg::DeserializeScene(versionEight, fromLegacy, &error),
@@ -1869,14 +1910,14 @@ void TestProjectSystem()
     std::string resaved;
     Check(eg::SerializeScene(fromLegacy, resaved, &error),
           "a legacy scene re-saves cleanly: " + error);
-    Check(resaved.find("\"version\": 9") != std::string::npos,
-          "legacy scenes are rewritten as version 9 on save");
-    Check(resaved == versionNine,
+    Check(resaved.find("\"version\": 10") != std::string::npos,
+          "legacy scenes are rewritten as version 10 on save");
+    Check(resaved == versionTen,
           "legacy load then save reproduces the original document exactly");
 
     eg::Scene reloaded;
     Check(eg::DeserializeScene(resaved, reloaded, &error),
-          "the rewritten version 9 scene loads again: " + error);
+          "the rewritten version 10 scene loads again: " + error);
     Check(reloaded.Objects().size() == 2 && reloaded.Templates().size() == 1,
           "the rewritten scene keeps its objects, light and library master");
     const eg::SceneObject& roundTrippedCube = reloaded.Objects()[0];
@@ -1891,8 +1932,8 @@ void TestProjectSystem()
 
     // Phase 3 engine operations: scene-version peeking, project creation,
     // folder copying for Save As, and legacy path rebasing.
-    Check(eg::PeekSceneFormatVersion(versionNine) == std::optional<std::uint64_t>{9},
-          "the current scene version peeks as 9");
+    Check(eg::PeekSceneFormatVersion(versionTen) == std::optional<std::uint64_t>{10},
+          "the current scene version peeks as 10");
     Check(eg::PeekSceneFormatVersion(versionEight) == std::optional<std::uint64_t>{8},
           "a legacy scene version peeks as 8");
     Check(!eg::PeekSceneFormatVersion("not json").has_value(), "garbage has no scene version");
@@ -2189,6 +2230,7 @@ int main()
     TestModelObjects();
     TestLights();
     TestWorldMatrix();
+    TestEventInputMap();
     TestViewportGroundIntersection();
     TestModelBoundsAndPicking();
     TestImageLoading();
@@ -2247,18 +2289,18 @@ int main()
     Check(NearlyEqual(scene.FindObject(secondId)->transform.position.x, after.position.x),
           "redo restores the edited transform");
 
-    const eg::editor::SceneSnapshot beforeDelete = {scene.Objects(), {}};
+    const eg::editor::SceneSnapshot beforeDelete = {scene.Objects(), {}, scene.Events()};
     Check(scene.RemoveObject(secondId), "snapshot history test deletes an object");
-    const eg::editor::SceneSnapshot afterDelete = {scene.Objects(), {}};
+    const eg::editor::SceneSnapshot afterDelete = {scene.Objects(), {}, scene.Events()};
     history.PushSceneSnapshot(beforeDelete, afterDelete);
     Check(history.Undo(scene), "scene snapshot history undoes object deletion");
     Check(scene.FindObject(secondId) != nullptr, "undo restores deleted object identity");
     Check(history.Redo(scene), "scene snapshot history redoes object deletion");
     Check(scene.FindObject(secondId) == nullptr, "redo reapplies object deletion");
 
-    const eg::editor::SceneSnapshot beforeCreate = {scene.Objects(), {}};
+    const eg::editor::SceneSnapshot beforeCreate = {scene.Objects(), {}, scene.Events()};
     const std::uint64_t createdId = scene.AddObject(eg::ObjectType::Sphere).id;
-    history.PushSceneSnapshot(beforeCreate, {scene.Objects(), {}});
+    history.PushSceneSnapshot(beforeCreate, {scene.Objects(), {}, scene.Events()});
     Check(history.Undo(scene), "scene snapshot history undoes object creation");
     Check(scene.FindObject(createdId) == nullptr, "undo removes the created object");
     Check(history.Redo(scene), "scene snapshot history redoes object creation");
@@ -2300,9 +2342,11 @@ int main()
     eg::Scene libraryScene;
     eg::editor::EditorHistory libraryHistory;
     const std::uint64_t libraryTemplateId = libraryScene.FindOrCreateTemplate(eg::ObjectType::Cube);
-    const eg::editor::SceneSnapshot beforeInstance = {libraryScene.Objects(), {}};
+    const eg::editor::SceneSnapshot beforeInstance = {libraryScene.Objects(), {},
+                                                      libraryScene.Events()};
     const std::uint64_t instanceId = libraryScene.Instantiate(libraryTemplateId);
-    libraryHistory.PushSceneSnapshot(beforeInstance, {libraryScene.Objects(), {}});
+    libraryHistory.PushSceneSnapshot(beforeInstance, {libraryScene.Objects(), {},
+                                                      libraryScene.Events()});
     Check(libraryHistory.Undo(libraryScene) && libraryScene.FindObject(instanceId) == nullptr,
           "snapshot undo removes a created library instance");
     Check(libraryScene.FindTemplate(libraryTemplateId) != nullptr,

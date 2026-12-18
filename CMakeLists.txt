@@ -1,13 +1,35 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(EGEngine VERSION 0.1.0 LANGUAGES CXX)
+project(EGEngine VERSION 0.1.1 LANGUAGES CXX)
 enable_language(C)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "EG Engine currently requires Windows; the editor and Diligent backends are mandatory.")
+    message(STATUS "EG Engine: the editor requires Windows; building the portable engine and tests only.")
 endif()
 
 include(CTest)
+
+# Short commit stamped into the editor title so downloaded artifacts are
+# identifiable at a glance.
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE EG_ENGINE_BUILD_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT EG_ENGINE_BUILD_COMMIT)
+    set(EG_ENGINE_BUILD_COMMIT "unknown")
+else()
+    execute_process(
+        COMMAND git status --porcelain
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE EG_ENGINE_GIT_STATUS
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(EG_ENGINE_GIT_STATUS)
+        string(APPEND EG_ENGINE_BUILD_COMMIT "-dirty")
+    endif()
+endif()
 
 set(EG_ENGINE_AR "" CACHE FILEPATH "Optional archiver executable, such as Zig's ar wrapper")
 set(EG_ENGINE_RANLIB "" CACHE FILEPATH "Optional archive indexer, such as Zig's ranlib wrapper")
@@ -51,6 +73,15 @@ add_library(eg_engine_core
     src/engine/Project.cpp
     src/engine/ProjectSerializer.cpp
     src/engine/ProjectCopy.cpp
+    src/engine/EventSheet.cpp
+    src/engine/EventCatalog.cpp
+    src/engine/EventAnalysis.cpp
+    src/engine/CollisionMath.cpp
+    src/engine/CollisionMesh.cpp
+    src/engine/Expression.cpp
+    src/engine/ObjectMetrics.cpp
+    src/engine/KeyCode.cpp
+    src/engine/EventRuntime.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -64,6 +95,7 @@ if(BUILD_TESTING)
         tests/SceneSmokeTests.cpp
         src/editor/EditorCamera.cpp
         src/editor/EditorHistory.cpp
+        src/editor/EventInputMap.cpp
         src/editor/SceneViewportRenderer.cpp
     )
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_engine_core eg_renderer_interface)
@@ -75,6 +107,41 @@ if(BUILD_TESTING)
         EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_smoke_tests)
     add_test(NAME eg_engine_smoke_tests COMMAND eg_engine_smoke_tests)
+
+    add_executable(eg_engine_event_tests
+        tests/EventSheetTests.cpp
+        src/editor/EditorHistory.cpp
+    )
+    target_link_libraries(eg_engine_event_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_event_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_event_tests)
+    add_test(NAME eg_engine_event_tests COMMAND eg_engine_event_tests)
+
+    add_executable(eg_engine_angle_tests
+        tests/AngleMathTests.cpp
+    )
+    target_link_libraries(eg_engine_angle_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_angle_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_angle_tests)
+    add_test(NAME eg_engine_angle_tests COMMAND eg_engine_angle_tests)
+
+    add_executable(eg_engine_math_safety_tests
+        tests/MathSafetyTests.cpp
+    )
+    target_link_libraries(eg_engine_math_safety_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_math_safety_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_math_safety_tests)
+    add_test(NAME eg_engine_math_safety_tests COMMAND eg_engine_math_safety_tests)
+
+    add_executable(eg_engine_collision_tests
+        tests/CollisionTests.cpp
+    )
+    target_link_libraries(eg_engine_collision_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_collision_tests PRIVATE include)
+    target_compile_definitions(eg_engine_collision_tests PRIVATE
+        EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
+    eg_engine_enable_strict_warnings(eg_engine_collision_tests)
+    add_test(NAME eg_engine_collision_tests COMMAND eg_engine_collision_tests)
 endif()
 
 include(FetchContent)
@@ -105,6 +172,7 @@ add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
 target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 target_link_libraries(eg_engine_core PRIVATE ufbx)
 
+if(WIN32)
 set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
 set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
 set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
@@ -130,6 +198,7 @@ FetchContent_Declare(
 # Keep its normal /O2 optimization while building the renderer for the baseline x64 instruction set.
 set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "" CACHE STRING
     "Additional Diligent MSVC Release options (AVX2 is disabled for CPU compatibility)" FORCE)
+endif()
 
 FetchContent_Declare(
     imgui
@@ -174,18 +243,33 @@ add_library(imgui ALIAS eg_imgui)
 if(BUILD_TESTING)
     # SceneViewportRenderer.cpp (used by smoke tests) needs ImGui/ImGuizmo.
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_imgui imguizmo)
+    if(NOT WIN32)
+        # DirectXMath includes <sal.h>, which only the Windows SDK provides.
+        target_include_directories(eg_engine_smoke_tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
+        # Its SSE intrinsics path produces wrong matrix results under GCC,
+        # so the portable test build uses the scalar reference path.
+        target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
+    endif()
 endif()
+if(WIN32)
 FetchContent_MakeAvailable(DiligentEngine)
 
 add_library(eg_editor_panels STATIC
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
+    src/editor/EventInputMap.cpp
+    src/editor/EventIcons.cpp
+    src/editor/EventPickerDialog.cpp
+    src/editor/EventSheetPanel.cpp
     src/editor/ModelCache.cpp
     src/editor/ModelImportDialog.cpp
     src/editor/SceneViewportRenderer.cpp
 )
 target_include_directories(eg_editor_panels PUBLIC include)
+target_compile_definitions(eg_editor_panels PRIVATE
+    EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
 target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
 eg_engine_enable_strict_warnings(eg_editor_panels)
 
@@ -278,3 +362,5 @@ endif()
 if(NOT EG_ENGINE_SHADER_FILES)
     message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")
 endif()
+endif() # WIN32: editor, Diligent renderer and the Windows-only tests.
+

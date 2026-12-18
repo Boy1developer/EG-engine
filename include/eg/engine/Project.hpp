@@ -16,7 +16,7 @@ inline constexpr std::uint32_t kCurrentProjectFormatVersion = 2;
 
 // Engine version stamped into new manifests. Matches project(VERSION) in
 // CMakeLists.txt; bump both together.
-inline constexpr std::string_view kEngineVersion = "0.1.0";
+inline constexpr std::string_view kEngineVersion = "0.1.1";
 
 // One scene stored inside a project file: a unique display name and the
 // complete scene document. The document is the same JSON text a standalone

@@ -1,5 +1,10 @@
+#ifndef EG_ENGINE_BUILD_COMMIT
+#define EG_ENGINE_BUILD_COMMIT "unknown"
+#endif
+
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/EditorInputGuards.hpp>
+#include <eg/editor/EventInputMap.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/ProjectCopy.hpp>
@@ -43,6 +48,40 @@ constexpr FileDialogFilter kMaterialFilters[] = {
 constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
+
+// Adapters for the event runtime: model bounds come from the editor cache and
+// runtime diagnostics go to the Console panel.
+bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum, Vec3& maximum)
+{
+    return static_cast<const ModelCache*>(context)->BoundsFor(object, minimum, maximum);
+}
+
+const CollisionMesh* RuntimeCollisionMesh(void* context, const SceneObject& object)
+{
+    return static_cast<ModelCache*>(context)->CollisionFor(object);
+}
+
+void RuntimeLogSink(void* context, const EventLogEntry& entry)
+{
+    auto& messages = *static_cast<std::deque<std::string>*>(context);
+    if (entry.kind == EventLogKind::DroppedRow) {
+        messages.push_back("Event row " + std::to_string(entry.rowId) +
+                           " not run (invalid expression)");
+        return;
+    }
+    const char* reason = "unsupported write";
+    switch (entry.kind) {
+    case EventLogKind::DivideByZero: reason = "divide by zero"; break;
+    case EventLogKind::NonFiniteResult: reason = "invalid math result"; break;
+    case EventLogKind::UnsupportedWrite: reason = "unsupported write"; break;
+    case EventLogKind::InvalidCondition: reason = "invalid condition value"; break;
+    case EventLogKind::InvalidWrite: reason = "invalid size or scale"; break;
+    case EventLogKind::OutOfRange: reason = "value out of range"; break;
+    case EventLogKind::DroppedRow: break; // handled above
+    default: break;
+    }
+    messages.push_back("Event row " + std::to_string(entry.rowId) + " skipped (" + reason + ")");
+}
 
 // Whether directional light objects appear in the Objects list. Flip to
 // hide their rows (lights stay editable from the Add Light window and the
@@ -266,7 +305,7 @@ private:
 // the whole scene state from one place.
 SceneSnapshot CaptureSceneSnapshot(const Scene& scene)
 {
-    return {scene.Objects(), scene.HemisphereLights()};
+    return {scene.Objects(), scene.HemisphereLights(), scene.Events()};
 }
 
 // Keyboard-editable numeric field: click and type a value (Enter or losing
@@ -618,21 +657,41 @@ void EditorPanels::DrawUnsavedChangesPrompt()
     }
 }
 
-bool EditorPanels::IsSceneDirty(const Scene& scene) const
+bool EditorPanels::IsSceneDirty(const Scene& scene)
 {
     if (!m_hasSavedScene)
         return false;
-    std::string current;
-    std::string saved;
-    if (!SerializeScene(scene, current) || !SerializeScene(m_savedScene, saved))
-        return false;
-    return current != saved;
+    // Serializing two scenes every frame is wasteful. Recheck only when the
+    // user interacted, the object list changed shape, or the history moved;
+    // otherwise reuse the cached answer. Any scene edit needs one of those.
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool interacted = io.MouseDelta.x != 0.0F || io.MouseDelta.y != 0.0F ||
+        io.MouseDown[0] || io.MouseDown[1] || io.MouseWheel != 0.0F ||
+        ImGui::IsAnyItemActive();
+    const bool stateChanged = scene.StructureRevision() != m_dirtyCacheStructureRevision ||
+        m_history.Cursor() != m_dirtyCacheHistoryCursor ||
+        m_history.Size() != m_dirtyCacheHistoryCount;
+    if (!m_dirtyCacheValid || interacted || stateChanged) {
+        if (m_savedSceneText.empty() && !SerializeScene(m_savedScene, m_savedSceneText))
+            return false;
+        std::string current;
+        if (!SerializeScene(scene, current))
+            return false;
+        m_dirtyCacheResult = current != m_savedSceneText;
+        m_dirtyCacheValid = true;
+        m_dirtyCacheStructureRevision = scene.StructureRevision();
+        m_dirtyCacheHistoryCursor = m_history.Cursor();
+        m_dirtyCacheHistoryCount = m_history.Size();
+    }
+    return m_dirtyCacheResult;
 }
 
 void EditorPanels::NoteSceneSaved(const Scene& scene)
 {
     m_savedScene = scene;
     m_hasSavedScene = true;
+    m_savedSceneText.clear();
+    m_dirtyCacheValid = false;
 }
 
 bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
@@ -812,8 +871,13 @@ void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
 void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
                                    eg::render::IRenderer& renderer)
 {
-    if (m_runtimeSession.IsPlaying())
+    if (m_runtimeSession.IsPlaying()) {
         m_runtimeSession.Stop();
+        m_eventRuntime.Stop();
+        m_inputLatch.ReleaseAll();
+    }
+    m_eventSheetPanel.Reset();
+    m_dirtyCacheValid = false;
     m_selectedObjectId = 0;
     m_selectedObjectIds.clear();
     m_propertyEditActive = false;
@@ -1120,6 +1184,9 @@ void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const boo
 {
     std::string title =
         m_hasProject ? ("EG Engine - " + m_project.DisplayName()) : "EG Engine";
+    title += " [";
+    title += EG_ENGINE_BUILD_COMMIT;
+    title += "]";
     if (dirty)
         title += " *";
     if (title == m_lastWindowTitle)
@@ -1244,7 +1311,24 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene);
     DrawUnsavedChangesPrompt();
-    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime, [](Scene&, double) {});
+    const ImGuiIO& inputIo = ImGui::GetIO();
+    const bool anyPopupOpen = ImGui::IsPopupOpen(
+        nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool samplingInput = m_runtimeSession.IsPlaying() &&
+        !m_runtimeSession.IsPaused() && !inputIo.WantTextInput && !inputIo.AppFocusLost &&
+        !anyPopupOpen;
+    if (samplingInput)
+        m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
+    else if (m_runtimeSession.IsPlaying())
+        m_inputLatch.ReleaseAll(); // no stuck keys while unfocused, typing or in a dialog
+    m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
+                                 m_centerView == CenterView::Events);
+    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
+                             [this](Scene& runtimeScene, double fixedDelta) {
+                                 m_eventRuntime.Tick(runtimeScene,
+                                                     static_cast<float>(fixedDelta),
+                                                     m_inputLatch.ConsumeForTick());
+                             });
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
@@ -1282,7 +1366,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::SameLine(0.0F, 0.0F);
     ImGui::BeginChild("ScenePanelHost", ImVec2(sceneWidth, sceneHeight),
                       ImGuiChildFlags_Borders);
-    DrawViewport(frameScene, viewport, renderer);
+    if (m_centerView == CenterView::Events)
+        DrawEventSheet(frameScene);
+    else
+        DrawViewport(frameScene, viewport, renderer);
     ImGui::EndChild();
     ImGui::SameLine(0.0F, 0.0F);
     m_propertiesPanelWidth = std::clamp(m_propertiesPanelWidth -
@@ -1321,6 +1408,10 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
 {
     ImGuiIO& io = ImGui::GetIO();
     EnsureRecentProjectsLoaded();
+    constexpr float kToggleWidth = 72.0F;
+    constexpr float kAddLightWidth = 96.0F;
+    const float toolbarSpacing = ImGui::GetStyle().ItemSpacing.x;
+    const float rightButtonsWidth = kAddLightWidth + kToggleWidth * 2.0F + toolbarSpacing * 2.0F;
     const bool command = io.KeyCtrl || io.KeySuper;
     const bool shortcutAllowed = !m_runtimeSession.IsPlaying() && !io.WantTextInput &&
         !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !m_addLightPopupOpen;
@@ -1478,6 +1569,18 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
             m_runtimeSession.Start(scene);
+            m_inputLatch.ReleaseAll();
+            EventRuntimeSettings runtimeSettings;
+            runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
+            runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
+            runtimeSettings.logSink = RuntimeLogSink;
+            runtimeSettings.logContext = &m_consoleMessages;
+            m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
+            if (m_eventRuntime.DroppedRowCount() > 0) {
+                m_consoleMessages.push_back(
+                    std::to_string(m_eventRuntime.DroppedRowCount()) +
+                    " rows will not run because of invalid expressions");
+            }
             SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
@@ -1486,6 +1589,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             toolbar.Place(76.0F);
             if (ImGui::Button("Resume")) {
                 m_runtimeSession.Resume();
+                m_inputLatch.ReleaseAll();
                 SetStatus("Runtime resumed");
             }
             toolbar.Record();
@@ -1493,6 +1597,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             toolbar.Place(68.0F);
             if (ImGui::Button("Pause")) {
                 m_runtimeSession.Pause();
+                m_inputLatch.ReleaseAll();
                 SetStatus("Runtime paused");
             }
             toolbar.Record();
@@ -1500,6 +1605,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(60.0F);
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
+            m_eventRuntime.Stop();
+            m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
         }
         toolbar.Record();
@@ -1528,18 +1635,55 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             statusText += m_status;
         }
         if (!statusText.empty()) {
-            const float statusWidth = ImGui::CalcTextSize(statusText.c_str()).x;
-            toolbar.Place(statusWidth);
-            ImGui::TextDisabled("%s", statusText.c_str());
+            // Keep the status clear of the right-aligned buttons: ellipsis-
+            // truncate it to the space left before them.
+            const float rightGroupStart =
+                ImGui::GetWindowContentRegionMax().x - rightButtonsWidth;
+            const float available = rightGroupStart - ImGui::GetCursorPosX() -
+                ImGui::GetStyle().ItemSpacing.x * 2.0F;
+            std::string shown = statusText;
+            if (ImGui::CalcTextSize(shown.c_str()).x > available) {
+                while (!shown.empty() &&
+                       ImGui::CalcTextSize((shown + "...").c_str()).x > available) {
+                    shown.pop_back();
+                    while (!shown.empty() &&
+                           (static_cast<unsigned char>(shown.back()) & 0xc0U) == 0x80U)
+                        shown.pop_back(); // keep UTF-8 sequences whole
+                }
+                shown += "...";
+            }
+            if (!shown.empty() && available > 0.0F &&
+                ImGui::CalcTextSize(shown.c_str()).x <= available) {
+                toolbar.Place(ImGui::CalcTextSize(shown.c_str()).x);
+                ImGui::TextDisabled("%s", shown.c_str());
+            }
         }
     }
     // Add Light sits at the far right of the toolbar row, past the status.
+    // Events/Scene toggles sit just to its left.
     {
-        constexpr float addLightWidth = 96.0F;
         ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - addLightWidth);
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - kAddLightWidth -
+                             toolbarSpacing - kToggleWidth * 2.0F - toolbarSpacing);
+        const auto toggle = [this](const char* label, const CenterView view) {
+            const bool active = m_centerView == view;
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(label, ImVec2(kToggleWidth, 0.0F)) && !active)
+                SwitchCenterView(view);
+            if (active)
+                ImGui::PopStyleColor();
+        };
+        toggle("Events", CenterView::Events);
+        ImGui::SameLine();
+        toggle("Scene", CenterView::Scene);
+    }
+    {
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - kAddLightWidth);
         ImGui::BeginDisabled(m_runtimeSession.IsPlaying());
-        if (ImGui::Button("Add Light", ImVec2(addLightWidth, 0.0F))) {
+        if (ImGui::Button("Add Light", ImVec2(kAddLightWidth, 0.0F))) {
             m_addLightPopupRequested = true;
             m_chooseLightOpen = false;
             m_pendingLightKind = PendingLightKind::None;
@@ -1557,8 +1701,10 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
     if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
         if (io.KeyShift) m_history.Redo(scene);
         else m_history.Undo(scene);
+        m_eventSheetPanel.Reset();
     } else if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Y)) {
         m_history.Redo(scene);
+        m_eventSheetPanel.Reset();
     }
     if (scene.FindObject(m_selectedObjectId) == nullptr) {
         m_selectedObjectId = 0;
@@ -2284,6 +2430,49 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     SetStatus("Imported model '" + importedName + "'");
 }
 
+void EditorPanels::SwitchCenterView(const CenterView view)
+{
+    if (m_centerView == view)
+        return;
+    m_centerView = view;
+    if (view == CenterView::Events) {
+        // Drop viewport drag state and any latched keys; camera, selection
+        // and gizmo mode stay.
+        m_boxSelecting = false;
+        m_boxSelectionAdditive = false;
+        m_gizmoWasUsing = false;
+        m_inputLatch.ReleaseAll();
+    }
+}
+
+void EditorPanels::DrawEventSheet(Scene& scene)
+{
+    ImGui::BeginChild("EventSheetPanel", ImVec2(0.0F, 0.0F));
+    const bool readOnly = m_runtimeSession.IsPlaying();
+    if (readOnly)
+        ImGui::TextDisabled("Event sheet is read-only while playing");
+    if (scene.Events().events.empty()) {
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        const char* label = "Add your first event";
+        const ImVec2 labelSize = ImGui::CalcTextSize(label);
+        ImGui::SetCursorPos(ImVec2((available.x - labelSize.x) * 0.5F,
+                                  (available.y - labelSize.y) * 0.5F));
+        ImGui::BeginDisabled(readOnly);
+        if (ImGui::Button(label)) {
+            const EventSheet before = scene.Events();
+            scene.Events().AddEvent();
+            m_history.PushEventSheetEdit(before, scene.Events());
+        }
+        ImGui::EndDisabled();
+    } else {
+        const EventSheetPanelOutput output =
+            m_eventSheetPanel.Draw(scene, {readOnly, &m_eventRuntime.FiredEvents()});
+        if (output.changed)
+            m_history.PushEventSheetEdit(output.before, output.after);
+    }
+    ImGui::EndChild();
+}
+
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 eg::render::IRenderer& renderer)
 {
@@ -2303,8 +2492,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         return std::any_of(m_selectedObjectIds.begin(), m_selectedObjectIds.end(),
                            isDirectional);
     }();
-    if (selectionHasDirectionalLight &&
-        (m_gizmoMode == GizmoMode::Scale || m_gizmoMode == GizmoMode::Universal))
+    if (selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
         m_gizmoMode = GizmoMode::Translate;
     ToolbarFlow tools;
     const auto toolButton = [this, &tools](const char* label, const GizmoMode mode) {
@@ -2320,8 +2508,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
     toolButton("E Rotate", GizmoMode::Rotate);
     ImGui::BeginDisabled(selectionHasDirectionalLight);
     toolButton("R Scale", GizmoMode::Scale);
-    toolButton("T Universal", GizmoMode::Universal);
     ImGui::EndDisabled();
+    toolButton("T Universal", GizmoMode::Universal);
     if (selectionHasDirectionalLight &&
         ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("Scale is unavailable while a directional light is selected");
@@ -2685,8 +2873,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
                                                            : GizmoMode::Scale;
             if (ImGui::IsKeyPressed(ImGuiKey_T))
-                m_gizmoMode = selectionHasDirectionalLight ? GizmoMode::Translate
-                                                           : GizmoMode::Universal;
+                m_gizmoMode = GizmoMode::Universal;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_L, false)) m_localSpace = !m_localSpace;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
@@ -2696,7 +2883,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
                 if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)
                     operation = ImGuizmo::SCALE;
-                if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Universal)
+                if (m_gizmoMode == GizmoMode::Universal)
                     operation = ImGuizmo::UNIVERSAL;
                 ImGuizmo::SetGizmoSizeClipSpace(m_gizmoSettings.screenSize);
                 const bool usingGizmo = ImGuizmo::IsUsing();
@@ -2716,6 +2903,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     m_gizmoSettings.rotateSnapDegrees, m_gizmoSettings.scaleSnap);
                 const bool gizmoStillUsing = ImGuizmo::IsUsing();
                 if (gizmoStillUsing || transformChanged) {
+                    // The runtime caches bounds and collision pairs by
+                    // transform stamp; an external edit must invalidate them
+                    // or the event sheet keeps seeing the old transform.
+                    if (m_runtimeSession.IsPlaying())
+                        m_eventRuntime.InvalidateTransforms();
                     const Transform primaryBefore = [&]() {
                         for (const TransformState& state : m_gizmoBefore)
                             if (state.objectId == selected->id) return state.transform;
@@ -2991,6 +3183,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         }
         ImGui::EndTable();
     }
+    if (editCommitted && m_runtimeSession.IsPlaying())
+        m_eventRuntime.InvalidateTransforms();
     if (object->type != ObjectType::DirectionalLight) {
         ImGui::Checkbox("Cast Shadow", &object->castShadow);
         editActivated |= ImGui::IsItemActivated();

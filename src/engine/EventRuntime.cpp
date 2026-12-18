@@ -1,0 +1,1314 @@
+#include <eg/engine/EventRuntime.hpp>
+
+#include <eg/engine/AngleMath.hpp>
+#include <eg/engine/EventCatalog.hpp>
+#include <eg/engine/EventNumeric.hpp>
+#include <eg/engine/MaterialQuery.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace eg {
+
+struct TickContext {
+    Scene* scene = nullptr;
+    DerivedCache* derived = nullptr;
+    BoundsProvider bounds;
+    const InputSnapshot* input = nullptr;
+    ExpressionEnvironment environment;
+};
+
+namespace {
+
+constexpr std::uint32_t kMeshPairBudget = 256;
+
+std::size_t KeyIndex(const KeyCode key)
+{
+    return static_cast<std::size_t>(key);
+}
+
+std::uint32_t FindObjectIndex(const Scene& scene, const std::uint64_t id)
+{
+    if (id == 0)
+        return kNoObjectIndex;
+    const std::vector<SceneObject>& objects = scene.Objects();
+    for (std::size_t index = 0; index < objects.size(); ++index) {
+        if (objects[index].id == id)
+            return static_cast<std::uint32_t>(index);
+    }
+    return kNoObjectIndex;
+}
+
+std::uint64_t ResolveObjectName(const Scene& scene, const std::string_view name)
+{
+    std::uint64_t foundId = 0;
+    std::size_t matches = 0;
+    for (const SceneObject& object : scene.Objects()) {
+        if (object.name == name) {
+            foundId = object.id;
+            ++matches;
+        }
+    }
+    return matches == 1 ? foundId : 0;
+}
+
+bool ReadObjectValue(TickContext& context, const std::uint32_t index,
+                     const ObjectProperty property, float& result)
+{
+    if (index == kNoObjectIndex || index >= context.scene->Objects().size())
+        return false;
+    const SceneObject& object = context.scene->Objects()[index];
+    const DerivedObject& derived = context.derived->Get(index, object, context.bounds);
+    switch (property) {
+    case ObjectProperty::CenterX: result = derived.center.x; return derived.valid;
+    case ObjectProperty::CenterY: result = derived.center.y; return derived.valid;
+    case ObjectProperty::CenterZ: result = derived.center.z; return derived.valid;
+    case ObjectProperty::BoundsLeft: result = derived.minimum.x; return derived.valid;
+    case ObjectProperty::BoundsRight: result = derived.maximum.x; return derived.valid;
+    case ObjectProperty::BoundsBottom: result = derived.minimum.y; return derived.valid;
+    case ObjectProperty::BoundsTop: result = derived.maximum.y; return derived.valid;
+    case ObjectProperty::BoundsBack: result = derived.minimum.z; return derived.valid;
+    case ObjectProperty::BoundsFront: result = derived.maximum.z; return derived.valid;
+    case ObjectProperty::BoundsCenterX: result = derived.center.x; return derived.valid;
+    case ObjectProperty::BoundsCenterY: result = derived.center.y; return derived.valid;
+    case ObjectProperty::BoundsCenterZ: result = derived.center.z; return derived.valid;
+    default: break;
+    }
+    return ReadObjectProperty(object, property, context.bounds, result);
+}
+
+float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectProperty property)
+{
+    auto& tick = *static_cast<TickContext*>(context);
+    float result = 0.0F;
+    // An undefined property reads as NaN, never as 0: a condition on it must
+    // not accidentally pass and an action must skip it.
+    return ReadObjectValue(tick, static_cast<std::uint32_t>(object), property, result)
+        ? result
+        : QuietNaN();
+}
+
+bool CompareValues(const float left, const float right, const CompareOp op)
+{
+    return Compare(left, op, right);
+}
+
+bool FiniteVec3(const Vec3& value)
+{
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+} // namespace
+
+void EventRuntime::Start(const Scene& scene, const EventRuntimeSettings& settings)
+{
+    m_settings = settings;
+    m_elapsed = 0.0;
+    m_tickCount = 0;
+    m_randomState = settings.randomSeed;
+    m_running = true;
+    Compile(scene);
+}
+
+void EventRuntime::Stop()
+{
+    m_running = false;
+    m_sheet = CompiledSheet{};
+    m_derived.Reset(0);
+    m_logged.clear();
+    m_conditionLogged.clear();
+    m_pairCache.clear();
+    m_edgeStates.clear();
+    m_pairCacheMask = 0;
+    m_stats = EventRuntimeStats{};
+    m_firedEvents.clear();
+    m_elapsed = 0.0;
+    m_tickCount = 0;
+}
+
+void EventRuntime::SetDebugTrace(const bool enabled)
+{
+    m_debugTrace = enabled;
+    if (!enabled)
+        m_firedEvents.clear();
+}
+
+void EventRuntime::InvalidateTransforms()
+{
+    m_derived.InvalidateAll();
+    for (CollisionCacheEntry& entry : m_pairCache)
+        entry = CollisionCacheEntry{};
+    // Edge conditions start a new history: no spurious "started".
+    for (CollisionEdgeState& edge : m_edgeStates)
+        edge.evaluated = false;
+}
+
+void EventRuntime::Compile(const Scene& scene)
+{
+    m_sheet = CompiledSheet{};
+    m_sheet.sceneRevision = scene.StructureRevision();
+    m_droppedRows = 0;
+    m_derived.Reset(scene.Objects().size());
+
+    for (const Event& event : scene.Events().events) {
+        if (!event.enabled)
+            continue;
+        const auto conditionBegin = static_cast<std::uint32_t>(m_sheet.conditions.size());
+        const auto actionBegin = static_cast<std::uint32_t>(m_sheet.actions.size());
+        bool valid = true;
+        std::uint64_t droppedRowId = 0;
+        for (const Condition& condition : event.conditions) {
+            droppedRowId = condition.id;
+            if (!CompileCondition(condition, scene)) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) {
+            for (const Action& action : event.actions) {
+                droppedRowId = action.id;
+                if (!CompileAction(action, scene)) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (!valid) {
+            // Incomplete events are dropped entirely (invalid expression),
+            // and the row is reported so it never disappears silently.
+            m_sheet.conditions.resize(conditionBegin);
+            m_sheet.actions.resize(actionBegin);
+            if (m_settings.logSink != nullptr)
+                m_settings.logSink(m_settings.logContext,
+                                   EventLogEntry{EventLogKind::DroppedRow, droppedRowId});
+            ++m_droppedRows;
+            continue;
+        }
+        CompiledEvent compiled;
+        compiled.conditionBegin = conditionBegin;
+        compiled.conditionCount =
+            static_cast<std::uint16_t>(m_sheet.conditions.size() - conditionBegin);
+        compiled.actionBegin = actionBegin;
+        compiled.actionCount =
+            static_cast<std::uint16_t>(m_sheet.actions.size() - actionBegin);
+        compiled.sourceId = event.id;
+        m_sheet.events.push_back(compiled);
+    }
+    m_logged.assign(m_sheet.actions.size(), false);
+    m_conditionLogged.assign(m_sheet.conditions.size(), false);
+    m_stats = EventRuntimeStats{};
+    m_edgeStates.clear();
+    for (std::size_t index = 0; index < m_sheet.conditions.size(); ++index) {
+        CompiledCondition& condition = m_sheet.conditions[index];
+        if (condition.opcode != ConditionOp::ObjectCollisionStarted &&
+            condition.opcode != ConditionOp::ObjectCollisionEnded)
+            continue;
+        condition.edge = static_cast<std::uint32_t>(m_edgeStates.size());
+        CollisionEdgeState state;
+        state.condition = static_cast<std::uint32_t>(index);
+        m_edgeStates.push_back(state);
+    }
+    std::size_t pairCount = 0;
+    for (const CompiledCondition& condition : m_sheet.conditions) {
+        if (condition.opcode == ConditionOp::ObjectCollision ||
+            condition.opcode == ConditionOp::ObjectCollisionStarted ||
+            condition.opcode == ConditionOp::ObjectCollisionEnded)
+            ++pairCount;
+    }
+    std::size_t cacheSize = 16;
+    while (cacheSize < pairCount * 2)
+        cacheSize *= 2;
+    m_pairCache.assign(cacheSize, CollisionCacheEntry{});
+    m_pairCacheMask = static_cast<std::uint32_t>(cacheSize - 1);
+    // Low-poly primitive meshes are built once and shared by every runtime.
+    if (m_primitiveMeshes[0].Empty()) {
+        BuildPrimitiveCollisionMesh(ObjectType::Sphere, m_primitiveMeshes[0]);
+        BuildPrimitiveCollisionMesh(ObjectType::Capsule, m_primitiveMeshes[1]);
+        BuildPrimitiveCollisionMesh(ObjectType::Cylinder, m_primitiveMeshes[2]);
+    }
+    m_firedEvents.clear();
+    m_firedEvents.reserve(m_sheet.events.size());
+}
+
+bool EventRuntime::CompileCondition(const Condition& condition, const Scene& scene)
+{
+    CompiledCondition compiled;
+    compiled.negate = condition.negate;
+    compiled.property = condition.property;
+    compiled.compare = condition.compare;
+    compiled.key = condition.key;
+    compiled.axis = condition.axis;
+    compiled.mode = condition.mode;
+    compiled.rowId = condition.id;
+    switch (condition.kind) {
+    case ConditionKind::AnyKeyPressed: compiled.opcode = ConditionOp::AnyKeyPressed; break;
+    case ConditionKind::AnyKeyReleased: compiled.opcode = ConditionOp::AnyKeyReleased; break;
+    case ConditionKind::KeyJustPressed: compiled.opcode = ConditionOp::KeyJustPressed; break;
+    case ConditionKind::KeyPressed: compiled.opcode = ConditionOp::KeyPressed; break;
+    case ConditionKind::KeyReleased: compiled.opcode = ConditionOp::KeyReleased; break;
+    case ConditionKind::ObjectNumber: {
+        compiled.opcode = ConditionOp::ObjectNumber;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        break;
+    }
+    case ConditionKind::ObjectDistance: {
+        compiled.opcode = ConditionOp::ObjectDistance;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.otherObject = FindObjectIndex(scene, condition.otherObjectId);
+        if (compiled.object == kNoObjectIndex || compiled.otherObject == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        break;
+    }
+    case ConditionKind::ObjectAngle: {
+        compiled.opcode = ConditionOp::ObjectAngle;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        compiled.property = condition.axis == 1 ? ObjectProperty::RotationY
+            : condition.axis == 2                ? ObjectProperty::RotationZ
+                                                : ObjectProperty::RotationX;
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        break;
+    }
+    case ConditionKind::ObjectFacingObject:
+    case ConditionKind::ObjectAngleBetween: {
+        const bool facing = condition.kind == ConditionKind::ObjectFacingObject;
+        compiled.opcode =
+            facing ? ConditionOp::ObjectFacingObject : ConditionOp::ObjectAngleBetween;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.otherObject = FindObjectIndex(scene, condition.otherObjectId);
+        if (compiled.object == kNoObjectIndex || compiled.otherObject == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        break;
+    }
+    case ConditionKind::ObjectCollision:
+    case ConditionKind::ObjectCollisionStarted:
+    case ConditionKind::ObjectCollisionEnded:
+    case ConditionKind::ObjectInside: {
+        compiled.opcode = condition.kind == ConditionKind::ObjectCollision
+            ? ConditionOp::ObjectCollision
+            : condition.kind == ConditionKind::ObjectCollisionStarted
+            ? ConditionOp::ObjectCollisionStarted
+            : condition.kind == ConditionKind::ObjectCollisionEnded
+            ? ConditionOp::ObjectCollisionEnded
+            : ConditionOp::ObjectInside;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.otherObject = FindObjectIndex(scene, condition.otherObjectId);
+        if (compiled.object == kNoObjectIndex || compiled.otherObject == kNoObjectIndex ||
+            compiled.object == compiled.otherObject)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
+    case ConditionKind::ObjectSurfaceType: {
+        compiled.opcode = ConditionOp::ObjectSurfaceType;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
+    case ConditionKind::ObjectTransparencyState: {
+        compiled.opcode = ConditionOp::ObjectTransparencyState;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
+    default: return false;
+    }
+    m_sheet.conditions.push_back(compiled);
+    return true;
+}
+
+bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
+{
+    CompiledAction compiled;
+    compiled.property = action.property;
+    compiled.modify = action.modify;
+    compiled.localAxis = action.localAxis;
+    compiled.rowId = action.id;
+    compiled.object = FindObjectIndex(scene, action.objectId);
+    if (compiled.object == kNoObjectIndex)
+        return true; // missing object: the action is skipped, the event stays
+
+    std::size_t argumentCount = 0;
+    switch (action.kind) {
+    case ActionKind::ObjectNumber:
+        compiled.opcode = ActionOp::ObjectNumber;
+        argumentCount = 1;
+        break;
+    case ActionKind::SetPosition:
+        compiled.opcode = ActionOp::SetPosition;
+        argumentCount = 3;
+        break;
+    case ActionKind::SetCenterPosition:
+        compiled.opcode = ActionOp::SetCenterPosition;
+        argumentCount = 3;
+        break;
+    case ActionKind::SetSize:
+        compiled.opcode = ActionOp::SetSize;
+        argumentCount = 3;
+        break;
+    case ActionKind::SetScale:
+        compiled.opcode = ActionOp::SetScale;
+        argumentCount = 3;
+        break;
+    case ActionKind::PutAroundObject:
+        compiled.opcode = ActionOp::PutAroundObject;
+        compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
+        if (compiled.otherObject == kNoObjectIndex)
+            return true;
+        argumentCount = 3;
+        break;
+    case ActionKind::PutAroundPosition:
+        compiled.opcode = ActionOp::PutAroundPosition;
+        argumentCount = 6;
+        break;
+    case ActionKind::SeparateObjects:
+        compiled.opcode = ActionOp::SeparateObjects;
+        compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
+        if (compiled.otherObject == kNoObjectIndex)
+            return true;
+        // Separating an object from itself would never stop pushing it.
+        if (compiled.otherObject == compiled.object)
+            return true;
+        argumentCount = 0;
+        break;
+    case ActionKind::MoveLocal:
+        compiled.opcode = ActionOp::MoveLocal;
+        argumentCount = 1;
+        break;
+    case ActionKind::SetRotation:
+        compiled.opcode = ActionOp::SetRotation;
+        argumentCount = 3;
+        break;
+    case ActionKind::RotateLocal:
+        compiled.opcode = ActionOp::RotateLocal;
+        argumentCount = 1;
+        break;
+    case ActionKind::RotateWorld:
+        compiled.opcode = ActionOp::RotateWorld;
+        argumentCount = 1;
+        break;
+    case ActionKind::MatchRotation:
+        compiled.opcode = ActionOp::MatchRotation;
+        compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
+        if (compiled.otherObject == kNoObjectIndex)
+            return true;
+        argumentCount = 0;
+        break;
+    case ActionKind::LookAtObject:
+        compiled.opcode = ActionOp::LookAtObject;
+        compiled.otherObject = FindObjectIndex(scene, action.otherObjectId);
+        if (compiled.otherObject == kNoObjectIndex)
+            return true;
+        argumentCount = 0;
+        break;
+    case ActionKind::LookAtPosition:
+        compiled.opcode = ActionOp::LookAtPosition;
+        argumentCount = 3;
+        break;
+    case ActionKind::RotateTowardAngle:
+        compiled.opcode = ActionOp::RotateTowardAngle;
+        argumentCount = 2;
+        break;
+    default: return false;
+    }
+    compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
+    compiled.argCount = static_cast<std::uint8_t>(argumentCount);
+    for (std::size_t index = 0; index < argumentCount; ++index) {
+        std::uint32_t valueIndex = 0;
+        const std::string text = index < action.args.size() ? action.args[index] : std::string{};
+        if (!AppendExpression(text, scene, valueIndex))
+            return false;
+    }
+    m_sheet.actions.push_back(compiled);
+    return true;
+}
+
+bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
+                                    std::uint32_t& valueIndex)
+{
+    ExpressionContext context;
+    context.resolveObject = [](void* userContext, const std::string_view name) {
+        return ResolveObjectName(*static_cast<const Scene*>(userContext), name);
+    };
+    // The resolver only reads; the callback's void* interface predates it.
+    context.objectContext = const_cast<Scene*>(&scene);
+    CompiledExpression expression;
+    ExpressionError error;
+    if (!CompileExpression(text, context, expression, &error))
+        return false;
+    for (ExprOp& op : expression.code) {
+        if (op.opcode != ExprOpCode::PushObject)
+            continue;
+        const std::uint32_t index = FindObjectIndex(scene, op.object);
+        if (index == kNoObjectIndex)
+            return false;
+        op.object = index;
+    }
+    CompiledValue value;
+    value.isConstant = expression.isConstant;
+    value.constant = expression.constantValue;
+    if (!expression.isConstant) {
+        value.bytecodeOffset = static_cast<std::uint32_t>(m_sheet.bytecode.size());
+        value.bytecodeLength = static_cast<std::uint16_t>(expression.code.size());
+        m_sheet.bytecode.insert(m_sheet.bytecode.end(), expression.code.begin(),
+                                expression.code.end());
+    }
+    valueIndex = static_cast<std::uint32_t>(m_sheet.values.size());
+    m_sheet.values.push_back(value);
+    return true;
+}
+
+float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& context)
+{
+    const CompiledValue& value = m_sheet.values[valueIndex];
+    if (value.isConstant)
+        return value.constant;
+    return EvaluateExpression(m_sheet.bytecode.data() + value.bytecodeOffset,
+                              value.bytecodeLength, context.environment);
+}
+
+bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
+                                     const CompiledCondition& condition, TickContext& context)
+{
+    if (condition.opcode == ConditionOp::AlwaysFalse)
+        return false; // missing object reference: false even when negated
+    bool result = false;
+    switch (condition.opcode) {
+    case ConditionOp::AnyKeyPressed: result = context.input->anyDown; break;
+    case ConditionOp::AnyKeyReleased: result = context.input->anyReleasedEdge; break;
+    case ConditionOp::KeyJustPressed:
+        result = context.input->pressedEdge.test(KeyIndex(condition.key));
+        break;
+    case ConditionOp::KeyPressed: result = context.input->down.test(KeyIndex(condition.key)); break;
+    case ConditionOp::KeyReleased:
+        result = context.input->releasedEdge.test(KeyIndex(condition.key));
+        break;
+    case ConditionOp::ObjectNumber: {
+        float objectValue = 0.0F;
+        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
+            return false;
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(objectValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(objectValue, value, condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectDistance: {
+        const SceneObject& first = context.scene->Objects()[condition.object];
+        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+                                                                context.bounds);
+        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+                                                                 context.bounds);
+        if (!firstBounds.valid || !secondBounds.valid)
+            return false;
+        const float deltaX = firstBounds.center.x - secondBounds.center.x;
+        const float deltaY = firstBounds.center.y - secondBounds.center.y;
+        const float deltaZ = firstBounds.center.z - secondBounds.center.z;
+        const float squared = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+        if (condition.constantValue) {
+            const float constant = condition.constant;
+            if (!std::isfinite(constant)) {
+                // An invalid constant never satisfies a condition.
+                ReportInvalidCondition(conditionIndex, condition);
+                return false;
+            } else if (constant < 0.0F) {
+                // Distance is never negative, so the answer is exact.
+                result = condition.compare == CompareOp::Greater ||
+                    condition.compare == CompareOp::GreaterEqual ||
+                    condition.compare == CompareOp::NotEqual;
+            } else {
+                const float constantSquared = constant * constant;
+                switch (condition.compare) {
+                case CompareOp::Less: result = squared < constantSquared; break;
+                case CompareOp::Greater: result = squared > constantSquared; break;
+                case CompareOp::LessEqual: result = squared <= constantSquared; break;
+                case CompareOp::GreaterEqual: result = squared >= constantSquared; break;
+                case CompareOp::Equal:
+                    result = Compare(std::sqrt(squared), CompareOp::Equal, constant);
+                    break;
+                case CompareOp::NotEqual:
+                    result = Compare(std::sqrt(squared), CompareOp::NotEqual, constant);
+                    break;
+                default: break;
+                }
+            }
+        } else {
+            const float value = EvaluateValue(condition.value, context);
+            if (!std::isfinite(value)) {
+                ReportInvalidCondition(conditionIndex, condition);
+                return false;
+            }
+            result = CompareValues(std::sqrt(squared), value, condition.compare);
+        }
+        break;
+    }
+    case ConditionOp::ObjectAngle: {
+        float objectValue = 0.0F;
+        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
+            return false;
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(objectValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(objectValue, value, condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectFacingObject: {
+        const SceneObject& first = context.scene->Objects()[condition.object];
+        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+                                                                context.bounds);
+        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+                                                                 context.bounds);
+        if (!firstBounds.valid || !secondBounds.valid)
+            return false;
+        const Vec3 direction{secondBounds.center.x - firstBounds.center.x,
+                             secondBounds.center.y - firstBounds.center.y,
+                             secondBounds.center.z - firstBounds.center.z};
+        Vec3 localAxis{1.0F, 0.0F, 0.0F};
+        if (condition.axis == 1)
+            localAxis = {0.0F, 1.0F, 0.0F};
+        else if (condition.axis == 2)
+            localAxis = {0.0F, 0.0F, 1.0F};
+        const Vec3 facing = RotateVector(RotationMatrix(first.transform.rotation), localAxis);
+        const float angle = AngleBetweenDirections(facing, direction);
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(angle) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(angle, value, condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectAngleBetween: {
+        const SceneObject& first = context.scene->Objects()[condition.object];
+        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const float angle = OrientationAngle(RotationMatrix(first.transform.rotation),
+                                             RotationMatrix(second.transform.rotation));
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(angle) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(angle, value, condition.compare);
+        break;
+    }
+    case ConditionOp::ObjectSurfaceType: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        if (object.type == ObjectType::DirectionalLight) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = ObjectHasSurfaceType(object, static_cast<SurfaceType>(condition.mode));
+        break;
+    }
+    case ConditionOp::ObjectTransparencyState: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        bool valid = false;
+        const bool matches = ObjectTransparencyStateMatches(object, condition.mode, valid);
+        if (!valid) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = matches;
+        break;
+    }
+    case ConditionOp::ObjectCollision: {
+        const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
+                                                condition.mode, context);
+        if (outcome == PairOutcome::Invalid) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = outcome == PairOutcome::Overlapping;
+        break;
+    }
+    case ConditionOp::ObjectCollisionStarted:
+    case ConditionOp::ObjectCollisionEnded: {
+        if (condition.edge >= m_edgeStates.size())
+            return false;
+        const CollisionEdgeState& edge = m_edgeStates[condition.edge];
+        if (edge.invalid != 0) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = condition.opcode == ConditionOp::ObjectCollisionStarted
+            ? (edge.current != 0 && edge.previous == 0)
+            : (edge.current == 0 && edge.previous != 0);
+        break;
+    }
+    case ConditionOp::ObjectInside: {
+        bool invalid = false;
+        const bool contained = TestInside(condition.object, condition.otherObject,
+                                          condition.mode, context, invalid);
+        if (invalid) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = contained;
+        break;
+    }
+    default: return false;
+    }
+    return condition.negate ? !result : result;
+}
+
+void EventRuntime::ReportSkipped(const std::size_t actionIndex, const CompiledAction& action,
+                                 const EventLogKind kind)
+{
+    if (actionIndex >= m_logged.size() || m_logged[actionIndex])
+        return;
+    m_logged[actionIndex] = true;
+    if (m_settings.logSink != nullptr)
+        m_settings.logSink(m_settings.logContext, EventLogEntry{kind, action.rowId});
+}
+
+void EventRuntime::ReportInvalidCondition(const std::size_t conditionIndex,
+                                          const CompiledCondition& condition)
+{
+    if (conditionIndex >= m_conditionLogged.size() || m_conditionLogged[conditionIndex])
+        return;
+    m_conditionLogged[conditionIndex] = true;
+    if (m_settings.logSink != nullptr)
+        m_settings.logSink(m_settings.logContext,
+                           EventLogEntry{EventLogKind::InvalidCondition, condition.rowId});
+}
+
+const CollisionMesh* EventRuntime::CollisionMeshFor(const SceneObject& object)
+{
+    switch (object.type) {
+    case ObjectType::Model:
+        return m_settings.mesh.find != nullptr
+            ? m_settings.mesh.find(m_settings.mesh.context, object)
+            : nullptr;
+    case ObjectType::Sphere: return &m_primitiveMeshes[0];
+    case ObjectType::Capsule: return &m_primitiveMeshes[1];
+    case ObjectType::Cylinder: return &m_primitiveMeshes[2];
+    default: return nullptr; // cube and plane are exact as oriented boxes
+    }
+}
+
+EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
+                                                    const std::uint32_t second,
+                                                    const std::uint8_t mode,
+                                                    TickContext& context)
+{
+    Scene& scene = *context.scene;
+    if (first >= scene.Objects().size() || second >= scene.Objects().size())
+        return PairOutcome::Invalid;
+    SceneObject& objectA = scene.Objects()[first];
+    SceneObject& objectB = scene.Objects()[second];
+    if (objectA.type == ObjectType::DirectionalLight ||
+        objectB.type == ObjectType::DirectionalLight)
+        return PairOutcome::Invalid;
+    const std::uint32_t stampA = context.derived->Stamp(first);
+    const std::uint32_t stampB = context.derived->Stamp(second);
+    const std::uint32_t low = (std::min)(first, second);
+    const std::uint32_t high = (std::max)(first, second);
+    const std::uint32_t stampLow = first == low ? stampA : stampB;
+    const std::uint32_t stampHigh = first == low ? stampB : stampA;
+
+    CollisionCacheEntry* entry = nullptr;
+    std::uint32_t insertion = 0;
+    bool hasInsertion = false;
+    if (m_pairCacheMask != 0) {
+        std::uint32_t slot = ((low * 73856093U) ^ (high * 19349663U) ^
+                              (static_cast<std::uint32_t>(mode) * 83492791U)) &
+            m_pairCacheMask;
+        for (;;) {
+            CollisionCacheEntry& candidate = m_pairCache[slot];
+            if (candidate.first == kNoObjectIndex) {
+                insertion = slot;
+                hasInsertion = true;
+                break;
+            }
+            if (candidate.first == low && candidate.second == high && candidate.mode == mode) {
+                entry = &candidate;
+                break;
+            }
+            slot = (slot + 1) & m_pairCacheMask;
+        }
+        if (entry != nullptr && entry->stampFirst == stampLow &&
+            entry->stampSecond == stampHigh) {
+            ++m_stats.cacheHits;
+            return static_cast<PairOutcome>(entry->result);
+        }
+    }
+
+    const DerivedObject& boundsA = context.derived->Get(first, objectA, context.bounds);
+    const DerivedObject& boundsB = context.derived->Get(second, objectB, context.bounds);
+    PairOutcome outcome = PairOutcome::Invalid;
+    if (boundsA.valid && boundsB.valid) {
+        ++m_stats.aabbTests;
+        if (!AabbOverlap(boundsA.minimum, boundsA.maximum, boundsB.minimum,
+                         boundsB.maximum)) {
+            outcome = PairOutcome::Separated;
+        } else if (mode == 0) {
+            outcome = PairOutcome::Overlapping;
+        } else if (mode == 1) {
+            ++m_stats.obbTests;
+            outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
+                                 boundsB.center, boundsB.halfExtents, boundsB.rotation)
+                ? PairOutcome::Overlapping
+                : PairOutcome::Separated;
+        } else {
+            const CollisionMesh* meshA = CollisionMeshFor(objectA);
+            const CollisionMesh* meshB = CollisionMeshFor(objectB);
+            if (meshA == nullptr || meshB == nullptr) {
+                // No mesh data: the oriented box is the documented fallback.
+                ++m_stats.obbTests;
+                outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
+                                     boundsB.center, boundsB.halfExtents, boundsB.rotation)
+                    ? PairOutcome::Overlapping
+                    : PairOutcome::Separated;
+            } else if (m_meshPairsThisTick >= kMeshPairBudget) {
+                // Deterministic budget: reuse the oriented box for the rest.
+                ++m_stats.budgetSkips;
+                ++m_stats.obbTests;
+                outcome = ObbOverlap(boundsA.center, boundsA.halfExtents, boundsA.rotation,
+                                     boundsB.center, boundsB.halfExtents, boundsB.rotation)
+                    ? PairOutcome::Overlapping
+                    : PairOutcome::Separated;
+            } else {
+                ++m_meshPairsThisTick;
+                ++m_stats.meshPairTests;
+                Affine worldA;
+                worldA.linear = RotationMatrix(objectA.transform.rotation);
+                worldA.translation = objectA.transform.position;
+                Affine worldB;
+                worldB.linear = RotationMatrix(objectB.transform.rotation);
+                worldB.translation = objectB.transform.position;
+                if (MeshIntersectsMesh(*meshA, worldA, *meshB, worldB,
+                                       &m_stats.triangleTests)) {
+                    outcome = PairOutcome::Overlapping;
+                } else {
+                    bool contained = false;
+                    if (meshA->closed && meshB->closed) {
+                        const Vec3 pointA = TransformPoint(
+                            worldA, meshA->positions[meshA->indices[0]]);
+                        const Vec3 pointB = TransformPoint(
+                            worldB, meshB->positions[meshB->indices[0]]);
+                        contained = MeshContainsPoint(*meshB, worldB, pointA) ||
+                            MeshContainsPoint(*meshA, worldA, pointB);
+                    }
+                    outcome = contained ? PairOutcome::Overlapping : PairOutcome::Separated;
+                }
+            }
+        }
+    }
+
+    const CollisionCacheEntry filled{low, high, stampLow, stampHigh,
+                                     static_cast<std::uint8_t>(mode),
+                                     static_cast<std::uint8_t>(outcome)};
+    if (entry != nullptr)
+        *entry = filled;
+    else if (hasInsertion)
+        m_pairCache[insertion] = filled;
+    return outcome;
+}
+
+bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t second,
+                              const std::uint8_t mode, TickContext& context, bool& invalid)
+{
+    invalid = false;
+    Scene& scene = *context.scene;
+    if (first >= scene.Objects().size() || second >= scene.Objects().size()) {
+        invalid = true;
+        return false;
+    }
+    const SceneObject& innerObject = scene.Objects()[first];
+    const SceneObject& outerObject = scene.Objects()[second];
+    if (innerObject.type == ObjectType::DirectionalLight ||
+        outerObject.type == ObjectType::DirectionalLight) {
+        invalid = true;
+        return false;
+    }
+    const DerivedObject& inner =
+        context.derived->Get(first, innerObject, context.bounds);
+    const DerivedObject& outer =
+        context.derived->Get(second, outerObject, context.bounds);
+    if (!inner.valid || !outer.valid) {
+        invalid = true;
+        return false;
+    }
+    ++m_stats.aabbTests;
+    if (mode == 0)
+        return AabbContains(outer.minimum, outer.maximum, inner.minimum, inner.maximum);
+    ++m_stats.obbTests;
+    return ObbContains(outer.center, outer.halfExtents, outer.rotation, inner.center,
+                       inner.halfExtents, inner.rotation);
+}
+
+void EventRuntime::RollEdgeStates(TickContext& context)
+{
+    for (CollisionEdgeState& edge : m_edgeStates) {
+        const CompiledCondition& condition = m_sheet.conditions[edge.condition];
+        const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
+                                                condition.mode, context);
+        const std::uint8_t current = outcome == PairOutcome::Overlapping ? 1 : 0;
+        edge.invalid = outcome == PairOutcome::Invalid ? 1 : 0;
+        // The first tick after Compile has no history: no spurious "started".
+        edge.previous = edge.evaluated ? edge.current : current;
+        edge.current = current;
+        edge.evaluated = true;
+    }
+}
+
+void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
+                             TickContext& context)
+{
+    SceneObject& object = context.scene->Objects()[action.object];
+    const auto argument = [&](const std::size_t index) {
+        return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
+    };
+    const auto skip = [&](const EventLogKind kind) { ReportSkipped(actionIndex, action, kind); };
+    const auto invalidate = [&]() { context.derived->Invalidate(action.object); };
+
+    switch (action.opcode) {
+    case ActionOp::ObjectNumber: {
+        const float value = argument(0);
+        if (!std::isfinite(value)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (!WriteObjectProperty(object, action.property, action.modify, value,
+                                 context.bounds)) {
+            if (action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon))
+                skip(EventLogKind::DivideByZero);
+            else if (!std::isfinite(value))
+                skip(EventLogKind::NonFiniteResult);
+            else if (std::abs(value) > kMaximumTransformValue)
+                skip(EventLogKind::OutOfRange);
+            else if (action.property == ObjectProperty::Width ||
+                     action.property == ObjectProperty::Height ||
+                     action.property == ObjectProperty::Depth ||
+                     action.property == ObjectProperty::Scale ||
+                     action.property == ObjectProperty::ScaleX ||
+                     action.property == ObjectProperty::ScaleY ||
+                     action.property == ObjectProperty::ScaleZ)
+                skip(EventLogKind::InvalidWrite);
+            else
+                skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SetPosition: {
+        const Vec3 position{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(position)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (!CheckedWrite(object.transform.position, position)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SetCenterPosition: {
+        const Vec3 target{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(target)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const DerivedObject& derived = context.derived->Get(action.object, object,
+                                                            context.bounds);
+        if (!derived.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 newPosition{
+            object.transform.position.x + (target.x - derived.center.x),
+            object.transform.position.y + (target.y - derived.center.y),
+            object.transform.position.z + (target.z - derived.center.z),
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SetSize: {
+        const Vec3 size{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(size)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        // Size writes only touch the scale, so a failed multi-axis write is
+        // undone by restoring it - no SceneObject copy (that allocates).
+        const Vec3 savedScale = object.transform.scale;
+        if (!WriteObjectProperty(object, ObjectProperty::Width, ModifyOp::Set, size.x,
+                                 context.bounds) ||
+            !WriteObjectProperty(object, ObjectProperty::Height, ModifyOp::Set, size.y,
+                                 context.bounds) ||
+            !WriteObjectProperty(object, ObjectProperty::Depth, ModifyOp::Set, size.z,
+                                 context.bounds)) {
+            object.transform.scale = savedScale;
+            skip(EventLogKind::InvalidWrite);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SetScale: {
+        const Vec3 scale{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(scale)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (std::abs(scale.x) < kMinimumScale || std::abs(scale.y) < kMinimumScale ||
+            std::abs(scale.z) < kMinimumScale) {
+            skip(EventLogKind::InvalidWrite);
+            return;
+        }
+        if (!CheckedWrite(object.transform.scale, scale)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::PutAroundObject: {
+        const float distance = argument(0);
+        const float azimuth = argument(1);
+        const float elevation = argument(2);
+        if (!std::isfinite(distance) || !std::isfinite(azimuth) || !std::isfinite(elevation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const SceneObject& other = context.scene->Objects()[action.otherObject];
+        const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
+                                                                context.bounds);
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        if (!otherBounds.valid || !selfBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 direction = DirectionFromAzimuthElevation(azimuth, elevation);
+        const Vec3 target{
+            otherBounds.center.x + direction.x * distance,
+            otherBounds.center.y + direction.y * distance,
+            otherBounds.center.z + direction.z * distance,
+        };
+        const Vec3 newPosition{
+            object.transform.position.x + (target.x - selfBounds.center.x),
+            object.transform.position.y + (target.y - selfBounds.center.y),
+            object.transform.position.z + (target.z - selfBounds.center.z),
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::PutAroundPosition: {
+        const Vec3 base{argument(0), argument(1), argument(2)};
+        const float distance = argument(3);
+        const float azimuth = argument(4);
+        const float elevation = argument(5);
+        if (!FiniteVec3(base) || !std::isfinite(distance) || !std::isfinite(azimuth) ||
+            !std::isfinite(elevation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        if (!selfBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 direction = DirectionFromAzimuthElevation(azimuth, elevation);
+        const Vec3 target{
+            base.x + direction.x * distance,
+            base.y + direction.y * distance,
+            base.z + direction.z * distance,
+        };
+        const Vec3 newPosition{
+            object.transform.position.x + (target.x - selfBounds.center.x),
+            object.transform.position.y + (target.y - selfBounds.center.y),
+            object.transform.position.z + (target.z - selfBounds.center.z),
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SeparateObjects: {
+        const SceneObject& other = context.scene->Objects()[action.otherObject];
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
+                                                                context.bounds);
+        if (!selfBounds.valid || !otherBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 overlap{
+            selfBounds.halfExtents.x + otherBounds.halfExtents.x -
+                std::abs(selfBounds.center.x - otherBounds.center.x),
+            selfBounds.halfExtents.y + otherBounds.halfExtents.y -
+                std::abs(selfBounds.center.y - otherBounds.center.y),
+            selfBounds.halfExtents.z + otherBounds.halfExtents.z -
+                std::abs(selfBounds.center.z - otherBounds.center.z),
+        };
+        if (overlap.x <= 0.0F || overlap.y <= 0.0F || overlap.z <= 0.0F)
+            break; // not overlapping: nothing to separate
+        float penetration = overlap.x;
+        int axis = 0;
+        if (overlap.y < penetration) {
+            penetration = overlap.y;
+            axis = 1;
+        }
+        if (overlap.z < penetration) {
+            penetration = overlap.z;
+            axis = 2;
+        }
+        float direction = 0.0F;
+        if (axis == 0)
+            direction = selfBounds.center.x < otherBounds.center.x ? -1.0F : 1.0F;
+        else if (axis == 1)
+            direction = selfBounds.center.y < otherBounds.center.y ? -1.0F : 1.0F;
+        else
+            direction = selfBounds.center.z < otherBounds.center.z ? -1.0F : 1.0F;
+        Vec3 newPosition = object.transform.position;
+        if (axis == 0)
+            newPosition.x += direction * penetration;
+        else if (axis == 1)
+            newPosition.y += direction * penetration;
+        else
+            newPosition.z += direction * penetration;
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::MoveLocal: {
+        const float distance = argument(0);
+        if (!std::isfinite(distance)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        Vec3 axis{1.0F, 0.0F, 0.0F};
+        if (action.localAxis == 1) axis = {0.0F, 1.0F, 0.0F};
+        else if (action.localAxis == 2) axis = {0.0F, 0.0F, 1.0F};
+        const Vec3 worldAxis = RotateVector(selfBounds.rotation, axis);
+        const Vec3 newPosition{
+            object.transform.position.x + worldAxis.x * distance,
+            object.transform.position.y + worldAxis.y * distance,
+            object.transform.position.z + worldAxis.z * distance,
+        };
+        if (!CheckedWrite(object.transform.position, newPosition)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::SetRotation: {
+        const Vec3 rotation{WrapDegrees180(argument(0)), WrapDegrees180(argument(1)),
+                            WrapDegrees180(argument(2))};
+        if (!FiniteVec3(rotation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (!CheckedWrite(object.transform.rotation, rotation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::RotateLocal:
+    case ActionOp::RotateWorld: {
+        const float degrees = argument(0);
+        if (!std::isfinite(degrees)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const Mat3 current = RotationMatrix(object.transform.rotation);
+        const Mat3 delta = AxisRotation(action.localAxis, degrees);
+        const Mat3 combined = action.opcode == ActionOp::RotateLocal
+            ? Multiply(delta, current)
+            : Multiply(current, delta);
+        if (!CheckedWrite(object.transform.rotation, EulerFromMatrix(combined))) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::MatchRotation: {
+        const SceneObject& other = context.scene->Objects()[action.otherObject];
+        const Vec3 rotation{WrapDegrees180(other.transform.rotation.x),
+                            WrapDegrees180(other.transform.rotation.y),
+                            WrapDegrees180(other.transform.rotation.z)};
+        if (!CheckedWrite(object.transform.rotation, rotation)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::LookAtObject: {
+        const SceneObject& other = context.scene->Objects()[action.otherObject];
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
+                                                                context.bounds);
+        if (!selfBounds.valid || !otherBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 direction{otherBounds.center.x - selfBounds.center.x,
+                             otherBounds.center.y - selfBounds.center.y,
+                             otherBounds.center.z - selfBounds.center.z};
+        Vec3 euler{};
+        if (!LookAtEuler(direction, object.transform.rotation.y, euler)) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!CheckedWrite(object.transform.rotation, euler)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::LookAtPosition: {
+        const Vec3 target{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(target)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+                                                               context.bounds);
+        if (!selfBounds.valid) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 direction{target.x - selfBounds.center.x, target.y - selfBounds.center.y,
+                             target.z - selfBounds.center.z};
+        Vec3 euler{};
+        if (!LookAtEuler(direction, object.transform.rotation.y, euler)) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!CheckedWrite(object.transform.rotation, euler)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    case ActionOp::RotateTowardAngle: {
+        const float target = argument(0);
+        const float step = argument(1);
+        if (!std::isfinite(target) || !std::isfinite(step)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        float& angle = action.localAxis == 1 ? object.transform.rotation.y
+            : action.localAxis == 2         ? object.transform.rotation.z
+                                            : object.transform.rotation.x;
+        if (!CheckedWrite(angle, MoveTowardAngle(angle, target, step))) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        invalidate();
+        break;
+    }
+    default: break;
+    }
+}
+
+void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapshot& input)
+{
+    if (!m_running)
+        return;
+    if (scene.StructureRevision() != m_sheet.sceneRevision)
+        Compile(scene);
+    m_elapsed += static_cast<double>(fixedDelta);
+    ++m_tickCount;
+    if (m_sheet.events.empty())
+        return;
+    if (m_debugTrace)
+        m_firedEvents.clear();
+    TickContext context;
+    context.scene = &scene;
+    context.derived = &m_derived;
+    context.bounds = m_settings.bounds;
+    context.input = &input;
+    context.environment.timeDelta = fixedDelta;
+    context.environment.timeElapsed = static_cast<float>(m_elapsed);
+    context.environment.tickCount = m_tickCount;
+    context.environment.randomState = &m_randomState;
+    context.environment.readObject = ReadObjectThunk;
+    context.environment.objectContext = &context;
+    m_meshPairsThisTick = 0;
+    if (!m_edgeStates.empty())
+        RollEdgeStates(context);
+    for (const CompiledEvent& event : m_sheet.events) {
+        bool passed = true;
+        for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
+            const std::size_t conditionIndex = event.conditionBegin + index;
+            if (!EvaluateCondition(conditionIndex, m_sheet.conditions[conditionIndex],
+                                   context)) {
+                passed = false;
+                break;
+            }
+        }
+        if (!passed)
+            continue;
+        if (m_debugTrace)
+            m_firedEvents.push_back(event.sourceId);
+        for (std::uint16_t index = 0; index < event.actionCount; ++index) {
+            const std::size_t actionIndex = event.actionBegin + index;
+            RunAction(actionIndex, m_sheet.actions[actionIndex], context);
+        }
+    }
+}
+
+} // namespace eg

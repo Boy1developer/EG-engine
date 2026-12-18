@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/CollisionMesh.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/assets/ModelData.hpp>
 #include <eg/render/IRenderer.hpp>
@@ -7,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -19,6 +21,9 @@ class ModelCache {
 public:
     const ModelData* Find(const SceneObject& object) const;
     bool BoundsFor(const SceneObject& object, Vec3& boundsMin, Vec3& boundsMax) const;
+    // Shared collision mesh for the object's model, built on first use (never
+    // in a tick). Null when the model has no usable triangles.
+    const CollisionMesh* CollisionFor(const SceneObject& object);
 
     // Imports the model on first use and uploads it to the renderer when the
     // GPU copy is missing (first use or after device recovery). Returns false
@@ -35,6 +40,7 @@ private:
     struct Entry {
         ModelData data;
         eg::render::MeshHandle mesh = eg::render::InvalidMeshHandle;
+        std::shared_ptr<const CollisionMesh> collision;
     };
     std::unordered_map<std::string, Entry> m_entries;
 };

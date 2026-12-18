@@ -49,6 +49,7 @@ SceneObject& Scene::AddObject(const ObjectType type)
     }));
 
     m_objects.push_back(std::move(object));
+    ++m_structureRevision;
     return m_objects.back();
 }
 
@@ -123,6 +124,7 @@ std::uint64_t Scene::Instantiate(const std::uint64_t templateId)
     // transform was reset, so library instances lost size/rotation).
     instance.transform.position = {};
     *FindObject(id) = std::move(instance);
+    ++m_structureRevision;
     return id;
 }
 
@@ -145,6 +147,7 @@ std::uint64_t Scene::AddDirectionalLight()
     constexpr std::string_view prefix = "Directionallight";
     if (object->name.starts_with(prefix))
         object->name = "Directional Light" + object->name.substr(prefix.size());
+    ++m_structureRevision;
     return id;
 }
 
@@ -327,6 +330,7 @@ std::uint64_t Scene::DuplicateObject(const std::uint64_t id)
     duplicate.name = std::move(duplicateName);
     duplicate.transform.position = {position.x + 1.0F, position.y, position.z};
     *FindObject(duplicateId) = std::move(duplicate);
+    ++m_structureRevision;
     return duplicateId;
 }
 
@@ -363,6 +367,7 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
     m_nextId = (std::max)(m_nextId, largestId + 1);
     for (std::size_t index = 0; index < std::size(typeCounts); ++index)
         m_objectTypeCounts[index] = (std::max)(m_objectTypeCounts[index], typeCounts[index]);
+    ++m_structureRevision;
     return true;
 }
 
@@ -377,6 +382,7 @@ bool Scene::RemoveObject(const std::uint64_t id)
     for (SceneObject& child : m_objects) {
         if (child.parentId == id) child.parentId = 0;
     }
+    ++m_structureRevision;
     return true;
 }
 
@@ -394,6 +400,7 @@ bool Scene::SetParent(const std::uint64_t id, const std::uint64_t parentId)
         ancestorId = ancestor->parentId;
     }
     object->parentId = parentId;
+    ++m_structureRevision;
     return true;
 }
 

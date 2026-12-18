@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [Debug, Release]
+        configuration: [Release, Debug]
     steps:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -31,8 +31,8 @@ jobs:
       - name: Configure CMake
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
-      - name: Build editor and smoke tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_editor eg_engine_smoke_tests eg_engine_renderer_guard_tests --parallel
+      - name: Build editor and tests
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_editor eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_renderer_guard_tests --parallel
 
       - name: Run smoke tests
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
