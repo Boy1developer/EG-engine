@@ -644,7 +644,7 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
         const SceneObject& target = scene.Objects()[compiled.object];
         // One object-level snapshot (shadow flags) per reset row.
         MaterialResetSnapshot objectSnapshot;
-        objectSnapshot.slot = 0;
+        objectSnapshot.objectLevel = true;
         objectSnapshot.castShadow = target.castShadow;
         objectSnapshot.receiveShadow = target.receiveShadow;
         m_resetSnapshots.push_back(std::move(objectSnapshot));
@@ -1740,7 +1740,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         for (std::uint32_t index = action.resetBegin;
              index < action.resetBegin + action.resetCount; ++index) {
             const MaterialResetSnapshot& snapshot = m_resetSnapshots[index];
-            if (snapshot.slot == 0) {
+            if (snapshot.objectLevel) {
                 if (property == nullptr || property->id == "castShadow") {
                     if (object.castShadow != snapshot.castShadow) {
                         object.castShadow = snapshot.castShadow;

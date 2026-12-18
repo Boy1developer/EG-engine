@@ -248,11 +248,12 @@ private:
         bool promoted = false;
     };
 
-    // One snapshot for reset actions: slot 0 holds the object shadow flags,
-    // slot k holds material slot k-1 (slot 0 for a single material).
+    // One snapshot for reset actions: the object-level entry holds the shadow
+    // flags, material entries hold slot k (0 for a single material).
     struct MaterialResetSnapshot {
         Material material;
         std::uint8_t slot = 0;
+        bool objectLevel = false;
         bool castShadow = false;
         bool receiveShadow = false;
     };
