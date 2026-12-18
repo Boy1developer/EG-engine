@@ -45,7 +45,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "object_collision", "object_collision_started",
                         "object_collision_ended", "object_inside", "object_surface_type",
                         "object_transparency_state", "material_number", "material_color",
-                        "material_choice", "material_texture", "material_tweening"};
+                        "material_choice", "material_texture", "material_tweening",
+                        "object_opacity_fading"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -53,7 +54,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
                      "rotate_world", "match_rotation", "look_at_object", "look_at_position",
                      "rotate_toward_angle", "set_material_number", "set_material_color",
                      "set_material_choice", "set_material_texture", "tween_material_number",
-                     "tween_material_color", "reset_material_property"};
+                     "tween_material_color", "reset_material_property", "fade_opacity"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -145,6 +146,7 @@ std::size_t ActionArgumentCount(const ActionKind kind)
     case ActionKind::TweenMaterialNumber: return 2;
     case ActionKind::TweenMaterialColor: return 4;
     case ActionKind::ResetMaterialProperty: return 0;
+    case ActionKind::FadeOpacity: return 2;
     default: return 0;
     }
 }
@@ -401,6 +403,9 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
             " of " + ObjectName(scene, condition.objectId) + SlotText(condition.slot) +
             " is tweening";
         break;
+    case ConditionKind::ObjectOpacityFading:
+        sentence += "Opacity of " + ObjectName(scene, condition.objectId) + " is fading";
+        break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;
@@ -501,6 +506,9 @@ std::string DescribeAction(const Scene& scene, const Action& action)
             ? "Reset all material properties of " + name
             : "Reset " + MaterialLabel(action.materialProperty) + " of " + name +
                 SlotText(action.slot);
+    case ActionKind::FadeOpacity:
+        return "Fade opacity of " + name + " to " + Argument(action, 0) + " over " +
+            Argument(action, 1) + " seconds" + EasingSuffix(action.mode);
     default: return "Unknown action";
     }
 }

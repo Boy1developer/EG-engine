@@ -355,6 +355,10 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 if (action.materialProperty != 0 && material == nullptr)
                     return fail("Event sheet material action references an unknown property.");
                 break;
+            case ActionKind::FadeOpacity:
+                if (action.mode > 3)
+                    return fail("Event sheet fade has an invalid easing.");
+                break;
             default: break;
             }
             if (action.text.size() > EventSheet::MaxMaterialTextLength)

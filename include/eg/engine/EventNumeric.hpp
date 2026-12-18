@@ -116,4 +116,16 @@ inline float ApplyModify(const float current, const ModifyOp modify, const float
     }
 }
 
+// Tween easing, t in [0, 1]: polynomials only (no pow/sin), deterministic.
+inline float EasingFloat(const std::uint8_t easing, const float t)
+{
+    const float clamped = t < 0.0F ? 0.0F : t > 1.0F ? 1.0F : t;
+    switch (easing) {
+    case 1: return clamped * clamped * (3.0F - 2.0F * clamped); // smooth step
+    case 2: return clamped * clamped; // ease in
+    case 3: return clamped * (2.0F - clamped); // ease out
+    default: return clamped; // linear
+    }
+}
+
 } // namespace eg

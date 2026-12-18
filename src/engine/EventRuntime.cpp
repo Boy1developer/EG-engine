@@ -164,6 +164,11 @@ void EventRuntime::Stop()
     m_pendingPromotions.clear();
     m_resetSnapshots.clear();
     m_promotionMask = 0;
+    m_tweens.clear();
+    m_activeTweens.clear();
+    m_objectTweens.clear();
+    m_pendingTweens.clear();
+    m_tweenMask = 0;
     m_pairCacheMask = 0;
     m_stats = EventRuntimeStats{};
     m_firedEvents.clear();
@@ -195,6 +200,7 @@ void EventRuntime::Compile(const Scene& scene)
     m_droppedRows = 0;
     m_resetSnapshots.clear();
     m_pendingPromotions.clear();
+    m_pendingTweens.clear();
     m_derived.Reset(scene.Objects().size());
 
     for (const Event& event : scene.Events().events) {
@@ -276,6 +282,7 @@ void EventRuntime::Compile(const Scene& scene)
     m_firedEvents.clear();
     m_firedEvents.reserve(m_sheet.events.size());
     CompileMaterialPromotions();
+    CompileMaterialTweens(scene);
 }
 
 void EventRuntime::CompileMaterialPromotions()
@@ -356,6 +363,209 @@ void EventRuntime::RestorePromotion(const std::uint32_t object, const std::uint8
         return;
     material.surfaceType = static_cast<SurfaceType>(promotion->originalSurface);
     promotion->promoted = false;
+}
+
+void EventRuntime::CompileMaterialTweens(const Scene& scene)
+{
+    // Active tweens survive a recompile when their object still exists.
+    struct SavedTween {
+        std::uint64_t objectId = 0;
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+        float start[3] = {};
+        float target[3] = {};
+        float elapsed = 0.0F;
+        float duration = 0.0F;
+        std::uint8_t easing = 0;
+    };
+    std::vector<SavedTween> saved;
+    for (const MaterialTween& tween : m_tweens) {
+        if (!tween.active)
+            continue;
+        SavedTween entry;
+        entry.objectId = tween.objectId;
+        entry.materialProperty = tween.materialProperty;
+        entry.slot = tween.slot;
+        entry.elapsed = tween.elapsed;
+        entry.duration = tween.duration;
+        entry.easing = tween.easing;
+        for (int channel = 0; channel < 3; ++channel) {
+            entry.start[channel] = tween.start[channel];
+            entry.target[channel] = tween.target[channel];
+        }
+        saved.push_back(entry);
+    }
+
+    // The hard limit bounds the table: extra targets compile to no-ops.
+    const std::size_t targetCount =
+        (std::min)(m_pendingTweens.size(), EventSheet::MaxTweenTargets);
+    std::size_t size = 4;
+    while (size < targetCount * 2)
+        size *= 2;
+    m_tweens.assign(size, MaterialTween{});
+    m_tweenMask = static_cast<std::uint32_t>(size - 1);
+    m_activeTweens.clear();
+    m_objectTweens.assign(scene.Objects().size(), 0);
+    for (std::size_t index = 0; index < targetCount; ++index) {
+        const MaterialTweenKey& key = m_pendingTweens[index];
+        const std::uint64_t objectId =
+            key.object < scene.Objects().size() ? scene.Objects()[key.object].id : 0;
+        InsertTween(key, objectId);
+    }
+    m_pendingTweens.clear();
+
+    for (const SavedTween& entry : saved) {
+        std::uint32_t object = kNoObjectIndex;
+        for (std::size_t index = 0; index < scene.Objects().size(); ++index) {
+            if (scene.Objects()[index].id == entry.objectId) {
+                object = static_cast<std::uint32_t>(index);
+                break;
+            }
+        }
+        if (object == kNoObjectIndex)
+            continue;
+        MaterialTween* tween = FindTween(object, entry.slot, entry.materialProperty);
+        if (tween == nullptr)
+            continue;
+        tween->elapsed = entry.elapsed;
+        tween->duration = entry.duration;
+        tween->easing = entry.easing;
+        for (int channel = 0; channel < 3; ++channel) {
+            tween->start[channel] = entry.start[channel];
+            tween->target[channel] = entry.target[channel];
+        }
+        ActivateTween(*tween);
+    }
+}
+
+void EventRuntime::InsertTween(const MaterialTweenKey& key, const std::uint64_t objectId)
+{
+    if (m_tweens.empty())
+        return;
+    std::uint32_t index = ((key.object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(key.materialProperty) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(key.slot) * 0xc2b2ae35U)) &
+        m_tweenMask;
+    for (std::size_t probe = 0; probe < m_tweens.size(); ++probe) {
+        MaterialTween& tween = m_tweens[index];
+        if (tween.object == kNoObjectIndex) {
+            tween.object = key.object;
+            tween.objectId = objectId;
+            tween.materialProperty = key.materialProperty;
+            tween.slot = key.slot;
+            return;
+        }
+        if (tween.object == key.object && tween.materialProperty == key.materialProperty &&
+            tween.slot == key.slot)
+            return;
+        index = (index + 1) & m_tweenMask;
+    }
+}
+
+EventRuntime::MaterialTween* EventRuntime::FindTween(const std::uint32_t object,
+                                                     const std::uint8_t slot,
+                                                     const std::uint16_t property)
+{
+    if (m_tweens.empty())
+        return nullptr;
+    std::uint32_t index = ((object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(property) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(slot) * 0xc2b2ae35U)) &
+        m_tweenMask;
+    for (std::size_t probe = 0; probe < m_tweens.size(); ++probe) {
+        MaterialTween& tween = m_tweens[index];
+        if (tween.object == kNoObjectIndex)
+            return nullptr;
+        if (tween.object == object && tween.materialProperty == property &&
+            tween.slot == slot)
+            return &tween;
+        index = (index + 1) & m_tweenMask;
+    }
+    return nullptr;
+}
+
+void EventRuntime::ActivateTween(MaterialTween& tween)
+{
+    if (!tween.active) {
+        tween.active = true;
+        if (tween.object < m_objectTweens.size())
+            ++m_objectTweens[tween.object];
+    }
+    if (!tween.listed) {
+        tween.listed = true;
+        m_activeTweens.push_back(
+            static_cast<std::uint32_t>(&tween - m_tweens.data()));
+    }
+}
+
+void EventRuntime::DeactivateTween(MaterialTween& tween)
+{
+    if (!tween.active)
+        return;
+    tween.active = false;
+    if (tween.object < m_objectTweens.size() && m_objectTweens[tween.object] > 0)
+        --m_objectTweens[tween.object];
+}
+
+void EventRuntime::CancelTween(const std::uint32_t object, const std::uint8_t slot,
+                               const std::uint16_t property)
+{
+    if (MaterialTween* tween = FindTween(object, slot, property))
+        DeactivateTween(*tween);
+}
+
+void EventRuntime::UpdateMaterialTweens(Scene& scene, const float delta)
+{
+    if (m_activeTweens.empty())
+        return;
+    std::size_t write = 0;
+    for (std::size_t read = 0; read < m_activeTweens.size(); ++read) {
+        const std::uint32_t index = m_activeTweens[read];
+        MaterialTween& tween = m_tweens[index];
+        if (!tween.active) {
+            tween.listed = false;
+            continue;
+        }
+        tween.elapsed += delta;
+        const float progress = tween.duration > 0.0F
+            ? (std::min)(tween.elapsed / tween.duration, 1.0F)
+            : 1.0F;
+        const float eased = EasingFloat(tween.easing, progress);
+        Material* material = tween.object < scene.Objects().size()
+            ? MaterialForSlot(scene.Objects()[tween.object], tween.slot)
+            : nullptr;
+        const MaterialPropertyInfo* property = MaterialPropertyAt(tween.materialProperty);
+        if (material == nullptr || property == nullptr) {
+            DeactivateTween(tween);
+            tween.listed = false;
+            continue;
+        }
+        if (property->type == MaterialPropertyType::Number) {
+            const float value = progress >= 1.0F
+                ? tween.target[0]
+                : tween.start[0] + (tween.target[0] - tween.start[0]) * eased;
+            material.*property->number = value;
+            if (property->id == "opacity")
+                PromoteOpacity(tween.object, tween.slot, *material);
+        } else if (property->type == MaterialPropertyType::Color) {
+            Vec3& color = material.*(property->color);
+            float* channels[3] = {&color.x, &color.y, &color.z};
+            for (int channel = 0; channel < 3; ++channel) {
+                *channels[channel] = progress >= 1.0F
+                    ? tween.target[channel]
+                    : tween.start[channel] +
+                        (tween.target[channel] - tween.start[channel]) * eased;
+            }
+        }
+        ++m_stats.tweenUpdates;
+        if (progress >= 1.0F) {
+            DeactivateTween(tween);
+            tween.listed = false;
+            continue;
+        }
+        m_activeTweens[write++] = index;
+    }
+    m_activeTweens.resize(write);
 }
 
 bool EventRuntime::CompileCondition(const Condition& condition, const Scene& scene)
@@ -509,8 +719,15 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         break;
     }
     case ConditionKind::MaterialTweening:
-        // The tween table arrives in the tween step.
-        compiled.opcode = ConditionOp::AlwaysFalse;
+    case ConditionKind::ObjectOpacityFading:
+        compiled.opcode = ConditionOp::MaterialTweening;
+        compiled.materialProperty = condition.kind == ConditionKind::ObjectOpacityFading
+            ? MaterialPropertyIndex("opacity")
+            : condition.materialProperty;
+        compiled.slot = condition.kind == ConditionKind::ObjectOpacityFading ? 0 : condition.slot;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
         break;
     default: return false;
     }
@@ -670,10 +887,33 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
             static_cast<std::uint32_t>(m_resetSnapshots.size()) - compiled.resetBegin;
         break;
     }
-    case ActionKind::SetMaterialTexture:
     case ActionKind::TweenMaterialNumber:
     case ActionKind::TweenMaterialColor:
-        // Texture swaps and the tween table arrive in their own steps.
+    case ActionKind::FadeOpacity: {
+        const bool fade = action.kind == ActionKind::FadeOpacity;
+        const bool color = action.kind == ActionKind::TweenMaterialColor;
+        const MaterialPropertyInfo* property = fade
+            ? FindMaterialProperty("opacity")
+            : MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr)
+            return true; // invalid row: the runtime skips it
+        compiled.opcode = color ? ActionOp::TweenMaterialColor : ActionOp::TweenMaterialNumber;
+        compiled.materialProperty =
+            fade ? MaterialPropertyIndex("opacity") : action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.mode = action.mode;
+        argumentCount = color ? 4 : 2;
+        ForEachTargetSlot(scene.Objects()[compiled.object], action.slot,
+                          [this, &compiled, &property](const std::uint8_t actualSlot) {
+            m_pendingTweens.push_back(
+                {compiled.object, compiled.materialProperty, actualSlot});
+            if (property->id == "opacity")
+                m_pendingPromotions.emplace_back(compiled.object, actualSlot);
+        });
+        break;
+    }
+    case ActionKind::SetMaterialTexture:
+        // Texture swaps arrive in their own step.
         return true;
     default: return false;
     }
@@ -969,6 +1209,27 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         result = condition.mode == 1 ? condition.textureHash == condition.textHash
                                      : !condition.textureEmpty;
         break;
+    case ConditionOp::MaterialTweening: {
+        if (condition.materialProperty == 0) {
+            result = condition.object < m_objectTweens.size() &&
+                m_objectTweens[condition.object] > 0;
+            break;
+        }
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        bool tweening = false;
+        const bool ok = ForEachTargetSlot(
+            object, condition.slot, [&](const std::uint8_t actualSlot) {
+                const MaterialTween* tween =
+                    FindTween(condition.object, actualSlot, condition.materialProperty);
+                tweening = tweening || (tween != nullptr && tween->active);
+            });
+        if (!ok) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = tweening;
+        break;
+    }
     default: return false;
     }
     return condition.negate ? !result : result;
@@ -1589,6 +1850,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     result = SafeClamp(result, property->minimum, property->maximum);
                     clamped = true;
                 }
+                // An instant write cancels any tween on the same target.
+                CancelTween(action.object, actualSlot, action.materialProperty);
                 if (result == current)
                     return; // no-op write
                 material.*property->number = result;
@@ -1654,6 +1917,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                                    SafeClamp(result.z, property->minimum, property->maximum)};
                 if (bounded.x != result.x || bounded.y != result.y || bounded.z != result.z)
                     clamped = true;
+                CancelTween(action.object, actualSlot, action.materialProperty);
                 if (bounded.x == current.x && bounded.y == current.y &&
                     bounded.z == current.z)
                     return;
@@ -1705,6 +1969,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         bool wrote = false;
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                CancelTween(action.object, actualSlot, action.materialProperty);
                 if (property->type == MaterialPropertyType::Bool) {
                     bool& flag = material.*property->boolean;
                     const bool target = value != 0;
@@ -1765,10 +2030,17 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     changed = RestoreMaterialProperty(*material, info, snapshot.material) ||
                         changed;
                 }
+                // Cancel every tween on the restored slot.
+                for (const std::uint32_t tweenIndex : m_activeTweens) {
+                    MaterialTween& tween = m_tweens[tweenIndex];
+                    if (tween.object == action.object && tween.slot == snapshot.slot)
+                        DeactivateTween(tween);
+                }
                 RestorePromotion(action.object, snapshot.slot, *material);
             } else if (property->target == MaterialTarget::Material) {
                 changed =
                     RestoreMaterialProperty(*material, *property, snapshot.material) || changed;
+                CancelTween(action.object, snapshot.slot, action.materialProperty);
                 if (property->id == "opacity" || property->id == "surfaceType")
                     RestorePromotion(action.object, snapshot.slot, *material);
             }
@@ -1777,6 +2049,107 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             ++m_stats.resets;
         else
             ++m_stats.skippedWrites;
+        return;
+    }
+    case ActionOp::TweenMaterialNumber:
+    case ActionOp::TweenMaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const bool color = action.opcode == ActionOp::TweenMaterialColor;
+        float target[3] = {argument(0), 0.0F, 0.0F};
+        if (color) {
+            target[1] = argument(1);
+            target[2] = argument(2);
+        }
+        const float duration = argument(color ? 3 : 1);
+        bool finite = std::isfinite(target[0]) && std::isfinite(duration);
+        if (color)
+            finite = finite && std::isfinite(target[1]) && std::isfinite(target[2]);
+        if (!finite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        bool wrote = false;
+        bool clamped = false;
+        bool nonFinite = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                MaterialTween* tween =
+                    FindTween(action.object, actualSlot, action.materialProperty);
+                if (tween == nullptr)
+                    return;
+                float bounded[3] = {};
+                const std::size_t channels = color ? 3 : 1;
+                for (std::size_t channel = 0; channel < channels; ++channel) {
+                    bounded[channel] =
+                        SafeClamp(target[channel], property->minimum, property->maximum);
+                    if (bounded[channel] != target[channel])
+                        clamped = true;
+                }
+                if (tween->active && tween->target[0] == bounded[0] &&
+                    (!color || (tween->target[1] == bounded[1] &&
+                                tween->target[2] == bounded[2])))
+                    return; // idempotent re-trigger: keep the running tween
+                if (property->type == MaterialPropertyType::Number) {
+                    tween->start[0] = material.*property->number;
+                } else {
+                    const Vec3 current = material.*(property->color);
+                    tween->start[0] = current.x;
+                    tween->start[1] = current.y;
+                    tween->start[2] = current.z;
+                }
+                if (!std::isfinite(tween->start[0]) ||
+                    (color && (!std::isfinite(tween->start[1]) ||
+                               !std::isfinite(tween->start[2])))) {
+                    nonFinite = true;
+                    return;
+                }
+                const bool same = !color
+                    ? tween->start[0] == bounded[0]
+                    : (tween->start[0] == bounded[0] && tween->start[1] == bounded[1] &&
+                       tween->start[2] == bounded[2]);
+                if (!tween->active && same)
+                    return; // nothing to animate
+                for (std::size_t channel = 0; channel < channels; ++channel)
+                    tween->target[channel] = bounded[channel];
+                tween->elapsed = 0.0F;
+                tween->duration = duration;
+                tween->easing = action.mode;
+                if (duration > 0.0F) {
+                    ActivateTween(*tween);
+                } else {
+                    // A zero or negative duration snaps to the target now.
+                    if (property->type == MaterialPropertyType::Number) {
+                        material.*property->number = bounded[0];
+                        if (property->id == "opacity")
+                            PromoteOpacity(action.object, actualSlot, material);
+                    } else {
+                        Vec3& colorValue = material.*(property->color);
+                        colorValue = {bounded[0], bounded[1], bounded[2]};
+                    }
+                    DeactivateTween(*tween);
+                }
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (nonFinite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        if (clamped) {
+            ++m_stats.clampedWrites;
+            skip(EventLogKind::OutOfRange);
+        }
         return;
     }
     default: break;
@@ -1809,6 +2182,7 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     m_meshPairsThisTick = 0;
     if (!m_edgeStates.empty())
         RollEdgeStates(context);
+    UpdateMaterialTweens(scene, fixedDelta);
     for (const CompiledEvent& event : m_sheet.events) {
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {

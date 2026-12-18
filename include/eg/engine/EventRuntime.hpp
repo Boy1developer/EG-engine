@@ -59,6 +59,7 @@ enum class ConditionOp : std::uint8_t {
     MaterialColor,
     MaterialChoice,
     MaterialTexture,
+    MaterialTweening,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -84,6 +85,8 @@ enum class ActionOp : std::uint8_t {
     SetMaterialColor,
     SetMaterialChoice,
     ResetMaterialProperty,
+    TweenMaterialNumber,
+    TweenMaterialColor,
     Count,
 };
 
@@ -178,6 +181,7 @@ struct EventRuntimeStats {
     std::uint64_t clampedWrites = 0;
     std::uint64_t skippedWrites = 0;
     std::uint64_t resets = 0;
+    std::uint64_t tweenUpdates = 0;
 };
 
 // One slot of the flat pair cache (open addressing, sized at Compile).
@@ -258,6 +262,37 @@ private:
         bool receiveShadow = false;
     };
 
+    // One animated (object, slot, property) target. The table is open
+    // addressing sized at Compile; Tick visits only m_activeTweens.
+    struct MaterialTween {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint64_t objectId = 0; // keeps active tweens across recompiles
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+        float start[3] = {};
+        float target[3] = {};
+        float elapsed = 0.0F;
+        float duration = 0.0F;
+        std::uint8_t easing = 0;
+        bool active = false;
+        bool listed = false; // present in m_activeTweens
+    };
+
+    // One tween target collected during Compile.
+    struct MaterialTweenKey {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+    };
+
+    void CompileMaterialTweens(const Scene& scene);
+    void InsertTween(const MaterialTweenKey& key, std::uint64_t objectId);
+    MaterialTween* FindTween(std::uint32_t object, std::uint8_t slot, std::uint16_t property);
+    void ActivateTween(MaterialTween& tween);
+    void DeactivateTween(MaterialTween& tween);
+    void UpdateMaterialTweens(Scene& scene, float delta);
+    void CancelTween(std::uint32_t object, std::uint8_t slot, std::uint16_t property);
+
     void CompileMaterialPromotions();
     void InsertPromotion(std::uint32_t object, std::uint8_t slot);
     MaterialPromotion* FindPromotion(std::uint32_t object, std::uint8_t slot);
@@ -298,6 +333,11 @@ private:
     std::uint32_t m_promotionMask = 0;
     std::vector<std::pair<std::uint32_t, std::uint8_t>> m_pendingPromotions;
     std::vector<MaterialResetSnapshot> m_resetSnapshots;
+    std::vector<MaterialTween> m_tweens;
+    std::uint32_t m_tweenMask = 0;
+    std::vector<std::uint32_t> m_activeTweens;
+    std::vector<std::uint32_t> m_objectTweens;
+    std::vector<MaterialTweenKey> m_pendingTweens;
     EventRuntimeStats m_stats;
     std::uint32_t m_pairCacheMask = 0;
     std::vector<std::uint64_t> m_firedEvents;

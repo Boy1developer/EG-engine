@@ -88,6 +88,7 @@ enum class ConditionKind : std::uint8_t {
     MaterialChoice,
     MaterialTexture,
     MaterialTweening,
+    ObjectOpacityFading,
     Count,
 };
 
@@ -115,6 +116,7 @@ enum class ActionKind : std::uint8_t {
     TweenMaterialNumber,
     TweenMaterialColor,
     ResetMaterialProperty,
+    FadeOpacity,
     Count,
 };
 
@@ -174,6 +176,9 @@ struct EventSheet {
     static constexpr std::size_t MaxArgsPerAction = 8;
     // Texture paths and other material text (matches the registry's path limit).
     static constexpr std::size_t MaxMaterialTextLength = 1024;
+    // Hard limits for the material runtime tables (validated, not a slowdown).
+    static constexpr std::size_t MaxTweenTargets = 2048;
+    static constexpr std::size_t MaxResetSnapshots = 2048;
 
     std::vector<Event> events;
     std::uint64_t nextId = 1;

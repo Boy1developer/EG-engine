@@ -3410,6 +3410,236 @@ void TestMaterialWrites()
     }
 }
 
+void AddTweenEvent(eg::Scene& scene, const eg::ActionKind kind, const std::string_view property,
+                   const std::uint64_t objectId, std::vector<std::string> args,
+                   const std::uint8_t easing = 0, const eg::KeyCode key = eg::KeyCode::None)
+{
+    eg::Event* event = scene.Events().AddEvent();
+    if (key != eg::KeyCode::None) {
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::KeyPressed;
+        condition->key = key;
+    }
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = kind;
+    action->materialProperty = eg::MaterialPropertyIndex(property);
+    action->objectId = objectId;
+    action->mode = easing;
+    action->args = std::move(args);
+}
+
+void TestMaterialTweens()
+{
+    Check(eg::EasingFloat(0, 0.0F) == 0.0F && eg::EasingFloat(0, 0.25F) == 0.25F &&
+              eg::EasingFloat(0, 0.5F) == 0.5F && eg::EasingFloat(0, 1.0F) == 1.0F,
+          "linear easing is the identity");
+    Check(NearlyEqual(eg::EasingFloat(1, 0.25F), 0.15625F) &&
+              NearlyEqual(eg::EasingFloat(1, 0.5F), 0.5F) && eg::EasingFloat(1, 1.0F) == 1.0F,
+          "smooth step easing is 3t^2 - 2t^3");
+    Check(eg::EasingFloat(2, 0.5F) == 0.25F && eg::EasingFloat(2, 1.0F) == 1.0F,
+          "ease in is t^2");
+    Check(eg::EasingFloat(3, 0.5F) == 0.75F && eg::EasingFloat(3, 1.0F) == 1.0F,
+          "ease out is t(2 - t)");
+    Check(eg::EasingFloat(0, -1.0F) == 0.0F && eg::EasingFloat(0, 2.0F) == 1.0F,
+          "easing clamps t");
+
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.roughness = 0.0F;
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", cubeId,
+                      {"1", "1"});
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->material.roughness == 0.0F,
+              "a tween does not advance on the tick it starts");
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.25F),
+              "the tween advances by the fixed delta");
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.5F),
+              "a held action does not restart the tween");
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->material.roughness == 1.0F,
+              "the final tick snaps to the exact target");
+        Check(runtime.Stats().tweenUpdates == 4, "only active tweens are visited");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.roughness = 0.0F;
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", cubeId,
+                      {"1", "2"});
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", cubeId,
+                      {"0.9", "2"}, 0, eg::KeyCode::W);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.5F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.25F),
+              "the tween runs before the retarget");
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.4125F),
+              "a retarget starts from the current value");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::SceneObject* cube = scene.FindObject(cubeId);
+        cube->material.baseColor = {0.0F, 0.0F, 0.0F};
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialColor, "baseColor", cubeId,
+                      {"1", "0.5", "0.25", "1"});
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(NearlyEqual(cube->material.baseColor.x, 0.5F) &&
+                  NearlyEqual(cube->material.baseColor.y, 0.25F) &&
+                  NearlyEqual(cube->material.baseColor.z, 0.125F),
+              "a color tween interpolates every channel");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.metallic = 0.0F;
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "metallic", cubeId,
+                      {"1", "0"});
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->material.metallic == 1.0F,
+              "a zero duration snaps immediately");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        std::vector<eg::EventLogEntry> logs;
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "metallic", cubeId,
+                      {"1", "obj(" + std::to_string(lightId) + ").Width"});
+        eg::EventRuntimeSettings settings;
+        settings.logSink = [](void* context, const eg::EventLogEntry& entry) {
+            static_cast<std::vector<eg::EventLogEntry>*>(context)->push_back(entry);
+        };
+        settings.logContext = &logs;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(logs.size() == 1 && logs[0].kind == eg::EventLogKind::NonFiniteResult,
+              "a NaN duration is skipped and logged");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        AddTweenEvent(scene, eg::ActionKind::FadeOpacity, "opacity", cubeId, {"0.5", "1"});
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->material.surfaceType == eg::SurfaceType::Fade,
+              "fading opacity promotes an opaque surface");
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.opacity, 0.75F),
+              "the fade tween moves opacity");
+    }
+    {
+        eg::Scene scene;
+        std::vector<std::uint64_t> ids;
+        for (int index = 0; index < 10; ++index) {
+            const std::uint64_t id = scene.AddObject(eg::ObjectType::Cube).id;
+            scene.FindObject(id)->material.roughness = 0.0F;
+            ids.push_back(id);
+            AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", id,
+                          {"0.5", "1"});
+        }
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        for (const std::uint64_t id : ids)
+            Check(NearlyEqual(scene.FindObject(id)->material.roughness, 0.25F),
+                  "concurrent tweens all advance");
+        Check(runtime.Stats().tweenUpdates == 10, "every active tween is visited once");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->material.roughness = 0.0F;
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", cubeId,
+                      {"1", "1"});
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        scene.AddObject(eg::ObjectType::Cube); // structure revision change
+        runtime.Tick(scene, 0.25F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->material.roughness, 0.5F),
+              "an active tween survives a recompile");
+    }
+    {
+        const auto run = []() {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            scene.FindObject(cubeId)->material.roughness = 0.0F;
+            AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", cubeId,
+                          {"1", "3"}, 1);
+            eg::EventRuntime runtime;
+            runtime.Start(scene, {});
+            for (int tick = 0; tick < 90; ++tick)
+                runtime.Tick(scene, 1.0F / 30.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->material.roughness;
+        };
+        Check(run() == run(), "two identical runs give the same tween value");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        AddTweenEvent(scene, eg::ActionKind::TweenMaterialNumber, "roughness", cubeId,
+                      {"1", "10"});
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::MaterialTweening;
+        condition->materialProperty = eg::MaterialPropertyIndex("roughness");
+        condition->objectId = cubeId;
+        const std::uint64_t markerId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Action* marker = scene.Events().AddAction(event->id);
+        marker->kind = eg::ActionKind::ObjectNumber;
+        marker->objectId = markerId;
+        marker->property = eg::ObjectProperty::PositionX;
+        marker->modify = eg::ModifyOp::Add;
+        marker->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(markerId)->transform.position.x, 1.0F),
+              "the tweening condition is true while the tween runs");
+        runtime.Tick(scene, 20.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 0.5F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(markerId)->transform.position.x, 1.0F),
+              "the tweening condition is false after the tween ends");
+    }
+    {
+        eg::Scene scene;
+        for (int index = 0; index < 20; ++index) {
+            const std::uint64_t id = scene.AddObject(eg::ObjectType::Cube).id;
+            AddTweenEvent(scene, index % 2 == 0 ? eg::ActionKind::TweenMaterialNumber
+                                               : eg::ActionKind::TweenMaterialColor,
+                          index % 2 == 0 ? "roughness" : "baseColor", id,
+                          index % 2 == 0 ? std::vector<std::string>{"0.2", "5"}
+                                         : std::vector<std::string>{"1", "0.5", "0.2", "5"});
+        }
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand tween ticks allocate nothing");
+    }
+}
+
 } // namespace
 
 int main()
@@ -3444,6 +3674,7 @@ int main()
     TestMaterialEventModel();
     TestMaterialConditions();
     TestMaterialWrites();
+    TestMaterialTweens();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";
