@@ -179,6 +179,7 @@ struct MouseUsage {
     bool objectPick = false; // hover / click / drag on objects
     bool ground = false;     // ground position values
     bool drag = false;       // drag capture needs the topmost object
+    bool topMost = false;    // a TopMost hover row needs the nearest object
     bool any() const { return buttons || motion || objectPick || ground; }
 };
 

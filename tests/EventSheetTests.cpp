@@ -1743,13 +1743,13 @@ void TestMouseExpressions()
     Check(eg::CompileExpression("MouseNX", {}, expression, &error, &analysis),
           "a mouse expression compiles: " + error.message);
     Check(!expression.isConstant, "a mouse value is not folded to a constant");
-    Check(NearlyEqual(analysis.range.minimum, 0.0F) &&
-              NearlyEqual(analysis.range.maximum, 1.0F),
+    Check(NearlyEqual(analysis.range.lo, 0.0F) &&
+              NearlyEqual(analysis.range.hi, 1.0F),
           "the normalized mouse range is 0..1");
     Check(eg::CompileExpression("MouseDX", {}, expression, &error, &analysis),
           "the motion expression compiles");
-    Check(NearlyEqual(analysis.range.minimum, -eg::kMaxMouseDeltaPerFrame) &&
-              NearlyEqual(analysis.range.maximum, eg::kMaxMouseDeltaPerFrame),
+    Check(NearlyEqual(analysis.range.lo, -eg::kMaxMouseDeltaPerFrame) &&
+              NearlyEqual(analysis.range.hi, eg::kMaxMouseDeltaPerFrame),
           "the motion range is the per-frame clamp");
 
     // MouseOnGround tells a real 0 apart from no intersection.
