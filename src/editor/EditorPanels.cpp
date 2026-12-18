@@ -1321,27 +1321,34 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         !anyPopupOpen;
     if (samplingInput) {
         InputSnapshot frameInput = eg::editor::SampleKeyboard();
-        // The events see a mouse button only when its press started inside
-        // the viewport (D4); releases always pass so nothing stays stuck.
-        eg::editor::MouseSampleContext mouseContext;
-        mouseContext.viewportX = m_playViewportX;
-        mouseContext.viewportY = m_playViewportY;
-        mouseContext.viewportWidth = m_playViewportWidth;
-        mouseContext.viewportHeight = m_playViewportHeight;
-        mouseContext.captureAllowed = m_playMouseToEvents && !inputIo.KeyAlt &&
-            m_eventRuntime.Sheet().usesMouse() && m_playViewportHovered &&
-            !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
-            !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
-        mouseContext.rayValid = m_playRayValid;
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-            mouseContext.rayOrigin[axis] = m_playRayOrigin[axis];
-            mouseContext.rayDirection[axis] = m_playRayDirection[axis];
+        if (inputIo.KeyAlt) {
+            // Alt hands the mouse back to the editor: the events see none of
+            // it, and a held button stays ignored until it is released.
+            m_inputLatch.ReleaseMouse();
+            m_playMouseHeld = 0;
+        } else {
+            // The events see a mouse button only when its press started in
+            // the viewport (D4); releases always pass so nothing stays stuck.
+            eg::editor::MouseSampleContext mouseContext;
+            mouseContext.viewportX = m_playViewportX;
+            mouseContext.viewportY = m_playViewportY;
+            mouseContext.viewportWidth = m_playViewportWidth;
+            mouseContext.viewportHeight = m_playViewportHeight;
+            mouseContext.captureAllowed = m_playMouseToEvents &&
+                m_eventRuntime.Sheet().usesMouse() && m_playViewportHovered &&
+                !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
+                !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+            mouseContext.rayValid = m_playRayValid;
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                mouseContext.rayOrigin[axis] = m_playRayOrigin[axis];
+                mouseContext.rayDirection[axis] = m_playRayDirection[axis];
+            }
+            frameInput.mouse = eg::editor::SampleMouse(mouseContext);
+            m_playMouseHeld |= frameInput.mouse.pressedEdge;
+            m_playMouseHeld &=
+                static_cast<std::uint8_t>(~frameInput.mouse.releasedEdge);
+            frameInput.mouse.down &= m_playMouseHeld;
         }
-        frameInput.mouse = eg::editor::SampleMouse(mouseContext);
-        m_playMouseHeld |= frameInput.mouse.pressedEdge;
-        m_playMouseHeld &=
-            static_cast<std::uint8_t>(~frameInput.mouse.releasedEdge);
-        frameInput.mouse.down &= m_playMouseHeld;
         m_inputLatch.BeginFrame(frameInput);
     } else if (m_runtimeSession.IsPlaying()) {
         m_playMouseHeld = 0;

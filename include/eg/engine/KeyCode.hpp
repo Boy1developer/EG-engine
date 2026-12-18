@@ -150,6 +150,9 @@ public:
     // input), drops uncollected motion, and reports their release edges so
     // nothing stays stuck.
     void ReleaseAll();
+    // The mouse half of ReleaseAll (Alt hands the mouse back to the editor
+    // while Play captures it); the keyboard keeps its state.
+    void ReleaseMouse();
 
 private:
     InputSnapshot m_sampled;

@@ -1069,6 +1069,23 @@ void TestMouseLatch()
     Check(pressedAgain.mouse.down == static_cast<std::uint8_t>(left | right) &&
               pressedAgain.mouse.pressedEdge == static_cast<std::uint8_t>(left | right),
           "a real press works again after the buttons were released");
+
+    eg::InputLatch mouseOnly;
+    eg::InputSnapshot mixed;
+    mixed.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+    mixed.mouse.down = left;
+    mouseOnly.BeginFrame(mixed);
+    mouseOnly.ConsumeForTick();
+    mouseOnly.ReleaseMouse();
+    const eg::InputSnapshot afterMouseRelease = mouseOnly.ConsumeForTick();
+    Check(afterMouseRelease.mouse.down == 0 && afterMouseRelease.mouse.releasedEdge == left,
+          "release-mouse drops held buttons and reports their release");
+    Check(afterMouseRelease.down.test(static_cast<std::size_t>(eg::KeyCode::W)),
+          "release-mouse leaves the keyboard alone");
+    mouseOnly.BeginFrame(mixed);
+    const eg::InputSnapshot mouseStillHeld = mouseOnly.ConsumeForTick();
+    Check(mouseStillHeld.mouse.down == 0 && mouseStillHeld.mouse.pressedEdge == 0,
+          "a held button after release-mouse does not fabricate a press edge");
 }
 
 struct EventFixture {

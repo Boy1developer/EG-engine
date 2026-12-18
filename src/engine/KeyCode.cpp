@@ -115,14 +115,22 @@ void InputLatch::ReleaseAll()
     m_pending.pressedEdge.reset();
     m_suppressed |= m_sampled.down;
 
+    ReleaseMouse();
+
+    m_sampled = InputSnapshot{};
+}
+
+void InputLatch::ReleaseMouse()
+{
+    const std::uint32_t frame = m_sampled.mouse.frame;
     m_pending.mouse.releasedEdge |= m_sampled.mouse.down;
     m_pending.mouse.pressedEdge = 0;
     m_pending.mouse.deltaX = 0.0F;
     m_pending.mouse.deltaY = 0.0F;
     m_pending.mouse.wheel = 0.0F;
     m_suppressedMouse |= m_sampled.mouse.down;
-
-    m_sampled = InputSnapshot{};
+    m_sampled.mouse = MouseSnapshot{};
+    m_sampled.mouse.frame = frame;
 }
 
 } // namespace eg
