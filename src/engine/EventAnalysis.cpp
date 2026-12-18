@@ -3,6 +3,7 @@
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MaterialProperties.hpp>
+#include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/MathKernel.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/ValueRange.hpp>
@@ -150,6 +151,24 @@ std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition&
                     "A light has no shape to collide with; this condition is never true.");
         }
     }
+    if (condition.kind == ConditionKind::MaterialNumber ||
+        condition.kind == ConditionKind::MaterialColor ||
+        condition.kind == ConditionKind::MaterialChoice ||
+        condition.kind == ConditionKind::MaterialTexture ||
+        condition.kind == ConditionKind::MaterialTweening) {
+        if (const SceneObject* object = scene.FindObject(condition.objectId)) {
+            if (object->type != ObjectType::DirectionalLight) {
+                const std::size_t slotCount =
+                    object->type == ObjectType::Model && !object->materialSlots.empty()
+                    ? object->materialSlots.size() : 1;
+                if (condition.slot > slotCount) {
+                    Add(diagnostics, RowDiagnosticSeverity::Error,
+                        "Slot " + std::to_string(condition.slot) +
+                            " does not exist on this object.");
+                }
+            }
+        }
+    }
     if (condition.value.empty())
         return diagnostics;
     CompiledExpression expression;
@@ -218,7 +237,7 @@ std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition&
     return diagnostics;
 }
 
-std::vector<RowDiagnostic> AnalyzeAction(const Scene&, const Action& action)
+std::vector<RowDiagnostic> AnalyzeAction(const Scene& scene, const Action& action)
 {
     std::vector<RowDiagnostic> diagnostics;
     const auto argument = [&action](const std::size_t index, float& value) {
@@ -359,6 +378,63 @@ std::vector<RowDiagnostic> AnalyzeAction(const Scene&, const Action& action)
             float divisor = 0.0F;
             if (argument(0, divisor) && !(std::abs(divisor) >= kDivisionEpsilon))
                 Add(diagnostics, RowDiagnosticSeverity::Error, "Division by zero.");
+        }
+        if (const SceneObject* object = scene.FindObject(action.objectId)) {
+            if (object->type != ObjectType::DirectionalLight) {
+                const std::size_t slotCount =
+                    object->type == ObjectType::Model && !object->materialSlots.empty()
+                    ? object->materialSlots.size() : 1;
+                if (action.slot > slotCount) {
+                    Add(diagnostics, RowDiagnosticSeverity::Error,
+                        "Slot " + std::to_string(action.slot) +
+                            " does not exist on this object.");
+                }
+                bool separateMaps = false;
+                bool promotes = false;
+                bool cutout = false;
+                ForEachTargetSlot(*object, action.slot, [&](const std::uint8_t actualSlot) {
+                    const Material* material = MaterialForSlot(*object, actualSlot);
+                    if (material == nullptr)
+                        return;
+                    if (!material->roughnessMap.empty() || !material->metallicMap.empty() ||
+                        !material->aoMap.empty())
+                        separateMaps = true;
+                    if (material->surfaceType == SurfaceType::Opaque)
+                        promotes = true;
+                    if (material->surfaceType == SurfaceType::Cutout)
+                        cutout = true;
+                });
+                if ((property->id == "roughness" || property->id == "metallic") &&
+                    separateMaps) {
+                    Add(diagnostics, RowDiagnosticSeverity::Warning,
+                        "This slot has separate channel maps; the write is ignored while "
+                        "the renderer bakes the scalars into the packed texture.");
+                }
+                if (property->id == "opacity") {
+                    if (promotes) {
+                        Add(diagnostics, RowDiagnosticSeverity::Warning,
+                            "An opaque surface switches to Fade while its opacity is below 1.");
+                    }
+                    if (cutout) {
+                        Add(diagnostics, RowDiagnosticSeverity::Warning,
+                            "Cutout surfaces pop at the cutoff; they do not fade. "
+                            "Use Fade or Transparent.");
+                    }
+                }
+            }
+        }
+        if (property->id == "castShadow") {
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "Changing cast shadow re-renders that light's shadow map once.");
+        }
+        break;
+    }
+    case ActionKind::SetMaterialChoice:
+    case ActionKind::ResetMaterialProperty: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property != nullptr && property->id == "castShadow") {
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "Changing cast shadow re-renders that light's shadow map once.");
         }
         break;
     }

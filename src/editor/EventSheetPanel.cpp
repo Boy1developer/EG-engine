@@ -3,6 +3,7 @@
 #include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <imgui.h>
@@ -131,6 +132,27 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
             return "The value is not a valid expression.";
         return {};
     }
+    if (condition.kind == ConditionKind::MaterialNumber ||
+        condition.kind == ConditionKind::MaterialColor ||
+        condition.kind == ConditionKind::MaterialChoice ||
+        condition.kind == ConditionKind::MaterialTexture ||
+        condition.kind == ConditionKind::MaterialTweening) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        if (condition.kind != ConditionKind::MaterialTweening &&
+            condition.materialProperty == 0)
+            return "No material property is selected.";
+        if (condition.kind == ConditionKind::MaterialNumber ||
+            condition.kind == ConditionKind::MaterialColor) {
+            if (condition.value.empty())
+                return "The value to compare is empty.";
+            if (!Compiles(condition.value))
+                return "The value is not a valid expression.";
+        }
+        if (!condition.text.empty() && !IsValidMaterialTexturePath(condition.text))
+            return "The texture path is not a project image path.";
+        return {};
+    }
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
         condition.key == KeyCode::None)
@@ -158,6 +180,18 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
     }
     if (ActionNeedsOtherObject(action.kind) && action.otherObjectId == 0)
         return "No other object is selected.";
+    if (action.kind == ActionKind::SetMaterialNumber ||
+        action.kind == ActionKind::SetMaterialColor ||
+        action.kind == ActionKind::SetMaterialChoice ||
+        action.kind == ActionKind::SetMaterialTexture ||
+        action.kind == ActionKind::TweenMaterialNumber ||
+        action.kind == ActionKind::TweenMaterialColor) {
+        if (action.materialProperty == 0)
+            return "No material property is selected.";
+    }
+    if (action.kind == ActionKind::SetMaterialTexture && !action.text.empty() &&
+        !IsValidMaterialTexturePath(action.text))
+        return "The texture path is not a project image path.";
     for (const std::string& argument : action.args) {
         if (argument.empty())
             return "A value is empty.";

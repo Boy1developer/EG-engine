@@ -566,6 +566,27 @@ void TestBindingLru()
     Check(zero.Capacity() == 1, "a zero capacity still keeps one entry");
 }
 
+void TestRegistryCategories()
+{
+    std::vector<std::string_view> categories;
+    for (const eg::MaterialPropertyInfo& property : eg::MaterialProperties()) {
+        if (std::find(categories.begin(), categories.end(), property.category) ==
+            categories.end())
+            categories.push_back(property.category);
+    }
+    Check(categories.size() == 18, "the picker shows one tree per category");
+    std::size_t total = 0;
+    for (const std::string_view category : categories) {
+        std::size_t count = 0;
+        for (const eg::MaterialPropertyInfo& property : eg::MaterialProperties())
+            count += property.category == category ? 1 : 0;
+        Check(count > 0, "every category owns at least one property");
+        total += count;
+    }
+    Check(total == eg::MaterialProperties().size(),
+          "grouping the registry visits every property exactly once");
+}
+
 void TestValidityHelpers()
 {
     Check(eg::IsValidMaterial(eg::Material{}), "the default material is valid");
@@ -599,6 +620,7 @@ int main()
     TestTexturePathRules();
     TestMaterialBindingKeys();
     TestBindingLru();
+    TestRegistryCategories();
     TestAccessorsRoundTrip();
     TestInsideRangeStaysValid();
     TestValidityHelpers();
