@@ -1999,6 +1999,7 @@ void TestMousePicking()
         fixture.condition->key = eg::KeyCode::W;
         fixture.action->kind = eg::ActionKind::ObjectNumber;
         fixture.action->objectId = cubeId;
+        fixture.action->args = {"1"};
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         eg::InputSnapshot input = hoverTick(true);
