@@ -184,6 +184,23 @@ private:
     RuntimeSession m_runtimeSession;
     EventRuntime m_eventRuntime;
     InputLatch m_inputLatch;
+    // Play Input Capture: the viewport mouse goes to the events (Alt gives it
+    // back to the editor temporarily). Persisted in EditorSettings.
+    bool m_playMouseToEvents = true;
+    // Buttons whose press started inside the viewport; only those reach the
+    // events (a press outside and dragged in must not count).
+    std::uint8_t m_playMouseHeld = 0;
+    // Last viewport rectangle, hover state and world ray drawn (the input
+    // sampling above the viewport reads them one frame behind).
+    float m_playViewportX = 0.0F;
+    float m_playViewportY = 0.0F;
+    float m_playViewportWidth = 0.0F;
+    float m_playViewportHeight = 0.0F;
+    bool m_playViewportHovered = false;
+    bool m_playViewGizmoHovered = false;
+    bool m_playRayValid = false;
+    float m_playRayOrigin[3]{};
+    float m_playRayDirection[3]{};
     EventSheetPanel m_eventSheetPanel;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first

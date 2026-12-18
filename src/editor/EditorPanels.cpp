@@ -1226,6 +1226,7 @@ eg::EditorSettings EditorPanels::CaptureEditorSettings() const
     settings.cameraPivot = m_camera.Pivot();
     settings.showGrid = m_showViewportGrid;
     settings.snapEnabled = m_snapEnabled;
+    settings.mouseToEvents = m_playMouseToEvents;
     switch (m_gizmoMode) {
     case GizmoMode::Hand: settings.gizmoMode = "hand"; break;
     case GizmoMode::Translate: settings.gizmoMode = "translate"; break;
@@ -1244,6 +1245,7 @@ void EditorPanels::ApplyEditorSettings(const eg::EditorSettings& settings)
     }
     m_showViewportGrid = settings.showGrid;
     m_snapEnabled = settings.snapEnabled;
+    m_playMouseToEvents = settings.mouseToEvents;
     if (settings.gizmoMode == "hand")
         m_gizmoMode = GizmoMode::Hand;
     else if (settings.gizmoMode == "rotate")
@@ -1317,10 +1319,33 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     const bool samplingInput = m_runtimeSession.IsPlaying() &&
         !m_runtimeSession.IsPaused() && !inputIo.WantTextInput && !inputIo.AppFocusLost &&
         !anyPopupOpen;
-    if (samplingInput)
-        m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
-    else if (m_runtimeSession.IsPlaying())
+    if (samplingInput) {
+        InputSnapshot frameInput = eg::editor::SampleKeyboard();
+        // The events see a mouse button only when its press started inside
+        // the viewport (D4); releases always pass so nothing stays stuck.
+        eg::editor::MouseSampleContext mouseContext;
+        mouseContext.viewportX = m_playViewportX;
+        mouseContext.viewportY = m_playViewportY;
+        mouseContext.viewportWidth = m_playViewportWidth;
+        mouseContext.viewportHeight = m_playViewportHeight;
+        mouseContext.captureAllowed = m_playMouseToEvents && !inputIo.KeyAlt &&
+            m_playViewportHovered && !m_playViewGizmoHovered && !anyPopupOpen &&
+            !inputIo.WantTextInput && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+        mouseContext.rayValid = m_playRayValid;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            mouseContext.rayOrigin[axis] = m_playRayOrigin[axis];
+            mouseContext.rayDirection[axis] = m_playRayDirection[axis];
+        }
+        frameInput.mouse = eg::editor::SampleMouse(mouseContext);
+        m_playMouseHeld |= frameInput.mouse.pressedEdge;
+        m_playMouseHeld &=
+            static_cast<std::uint8_t>(~frameInput.mouse.releasedEdge);
+        frameInput.mouse.down &= m_playMouseHeld;
+        m_inputLatch.BeginFrame(frameInput);
+    } else if (m_runtimeSession.IsPlaying()) {
+        m_playMouseHeld = 0;
         m_inputLatch.ReleaseAll(); // no stuck keys while unfocused, typing or in a dialog
+    }
     m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
                                  m_centerView == CenterView::Events);
     m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
@@ -1620,6 +1645,12 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
         toolbar.Place(112.0F);
         ImGui::TextDisabled("%llu fixed ticks",
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
+        toolbar.Record();
+        toolbar.Place(190.0F);
+        ImGui::Checkbox("Mouse to events", &m_playMouseToEvents);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Hand the viewport mouse to the event sheets during Play.\n"
+                              "Hold Alt to use the editor mouse temporarily.");
         toolbar.Record();
     }
     if (!m_hasProject && !m_runtimeSession.IsPlaying()) {
@@ -2585,6 +2616,12 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         ImGui::EndPopup();
     }
     const ImVec2 size = ImGui::GetContentRegionAvail();
+    if (size.x <= 1.0F || size.y <= 1.0F) {
+        m_playViewportWidth = 0.0F;
+        m_playViewportHeight = 0.0F;
+        m_playViewportHovered = false;
+        m_playRayValid = false;
+    }
     if (size.x > 1.0F && size.y > 1.0F) {
         const ImVec2 viewportPosition = ImGui::GetCursorScreenPos();
         const ImVec2 viewportBottomRight(viewportPosition.x + size.x, viewportPosition.y + size.y);
@@ -2592,6 +2629,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight) &&
             !ImGui::IsAnyItemActive();
         ImGuiIO& io = ImGui::GetIO();
+        // Play Input Capture: while it is on, the viewport mouse belongs to
+        // the events; Alt gives it back to the editor for a moment.
+        const bool playMouseCapture = m_runtimeSession.IsPlaying() &&
+            !m_runtimeSession.IsPaused() && m_playMouseToEvents && !io.KeyAlt;
+        const bool editorMouse = !playMouseCapture;
         const bool cameraInputAllowed = !io.WantTextInput && !m_addLightPopupOpen;
         const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(
             viewportHovered, io.WantTextInput, ImGui::IsAnyItemActive(), m_camera.IsFlying(),
@@ -2603,21 +2645,23 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         input.deltaTime = deltaTime;
         input.viewportHeight = size.y;
         input.viewportHovered = viewportHovered;
-        input.rightPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-        input.rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
-        input.leftPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        input.leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
-        input.middlePressed = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
-        input.middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+        input.rightPressed = editorMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        input.rightDown = editorMouse && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        input.leftPressed = editorMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        input.leftDown = editorMouse && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        input.middlePressed = editorMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+        input.middleDown = editorMouse && ImGui::IsMouseDown(ImGuiMouseButton_Middle);
         input.alt = io.KeyAlt;
         input.control = io.KeyCtrl;
         input.shift = io.KeyShift;
         input.gizmoOver = ImGuizmo::IsOver();
         input.gizmoUsing = ImGuizmo::IsUsing();
         input.handTool = m_gizmoMode == GizmoMode::Hand;
-        input.scroll = (viewportHovered || m_camera.IsFlying()) ? io.MouseWheel : 0.0F;
-        input.mouseDeltaX = m_camera.IsFlying() ? m_rawMouseDeltaX : io.MouseDelta.x;
-        input.mouseDeltaY = m_camera.IsFlying() ? m_rawMouseDeltaY : io.MouseDelta.y;
+        input.scroll = editorMouse && (viewportHovered || m_camera.IsFlying()) ? io.MouseWheel : 0.0F;
+        input.mouseDeltaX = editorMouse
+            ? (m_camera.IsFlying() ? m_rawMouseDeltaX : io.MouseDelta.x) : 0.0F;
+        input.mouseDeltaY = editorMouse
+            ? (m_camera.IsFlying() ? m_rawMouseDeltaY : io.MouseDelta.y) : 0.0F;
         if (cameraInputAllowed) {
             if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_F) && m_selectedObjectId != 0) {
                 if (const SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
@@ -2669,6 +2713,24 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_rawMouseDeltaY = 0.0F;
 
         viewport.UpdateCameraState(m_camera, size.x, size.y);
+        // Remember the rectangle and the ray for the event sampling above
+        // (it runs before the viewport is drawn, so it uses last frame's).
+        m_playViewportX = viewportPosition.x;
+        m_playViewportY = viewportPosition.y;
+        m_playViewportWidth = size.x;
+        m_playViewportHeight = size.y;
+        m_playViewportHovered = viewportHovered;
+        Vec3 playRayOrigin{};
+        Vec3 playRayDirection{};
+        m_playRayValid = viewport.MakeRay(io.MousePos.x, io.MousePos.y, viewportPosition.x,
+                                         viewportPosition.y, size.x, size.y,
+                                         playRayOrigin, playRayDirection);
+        m_playRayOrigin[0] = playRayOrigin.x;
+        m_playRayOrigin[1] = playRayOrigin.y;
+        m_playRayOrigin[2] = playRayOrigin.z;
+        m_playRayDirection[0] = playRayDirection.x;
+        m_playRayDirection[1] = playRayDirection.y;
+        m_playRayDirection[2] = playRayDirection.z;
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
         renderer.SetAssetBasePath(AssetBaseDirectory());
@@ -2734,6 +2796,16 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 {textPosition.x + textSize.x + 5.0F, textPosition.y + textSize.y + 3.0F},
                 IM_COL32(12, 14, 18, 190), 3.0F);
             drawList->AddText(textPosition, IM_COL32(235, 240, 245, 255), overlay);
+        }
+        if (playMouseCapture) {
+            constexpr const char* badge = "Mouse -> Events (Alt: editor)";
+            const ImVec2 badgeSize = ImGui::CalcTextSize(badge);
+            const ImVec2 badgePosition(viewportPosition.x + size.x - badgeSize.x - 18.0F,
+                                       viewportPosition.y + 10.0F);
+            drawList->AddRectFilled({badgePosition.x - 5.0F, badgePosition.y - 3.0F},
+                {badgePosition.x + badgeSize.x + 5.0F, badgePosition.y + badgeSize.y + 3.0F},
+                IM_COL32(12, 14, 18, 190), 3.0F);
+            drawList->AddText(badgePosition, IM_COL32(235, 240, 245, 255), badge);
         }
         // Directional light markers: a disc with short rays plus a whisker
         // along the travel direction, drawn in screen space only (no scene
@@ -2868,9 +2940,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             }
         }
         drawList->PopClipRect();
-        const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        const bool selectClick = !playMouseCapture &&
+            ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
         const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
+        m_playViewGizmoHovered = viewGizmoHovered;
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
@@ -2885,7 +2959,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
-            if (m_gizmoMode != GizmoMode::Hand) {
+            if (!playMouseCapture && m_gizmoMode != GizmoMode::Hand) {
                 int operation = ImGuizmo::TRANSLATE;
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
                 if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)

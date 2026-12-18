@@ -155,4 +155,42 @@ InputSnapshot SampleKeyboard()
     return snapshot;
 }
 
+MouseSnapshot SampleMouse(const MouseSampleContext& context)
+{
+    MouseSnapshot snapshot;
+    if (context.viewportWidth > 1.0F && context.viewportHeight > 1.0F) {
+        snapshot.inViewport = ImGui::IsMouseHoveringRect(
+            ImVec2(context.viewportX, context.viewportY),
+            ImVec2(context.viewportX + context.viewportWidth,
+                   context.viewportY + context.viewportHeight));
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    for (std::uint8_t bit = 0; bit < kMouseButtonCount; ++bit) {
+        const auto mask = static_cast<std::uint8_t>(1U << bit);
+        // MouseButton::Left is 1 and ImGui's Left is 0; the order matches.
+        const int button = static_cast<int>(bit);
+        if (ImGui::IsMouseDown(button))
+            snapshot.down |= mask;
+        if (context.captureAllowed && ImGui::IsMouseClicked(button, false))
+            snapshot.pressedEdge |= mask;
+        if (ImGui::IsMouseReleased(button))
+            snapshot.releasedEdge |= mask;
+    }
+    if (snapshot.inViewport) {
+        snapshot.x = io.MousePos.x - context.viewportX;
+        snapshot.y = io.MousePos.y - context.viewportY;
+        snapshot.nx = snapshot.x / context.viewportWidth;
+        snapshot.ny = snapshot.y / context.viewportHeight;
+    }
+    snapshot.deltaX = io.MouseDelta.x;
+    snapshot.deltaY = io.MouseDelta.y;
+    snapshot.wheel = io.MouseWheel;
+    snapshot.hasRay = context.rayValid;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        snapshot.rayOrigin[axis] = context.rayOrigin[axis];
+        snapshot.rayDir[axis] = context.rayDirection[axis];
+    }
+    return snapshot;
+}
+
 } // namespace eg::editor

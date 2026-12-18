@@ -2068,6 +2068,7 @@ void TestProjectSystem()
     settings.cameraPivot = {0.0F, 1.0F, 0.0F};
     settings.showGrid = false;
     settings.snapEnabled = true;
+    settings.mouseToEvents = false;
     settings.gizmoMode = "rotate";
     settings.lastScene = "scenes/Level 2.egscene";
     settings.lastSceneName = "Level 2";
@@ -2079,6 +2080,7 @@ void TestProjectSystem()
           "editor settings deserialize: " + error);
     Check(settingsLoaded.hasCamera && settingsLoaded.showGrid == settings.showGrid &&
               settingsLoaded.snapEnabled == settings.snapEnabled &&
+              settingsLoaded.mouseToEvents == settings.mouseToEvents &&
               settingsLoaded.gizmoMode == settings.gizmoMode &&
               settingsLoaded.lastScene == settings.lastScene &&
               settingsLoaded.lastSceneName == settings.lastSceneName &&

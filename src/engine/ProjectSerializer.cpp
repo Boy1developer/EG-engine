@@ -1202,6 +1202,8 @@ bool SerializeEditorSettings(const EditorSettings& settings, std::string& output
     beginField();
     stream << "\"snapEnabled\": " << (settings.snapEnabled ? "true" : "false");
     beginField();
+    stream << "\"mouseToEvents\": " << (settings.mouseToEvents ? "true" : "false");
+    beginField();
     stream << "\"gizmoMode\": ";
     WriteEscaped(stream, settings.gizmoMode);
     if (!lastScene.empty()) {
@@ -1279,7 +1281,8 @@ bool DeserializeEditorSettings(const std::string_view input, EditorSettings& set
         target = *flag;
         return true;
     };
-    if (!readBool("showGrid", result.showGrid) || !readBool("snapEnabled", result.snapEnabled))
+    if (!readBool("showGrid", result.showGrid) || !readBool("snapEnabled", result.snapEnabled) ||
+        !readBool("mouseToEvents", result.mouseToEvents))
         return false;
 
     std::string gizmoMode;

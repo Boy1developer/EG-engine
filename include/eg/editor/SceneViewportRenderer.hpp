@@ -32,6 +32,10 @@ public:
     void UpdateCameraState(const EditorCamera& camera, float width, float height);
     bool ProjectToScreen(Vec3 world, float viewportX, float viewportY, float width,
                          float height, Vec3& screen) const;
+    // World-space ray through a screen point. The single source of the ray
+    // used by picking, ground intersection and the event mouse sampling.
+    bool MakeRay(float screenX, float screenY, float viewportX, float viewportY,
+                 float width, float height, Vec3& origin, Vec3& direction) const;
     bool IntersectGroundPlane(float screenX, float screenY, float viewportX,
                               float viewportY, float width, float height,
                               Vec3& position) const;

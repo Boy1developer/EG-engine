@@ -237,12 +237,13 @@ bool SceneViewportRenderer::ProjectToScreen(const Vec3 world, const float viewpo
     return true;
 }
 
-bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const float screenY,
-                                                  const float viewportX, const float viewportY,
-                                                  const float width, const float height,
-                                                  Vec3& position) const
+bool SceneViewportRenderer::MakeRay(const float screenX, const float screenY,
+                                    const float viewportX, const float viewportY,
+                                    const float width, const float height,
+                                    Vec3& origin, Vec3& direction) const
 {
-    if (width <= 0.0F || height <= 0.0F) return false;
+    if (width <= 0.0F || height <= 0.0F)
+        return false;
     const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
     const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
     const XMMATRIX view = XMLoadFloat4x4(&m_view);
@@ -257,10 +258,26 @@ bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const floa
         : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
     const XMVECTOR worldDirection = XMVector3Normalize(
         XMVector3TransformNormal(viewDirection, inverseView));
-    XMFLOAT3 origin{};
-    XMFLOAT3 direction{};
-    XMStoreFloat3(&origin, worldOrigin);
-    XMStoreFloat3(&direction, worldDirection);
+    XMFLOAT3 originFloat{};
+    XMFLOAT3 directionFloat{};
+    XMStoreFloat3(&originFloat, worldOrigin);
+    XMStoreFloat3(&directionFloat, worldDirection);
+    origin = {originFloat.x, originFloat.y, originFloat.z};
+    direction = {directionFloat.x, directionFloat.y, directionFloat.z};
+    return std::isfinite(origin.x) && std::isfinite(origin.y) &&
+        std::isfinite(origin.z) && std::isfinite(direction.x) &&
+        std::isfinite(direction.y) && std::isfinite(direction.z);
+}
+
+bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const float screenY,
+                                                  const float viewportX, const float viewportY,
+                                                  const float width, const float height,
+                                                  Vec3& position) const
+{
+    Vec3 origin{};
+    Vec3 direction{};
+    if (!MakeRay(screenX, screenY, viewportX, viewportY, width, height, origin, direction))
+        return false;
     if (std::abs(direction.y) < 1.0e-6F) return false;
     const float distance = -origin.y / direction.y;
     if (!std::isfinite(distance) || distance < 0.0F) return false;
@@ -274,22 +291,14 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
                                           float height,
                                           const ModelBoundsProvider& boundsProvider) const
 {
-    if (width <= 0.0F || height <= 0.0F)
+    Vec3 rayOrigin{};
+    Vec3 rayDirection{};
+    if (!MakeRay(screenX, screenY, viewportX, viewportY, width, height, rayOrigin,
+                 rayDirection))
         return 0;
-    const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
-    const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
-    const XMMATRIX view = XMLoadFloat4x4(&m_view);
-    const XMMATRIX inverseView = XMMatrixInverse(nullptr, view);
-    const XMVECTOR viewDirection = XMVector3Normalize(
-        XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 1.0F, 0.0F));
-    const XMVECTOR viewOrigin = m_orthographic
-        ? XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 0.0F, 1.0F)
-        : XMVectorZero();
-    const XMVECTOR worldOrigin = m_orthographic
-        ? XMVector3TransformCoord(viewOrigin, inverseView)
-        : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
-    const XMVECTOR worldDirection = XMVector3Normalize(
-        XMVector3TransformNormal(viewDirection, inverseView));
+    const XMVECTOR worldOrigin = XMVectorSet(rayOrigin.x, rayOrigin.y, rayOrigin.z, 1.0F);
+    const XMVECTOR worldDirection =
+        XMVectorSet(rayDirection.x, rayDirection.y, rayDirection.z, 0.0F);
     float nearestWorld = FLT_MAX;
     std::uint64_t selected = 0;
     for (const SceneObject& object : scene.Objects()) {
