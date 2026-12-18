@@ -405,6 +405,9 @@ void EventRuntime::CompileMaterialTweens(const Scene& scene)
     m_tweens.assign(size, MaterialTween{});
     m_tweenMask = static_cast<std::uint32_t>(size - 1);
     m_activeTweens.clear();
+    // Every tween is listed at most once, so this capacity is enough: the
+    // active list never allocates during a tick.
+    m_activeTweens.reserve(targetCount);
     m_objectTweens.assign(scene.Objects().size(), 0);
     for (std::size_t index = 0; index < targetCount; ++index) {
         const MaterialTweenKey& key = m_pendingTweens[index];
