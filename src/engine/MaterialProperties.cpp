@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <string>
 
 namespace eg {
 
@@ -80,6 +82,15 @@ void SetMetallicChannel(Material& material, const int value)
 
 constexpr float kFloatMax = (std::numeric_limits<float>::max)();
 
+// Display names for Choice/Bool/Channel values (indexed from minimum).
+constexpr std::string_view kOffOnNames[] = {"Off", "On"};
+constexpr std::string_view kSurfaceTypeNames[] = {"Opaque", "Cutout", "Fade", "Transparent"};
+constexpr std::string_view kRenderFaceNames[] = {"Front", "Back", "Both"};
+constexpr std::string_view kWorkflowNames[] = {"Metallic", "Specular"};
+constexpr std::string_view kSmoothnessSourceNames[] = {"Roughness", "Metallic alpha",
+                                                      "Albedo alpha"};
+constexpr std::string_view kChannelNames[] = {"Unused", "R", "G", "B"};
+
 constexpr MaterialPropertyInfo kProperties[] = {
     // --- Base ---
     {.id = "baseColor", .label = "Base color", .category = "Base",
@@ -117,12 +128,12 @@ constexpr MaterialPropertyInfo kProperties[] = {
      .type = MaterialPropertyType::Choice, .cost = MaterialCost::PipelineVariant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = 0.0F, .maximum = 3.0F, .intGetter = &GetSurfaceType,
-     .intSetter = &SetSurfaceType},
+     .intSetter = &SetSurfaceType, .choices = kSurfaceTypeNames},
     {.id = "renderFace", .label = "Render face", .category = "Surface",
      .type = MaterialPropertyType::Choice, .cost = MaterialCost::PipelineVariant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = 0.0F, .maximum = 2.0F, .intGetter = &GetRenderFace,
-     .intSetter = &SetRenderFace},
+     .intSetter = &SetRenderFace, .choices = kRenderFaceNames},
     // --- Emission ---
     {.id = "emissive", .label = "Emissive color", .category = "Emission",
      .type = MaterialPropertyType::Color, .cost = MaterialCost::Constant,
@@ -135,7 +146,8 @@ constexpr MaterialPropertyInfo kProperties[] = {
     {.id = "emissionEnabled", .label = "Emission enabled", .category = "Emission",
      .type = MaterialPropertyType::Bool, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
-     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::emissionEnabled},
+     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::emissionEnabled,
+     .choices = kOffOnNames},
     // --- Specular ---
     {.id = "specularColor", .label = "Specular color", .category = "Specular",
      .type = MaterialPropertyType::Color, .cost = MaterialCost::Constant,
@@ -148,43 +160,45 @@ constexpr MaterialPropertyInfo kProperties[] = {
     {.id = "specularHighlights", .label = "Specular highlights", .category = "Specular",
      .type = MaterialPropertyType::Bool, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
-     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::specularHighlights},
+     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::specularHighlights,
+     .choices = kOffOnNames},
     {.id = "environmentReflections", .label = "Environment reflections",
      .category = "Specular", .type = MaterialPropertyType::Bool,
      .cost = MaterialCost::Constant, .aggregate = MaterialAggregate::First,
      .target = MaterialTarget::Material, .minimum = 0.0F, .maximum = 1.0F,
-     .boolean = &Material::environmentReflections},
+     .boolean = &Material::environmentReflections, .choices = kOffOnNames},
     {.id = "workflow", .label = "Workflow", .category = "Specular",
      .type = MaterialPropertyType::Choice, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = 0.0F, .maximum = 1.0F, .intGetter = &GetWorkflow,
-     .intSetter = &SetWorkflow},
+     .intSetter = &SetWorkflow, .choices = kWorkflowNames},
     // --- Smoothness ---
     {.id = "smoothnessSource", .label = "Smoothness source", .category = "Smoothness",
      .type = MaterialPropertyType::Choice, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = 0.0F, .maximum = 2.0F, .intGetter = &GetSmoothnessSource,
-     .intSetter = &SetSmoothnessSource},
+     .intSetter = &SetSmoothnessSource, .choices = kSmoothnessSourceNames},
     {.id = "invertSmoothness", .label = "Invert smoothness", .category = "Smoothness",
      .type = MaterialPropertyType::Bool, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
-     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::invertSmoothness},
+     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::invertSmoothness,
+     .choices = kOffOnNames},
     // --- Channels ---
     {.id = "aoChannel", .label = "AO channel", .category = "Channels",
      .type = MaterialPropertyType::Channel, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = -1.0F, .maximum = 2.0F, .intGetter = &GetAoChannel,
-     .intSetter = &SetAoChannel},
+     .intSetter = &SetAoChannel, .choices = kChannelNames},
     {.id = "roughnessChannel", .label = "Roughness channel", .category = "Channels",
      .type = MaterialPropertyType::Channel, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = -1.0F, .maximum = 2.0F, .intGetter = &GetRoughnessChannel,
-     .intSetter = &SetRoughnessChannel},
+     .intSetter = &SetRoughnessChannel, .choices = kChannelNames},
     {.id = "metallicChannel", .label = "Metallic channel", .category = "Channels",
      .type = MaterialPropertyType::Channel, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
      .minimum = -1.0F, .maximum = 2.0F, .intGetter = &GetMetallicChannel,
-     .intSetter = &SetMetallicChannel},
+     .intSetter = &SetMetallicChannel, .choices = kChannelNames},
     // --- Height ---
     {.id = "heightScale", .label = "Height scale", .category = "Height",
      .type = MaterialPropertyType::Number, .cost = MaterialCost::Constant,
@@ -243,7 +257,8 @@ constexpr MaterialPropertyInfo kProperties[] = {
     {.id = "triplanar", .label = "Triplanar", .category = "Triplanar",
      .type = MaterialPropertyType::Bool, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
-     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::triplanar},
+     .minimum = 0.0F, .maximum = 1.0F, .boolean = &Material::triplanar,
+     .choices = kOffOnNames},
     {.id = "triplanarSharpness", .label = "Triplanar sharpness", .category = "Triplanar",
      .type = MaterialPropertyType::Number, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Material,
@@ -351,11 +366,13 @@ constexpr MaterialPropertyInfo kProperties[] = {
     {.id = "castShadow", .label = "Cast shadow", .category = "Object shadows",
      .type = MaterialPropertyType::Bool, .cost = MaterialCost::ShadowKey,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Object,
-     .minimum = 0.0F, .maximum = 1.0F, .objectBoolean = &SceneObject::castShadow},
+     .minimum = 0.0F, .maximum = 1.0F, .objectBoolean = &SceneObject::castShadow,
+     .choices = kOffOnNames},
     {.id = "receiveShadow", .label = "Receive shadow", .category = "Object shadows",
      .type = MaterialPropertyType::Bool, .cost = MaterialCost::Constant,
      .aggregate = MaterialAggregate::First, .target = MaterialTarget::Object,
-     .minimum = 0.0F, .maximum = 1.0F, .objectBoolean = &SceneObject::receiveShadow},
+     .minimum = 0.0F, .maximum = 1.0F, .objectBoolean = &SceneObject::receiveShadow,
+     .choices = kOffOnNames},
 };
 
 constexpr MaterialPropertyExclusion kExclusions[] = {
@@ -388,6 +405,82 @@ const MaterialPropertyInfo* FindMaterialProperty(const std::string_view id)
 std::span<const MaterialPropertyExclusion> ExcludedMaterialProperties()
 {
     return kExclusions;
+}
+
+std::uint16_t MaterialPropertyIndex(const std::string_view id)
+{
+    for (std::size_t index = 0; index < std::size(kProperties); ++index) {
+        if (kProperties[index].id == id)
+            return static_cast<std::uint16_t>(index + 1);
+    }
+    return 0;
+}
+
+const MaterialPropertyInfo* MaterialPropertyAt(const std::uint16_t index)
+{
+    if (index == 0 || index > std::size(kProperties))
+        return nullptr;
+    return &kProperties[index - 1];
+}
+
+std::uint8_t MaterialChoiceMode(const MaterialPropertyInfo& property, const int value)
+{
+    const int mode = property.type == MaterialPropertyType::Channel ? value + 1 : value;
+    return static_cast<std::uint8_t>(mode < 0 ? 0 : mode > 255 ? 255 : mode);
+}
+
+int MaterialChoiceValue(const MaterialPropertyInfo& property, const std::uint8_t mode)
+{
+    return property.type == MaterialPropertyType::Channel ? static_cast<int>(mode) - 1
+                                                          : static_cast<int>(mode);
+}
+
+bool MaterialChoiceProperty(const MaterialPropertyInfo& property)
+{
+    return property.type == MaterialPropertyType::Choice ||
+        property.type == MaterialPropertyType::Bool ||
+        property.type == MaterialPropertyType::Channel;
+}
+
+bool MaterialChoiceModeValid(const MaterialPropertyInfo& property, const std::uint8_t mode)
+{
+    const int value = MaterialChoiceValue(property, mode);
+    return static_cast<float>(value) >= property.minimum &&
+        static_cast<float>(value) <= property.maximum;
+}
+
+bool IsValidMaterialTexturePath(const std::string_view path)
+{
+    if (path.empty() || path.size() > kMaxMaterialTexturePathLength)
+        return false;
+    // No backslashes (Windows separators or escape tricks), no drive letters
+    // or stream names (colon), no control characters.
+    for (const char c : path) {
+        if (c == '\\' || c == ':' || c < 0x20)
+            return false;
+    }
+    // Every segment must be a real name: rejects "/x", "x/", "a//b", "." and "..".
+    std::size_t begin = 0;
+    while (begin <= path.size()) {
+        const std::size_t end = path.find('/', begin);
+        const std::string_view segment = end == std::string_view::npos
+            ? path.substr(begin) : path.substr(begin, end - begin);
+        if (segment.empty() || segment == "." || segment == "..")
+            return false;
+        if (end == std::string_view::npos)
+            break;
+        begin = end + 1;
+    }
+    const std::size_t dot = path.rfind('.');
+    if (dot == std::string_view::npos || dot == 0)
+        return false;
+    std::string extension(path.substr(dot));
+    for (char& c : extension) {
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    return extension == ".png" || extension == ".jpg" || extension == ".jpeg" ||
+        extension == ".tga";
 }
 
 bool IsValidMaterial(const Material& material)

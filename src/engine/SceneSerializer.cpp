@@ -778,6 +778,28 @@ bool ReadCondition(const JsonValue& value, Condition& result, std::string* error
         return false;
     }
     result.mode = static_cast<std::uint8_t>(mode);
+    if (const JsonValue* propertyValue = Find(*object, "materialProperty")) {
+        const auto* propertyText = std::get_if<std::string>(&propertyValue->value);
+        if (propertyText == nullptr) {
+            SetError(error, "Event sheet material property must be a string.");
+            return false;
+        }
+        result.materialProperty = MaterialPropertyIndex(*propertyText);
+        if (result.materialProperty == 0) {
+            SetError(error, "Unknown event sheet material property '" + *propertyText + "'.");
+            return false;
+        }
+    }
+    int slot = result.slot;
+    if (!ReadOptionalInt(*object, "slot", slot, 0, 255)) {
+        SetError(error, "Event sheet condition has an invalid material slot.");
+        return false;
+    }
+    result.slot = static_cast<std::uint8_t>(slot);
+    if (Find(*object, "text") != nullptr && !ReadString(*object, "text", result.text)) {
+        SetError(error, "Event sheet condition text must be a string.");
+        return false;
+    }
     if (Find(*object, "value") != nullptr && !ReadString(*object, "value", result.value)) {
         SetError(error, "Event sheet condition value must be a string.");
         return false;
@@ -829,6 +851,34 @@ bool ReadAction(const JsonValue& value, Action& result, std::string* error)
             }
             result.args.push_back(*text);
         }
+    }
+    int mode = result.mode;
+    if (!ReadOptionalInt(*object, "mode", mode, 0, 255)) {
+        SetError(error, "Event sheet action has an invalid mode.");
+        return false;
+    }
+    result.mode = static_cast<std::uint8_t>(mode);
+    if (const JsonValue* propertyValue = Find(*object, "materialProperty")) {
+        const auto* propertyText = std::get_if<std::string>(&propertyValue->value);
+        if (propertyText == nullptr) {
+            SetError(error, "Event sheet material property must be a string.");
+            return false;
+        }
+        result.materialProperty = MaterialPropertyIndex(*propertyText);
+        if (result.materialProperty == 0) {
+            SetError(error, "Unknown event sheet material property '" + *propertyText + "'.");
+            return false;
+        }
+    }
+    int slot = result.slot;
+    if (!ReadOptionalInt(*object, "slot", slot, 0, 255)) {
+        SetError(error, "Event sheet action has an invalid material slot.");
+        return false;
+    }
+    result.slot = static_cast<std::uint8_t>(slot);
+    if (Find(*object, "text") != nullptr && !ReadString(*object, "text", result.text)) {
+        SetError(error, "Event sheet action text must be a string.");
+        return false;
     }
     return true;
 }
@@ -1140,6 +1190,14 @@ void WriteCondition(std::ostringstream& stream, const Condition& condition)
         stream << ", \"value\": ";
         WriteEscaped(stream, condition.value);
     }
+    if (const MaterialPropertyInfo* material = MaterialPropertyAt(condition.materialProperty))
+        stream << ", \"materialProperty\": \"" << material->id << '"';
+    if (condition.slot != 0)
+        stream << ", \"slot\": " << static_cast<unsigned>(condition.slot);
+    if (!condition.text.empty()) {
+        stream << ", \"text\": ";
+        WriteEscaped(stream, condition.text);
+    }
     stream.put('}');
 }
 
@@ -1161,6 +1219,16 @@ void WriteAction(std::ostringstream& stream, const Action& action)
             WriteEscaped(stream, action.args[index]);
         }
         stream.put(']');
+    }
+    if (action.mode != 0)
+        stream << ", \"mode\": " << static_cast<unsigned>(action.mode);
+    if (const MaterialPropertyInfo* material = MaterialPropertyAt(action.materialProperty))
+        stream << ", \"materialProperty\": \"" << material->id << '"';
+    if (action.slot != 0)
+        stream << ", \"slot\": " << static_cast<unsigned>(action.slot);
+    if (!action.text.empty()) {
+        stream << ", \"text\": ";
+        WriteEscaped(stream, action.text);
     }
     stream.put('}');
 }

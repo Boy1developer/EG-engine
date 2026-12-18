@@ -403,6 +403,68 @@ void TestSerializerKeysAreRegistered()
     }
 }
 
+void TestRegistryLookupHelpers()
+{
+    const std::span<const eg::MaterialPropertyInfo> properties = eg::MaterialProperties();
+    for (std::size_t index = 0; index < properties.size(); ++index) {
+        const eg::MaterialPropertyInfo& property = properties[index];
+        const std::uint16_t field = eg::MaterialPropertyIndex(property.id);
+        Check(static_cast<std::size_t>(field) == index + 1,
+              "the 1-based field index matches the table order");
+        Check(eg::MaterialPropertyAt(field) == &property, "the field index resolves back");
+    }
+    Check(eg::MaterialPropertyAt(0) == nullptr, "field 0 is none");
+    Check(eg::MaterialPropertyAt(static_cast<std::uint16_t>(properties.size() + 1)) == nullptr,
+          "a field past the table is none");
+    Check(eg::MaterialPropertyIndex("not_a_property") == 0, "unknown ids map to none");
+}
+
+void TestChoiceValues()
+{
+    for (const eg::MaterialPropertyInfo& property : eg::MaterialProperties()) {
+        if (!eg::MaterialChoiceProperty(property))
+            continue;
+        Check(!property.choices.empty(),
+              "choices have display names: " + std::string(property.id));
+        const int minimum = static_cast<int>(property.minimum);
+        const int maximum = static_cast<int>(property.maximum);
+        for (int value = minimum; value <= maximum; ++value) {
+            const std::uint8_t mode = eg::MaterialChoiceMode(property, value);
+            Check(eg::MaterialChoiceValue(property, mode) == value, "the choice mode round trips");
+            Check(eg::MaterialChoiceModeValid(property, mode), "every in-range mode is valid");
+            const int index = value - minimum;
+            Check(index >= 0 && static_cast<std::size_t>(index) < property.choices.size(),
+                  "a choice name exists for every value: " + std::string(property.id));
+        }
+        Check(!eg::MaterialChoiceModeValid(
+                  property, eg::MaterialChoiceMode(property, maximum + 1)),
+              "a mode past the range is invalid: " + std::string(property.id));
+    }
+}
+
+void TestTexturePathRules()
+{
+    Check(eg::IsValidMaterialTexturePath("textures/brick.png"), "a simple path is valid");
+    Check(eg::IsValidMaterialTexturePath("a/b/c.JPG"), "extensions are case-insensitive");
+    Check(eg::IsValidMaterialTexturePath("brick.jpeg"), "jpeg is valid");
+    Check(eg::IsValidMaterialTexturePath("brick.tga"), "tga is valid");
+    Check(!eg::IsValidMaterialTexturePath(""), "an empty path is invalid");
+    Check(!eg::IsValidMaterialTexturePath("brick.png/"), "a trailing slash is invalid");
+    Check(!eg::IsValidMaterialTexturePath("a//b.png"), "an empty segment is invalid");
+    Check(!eg::IsValidMaterialTexturePath("./brick.png"), "a dot segment is invalid");
+    Check(!eg::IsValidMaterialTexturePath("../brick.png"), "a parent segment is invalid");
+    Check(!eg::IsValidMaterialTexturePath("C:/textures/brick.png"),
+          "a drive letter is invalid");
+    Check(!eg::IsValidMaterialTexturePath("textures\\brick.png"), "backslashes are invalid");
+    Check(!eg::IsValidMaterialTexturePath("/brick.png"), "an absolute path is invalid");
+    Check(!eg::IsValidMaterialTexturePath("brick.bmp"), "an unknown extension is invalid");
+    Check(!eg::IsValidMaterialTexturePath("brick"), "a missing extension is invalid");
+    Check(!eg::IsValidMaterialTexturePath(".png"), "a hidden name without a stem is invalid");
+    Check(!eg::IsValidMaterialTexturePath(
+              std::string(eg::kMaxMaterialTexturePathLength, 'a') + ".png"),
+          "a path over the limit is invalid");
+}
+
 void TestValidityHelpers()
 {
     Check(eg::IsValidMaterial(eg::Material{}), "the default material is valid");
@@ -431,6 +493,9 @@ void TestValidityHelpers()
 int main()
 {
     TestRegistryShape();
+    TestRegistryLookupHelpers();
+    TestChoiceValues();
+    TestTexturePathRules();
     TestAccessorsRoundTrip();
     TestInsideRangeStaysValid();
     TestValidityHelpers();

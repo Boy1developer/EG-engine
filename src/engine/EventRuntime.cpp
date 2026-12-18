@@ -339,6 +339,14 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             compiled.opcode = ConditionOp::AlwaysFalse;
         break;
     }
+    case ConditionKind::MaterialNumber:
+    case ConditionKind::MaterialColor:
+    case ConditionKind::MaterialChoice:
+    case ConditionKind::MaterialTexture:
+    case ConditionKind::MaterialTweening:
+        // The material runtime steps compile these for real.
+        compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -437,6 +445,15 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
         compiled.opcode = ActionOp::RotateTowardAngle;
         argumentCount = 2;
         break;
+    case ActionKind::SetMaterialNumber:
+    case ActionKind::SetMaterialColor:
+    case ActionKind::SetMaterialChoice:
+    case ActionKind::SetMaterialTexture:
+    case ActionKind::TweenMaterialNumber:
+    case ActionKind::TweenMaterialColor:
+    case ActionKind::ResetMaterialProperty:
+        // The material runtime steps compile these for real.
+        return true;
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());

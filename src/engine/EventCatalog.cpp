@@ -1,5 +1,6 @@
 #include <eg/engine/EventCatalog.hpp>
 
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <array>
@@ -43,13 +44,16 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "object_angle", "object_facing_object", "object_angle_between",
                         "object_collision", "object_collision_started",
                         "object_collision_ended", "object_inside", "object_surface_type",
-                        "object_transparency_state"};
+                        "object_transparency_state", "material_number", "material_color",
+                        "material_choice", "material_texture", "material_tweening"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
                      "separate_objects", "move_local", "set_rotation", "rotate_local",
                      "rotate_world", "match_rotation", "look_at_object", "look_at_position",
-                     "rotate_toward_angle"};
+                     "rotate_toward_angle", "set_material_number", "set_material_color",
+                     "set_material_choice", "set_material_texture", "tween_material_number",
+                     "tween_material_color", "reset_material_property"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -134,6 +138,13 @@ std::size_t ActionArgumentCount(const ActionKind kind)
     case ActionKind::LookAtObject: return 0;
     case ActionKind::LookAtPosition: return 3;
     case ActionKind::RotateTowardAngle: return 2;
+    case ActionKind::SetMaterialNumber: return 1;
+    case ActionKind::SetMaterialColor: return 3;
+    case ActionKind::SetMaterialChoice: return 0;
+    case ActionKind::SetMaterialTexture: return 0;
+    case ActionKind::TweenMaterialNumber: return 2;
+    case ActionKind::TweenMaterialColor: return 4;
+    case ActionKind::ResetMaterialProperty: return 0;
     default: return 0;
     }
 }
@@ -233,6 +244,50 @@ std::string_view TransparencyStateName(const std::uint8_t mode)
     }
 }
 
+std::string MaterialLabel(const std::uint16_t field)
+{
+    const MaterialPropertyInfo* info = MaterialPropertyAt(field);
+    return info == nullptr ? std::string("?") : std::string(info->label);
+}
+
+std::string SlotText(const std::uint8_t slot)
+{
+    return slot == 0 ? std::string() : " (slot " + std::to_string(slot) + ")";
+}
+
+std::string ChoiceName(const MaterialPropertyInfo& info, const int value)
+{
+    const int index = value - static_cast<int>(info.minimum);
+    if (index >= 0 && static_cast<std::size_t>(index) < info.choices.size())
+        return std::string(info.choices[static_cast<std::size_t>(index)]);
+    return std::to_string(value);
+}
+
+std::string ChoiceNameFromMode(const MaterialPropertyInfo& info, const std::uint8_t mode)
+{
+    return ChoiceName(info, MaterialChoiceValue(info, mode));
+}
+
+std::string_view ColorChannelName(const std::uint8_t axis)
+{
+    return axis == 1 ? "G" : axis == 2 ? "B" : "R";
+}
+
+std::string_view EasingName(const std::uint8_t easing)
+{
+    switch (easing) {
+    case 1: return "smooth step";
+    case 2: return "ease in";
+    case 3: return "ease out";
+    default: return "linear";
+    }
+}
+
+std::string EasingSuffix(const std::uint8_t easing)
+{
+    return easing == 0 ? std::string() : " (" + std::string(EasingName(easing)) + ")";
+}
+
 } // namespace
 
 std::string DescribeCondition(const Scene& scene, const Condition& condition)
@@ -309,6 +364,43 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
         sentence += "Transparency state of " + ObjectName(scene, condition.objectId) + " is " +
             std::string(TransparencyStateName(condition.mode));
         break;
+    case ConditionKind::MaterialNumber:
+        sentence += MaterialLabel(condition.materialProperty) + " of " +
+            ObjectName(scene, condition.objectId) + SlotText(condition.slot) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::MaterialColor:
+        sentence += MaterialLabel(condition.materialProperty) + " (" +
+            std::string(ColorChannelName(condition.axis)) + ") of " +
+            ObjectName(scene, condition.objectId) + SlotText(condition.slot) + " " +
+            std::string(CompareOpWords(condition.compare)) + " " +
+            (condition.value.empty() ? "?" : condition.value);
+        break;
+    case ConditionKind::MaterialChoice: {
+        const MaterialPropertyInfo* info = MaterialPropertyAt(condition.materialProperty);
+        sentence += MaterialLabel(condition.materialProperty) + " of " +
+            ObjectName(scene, condition.objectId) + SlotText(condition.slot) + " is " +
+            (info == nullptr ? std::to_string(condition.mode)
+                             : ChoiceNameFromMode(*info, condition.mode));
+        break;
+    }
+    case ConditionKind::MaterialTexture:
+        sentence += MaterialLabel(condition.materialProperty) + " of " +
+            ObjectName(scene, condition.objectId) + SlotText(condition.slot);
+        if (condition.mode == 1)
+            sentence += condition.text.empty() ? " has no texture"
+                                               : " is \"" + condition.text + "\"";
+        else
+            sentence += " has a texture";
+        break;
+    case ConditionKind::MaterialTweening:
+        sentence += (condition.materialProperty == 0
+                         ? std::string("Any material property")
+                         : MaterialLabel(condition.materialProperty)) +
+            " of " + ObjectName(scene, condition.objectId) + SlotText(condition.slot) +
+            " is tweening";
+        break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;
@@ -368,6 +460,47 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     case ActionKind::RotateTowardAngle:
         return "Rotate " + name + " on " + std::string(RotationAxisName(action.localAxis)) +
             " toward " + Argument(action, 0) + " by at most " + Argument(action, 1);
+    case ActionKind::SetMaterialNumber: {
+        const std::string property =
+            MaterialLabel(action.materialProperty) + " of " + name + SlotText(action.slot);
+        switch (action.modify) {
+        case ModifyOp::Set: return "Set " + property + " to " + Argument(action, 0);
+        case ModifyOp::Add: return "Add " + Argument(action, 0) + " to " + property;
+        case ModifyOp::Subtract: return "Subtract " + Argument(action, 0) + " from " + property;
+        case ModifyOp::Multiply: return "Multiply " + property + " by " + Argument(action, 0);
+        case ModifyOp::Divide: return "Divide " + property + " by " + Argument(action, 0);
+        default: return property;
+        }
+    }
+    case ActionKind::SetMaterialColor:
+        return "Set " + MaterialLabel(action.materialProperty) + " of " + name +
+            SlotText(action.slot) + " to " + VectorText(action, 0);
+    case ActionKind::SetMaterialChoice: {
+        const MaterialPropertyInfo* info = MaterialPropertyAt(action.materialProperty);
+        return "Set " + MaterialLabel(action.materialProperty) + " of " + name +
+            SlotText(action.slot) + " to " +
+            (info == nullptr ? std::to_string(action.mode)
+                             : ChoiceNameFromMode(*info, action.mode));
+    }
+    case ActionKind::SetMaterialTexture:
+        return action.text.empty()
+            ? "Clear " + MaterialLabel(action.materialProperty) + " of " + name +
+                SlotText(action.slot)
+            : "Set " + MaterialLabel(action.materialProperty) + " of " + name +
+                SlotText(action.slot) + " to \"" + action.text + "\"";
+    case ActionKind::TweenMaterialNumber:
+        return "Tween " + MaterialLabel(action.materialProperty) + " of " + name +
+            SlotText(action.slot) + " to " + Argument(action, 0) + " over " +
+            Argument(action, 1) + " seconds" + EasingSuffix(action.mode);
+    case ActionKind::TweenMaterialColor:
+        return "Tween " + MaterialLabel(action.materialProperty) + " of " + name +
+            SlotText(action.slot) + " to " + VectorText(action, 0) + " over " +
+            Argument(action, 3) + " seconds" + EasingSuffix(action.mode);
+    case ActionKind::ResetMaterialProperty:
+        return action.materialProperty == 0
+            ? "Reset all material properties of " + name
+            : "Reset " + MaterialLabel(action.materialProperty) + " of " + name +
+                SlotText(action.slot);
     default: return "Unknown action";
     }
 }

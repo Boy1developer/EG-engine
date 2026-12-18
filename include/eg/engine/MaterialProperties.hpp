@@ -57,6 +57,8 @@ struct MaterialPropertyInfo {
     MaterialIntGetter intGetter = nullptr;
     MaterialIntSetter intSetter = nullptr;
     bool SceneObject::* objectBoolean = nullptr;
+    // Display names for Choice/Bool/Channel values, indexed from minimum.
+    std::span<const std::string_view> choices;
 };
 
 // Material fields that are deliberately not controllable, with the reason.
@@ -68,6 +70,28 @@ struct MaterialPropertyExclusion {
 std::span<const MaterialPropertyInfo> MaterialProperties();
 const MaterialPropertyInfo* FindMaterialProperty(std::string_view id);
 std::span<const MaterialPropertyExclusion> ExcludedMaterialProperties();
+
+// Event rows address a property by its 1-based table index so a default row
+// (0) does not depend on the table order; files always store the stable id.
+// MaterialPropertyIndex returns 0 for an unknown id.
+std::uint16_t MaterialPropertyIndex(std::string_view id);
+const MaterialPropertyInfo* MaterialPropertyAt(std::uint16_t index);
+
+// The mode stored in a Condition/Action for a Choice, Bool or Channel
+// property: the plain value, except channels, which store value + 1 so the
+// mode is never negative (0 = unused channel).
+std::uint8_t MaterialChoiceMode(const MaterialPropertyInfo& property, int value);
+int MaterialChoiceValue(const MaterialPropertyInfo& property, std::uint8_t mode);
+// A Choice, Bool or Channel property holds a discrete value, and mode is one
+// of its stored values.
+bool MaterialChoiceProperty(const MaterialPropertyInfo& property);
+bool MaterialChoiceModeValid(const MaterialPropertyInfo& property, std::uint8_t mode);
+
+// Texture paths written by events must stay inside the project: relative,
+// forward slashes only, no drive letters, empty, "." or ".." segments, and an
+// extension LoadImage supports (png, jpg, jpeg, tga).
+inline constexpr std::size_t kMaxMaterialTexturePathLength = 1024;
+bool IsValidMaterialTexturePath(std::string_view path);
 
 // The material validity rule shared by the scene/material serializers and
 // the event runtime writes: a write must never produce a material the

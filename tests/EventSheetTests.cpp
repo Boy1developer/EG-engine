@@ -6,6 +6,7 @@
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
@@ -2651,6 +2652,174 @@ void BenchmarkAngleEvents()
               << " ms (" << milliseconds * 1000.0 / runs << " us per event tick)\n";
 }
 
+void TestMaterialEventModel()
+{
+    std::string error;
+    eg::Scene scene;
+    eg::Event* event = scene.Events().AddEvent();
+    const std::uint64_t eventId = event->id;
+
+    const auto addCondition = [&](const eg::ConditionKind kind, const std::string_view property,
+                                  const std::uint8_t slot, const std::uint8_t mode,
+                                  const std::string& text) {
+        eg::Condition* condition = scene.Events().AddCondition(eventId);
+        Check(condition != nullptr, "the material condition is added");
+        condition->kind = kind;
+        condition->materialProperty = eg::MaterialPropertyIndex(property);
+        condition->slot = slot;
+        condition->mode = mode;
+        condition->text = text;
+        return condition;
+    };
+    const auto addAction = [&](const eg::ActionKind kind, const std::string_view property,
+                               const std::uint8_t slot, const std::uint8_t mode,
+                               const std::string& text,
+                               const std::vector<std::string>& args) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        Check(action != nullptr, "the material action is added");
+        action->kind = kind;
+        action->materialProperty = eg::MaterialPropertyIndex(property);
+        action->slot = slot;
+        action->mode = mode;
+        action->text = text;
+        action->args = args;
+        return action;
+    };
+
+    eg::Condition* numberCondition =
+        addCondition(eg::ConditionKind::MaterialNumber, "roughness", 2, 0, "");
+    numberCondition->value = "0.3";
+    numberCondition->compare = eg::CompareOp::Less;
+    eg::Condition* colorCondition =
+        addCondition(eg::ConditionKind::MaterialColor, "baseColor", 0, 0, "");
+    colorCondition->axis = 1;
+    colorCondition->value = "0.5";
+    addCondition(eg::ConditionKind::MaterialChoice, "surfaceType", 0, 2, "");
+    addCondition(eg::ConditionKind::MaterialChoice, "triplanar", 0, 1, "");
+    addCondition(eg::ConditionKind::MaterialChoice, "aoChannel", 0, 3, "");
+    addCondition(eg::ConditionKind::MaterialTexture, "albedoMap", 1, 1, "textures/brick.png");
+    addCondition(eg::ConditionKind::MaterialTweening, "opacity", 0, 0, "");
+    addCondition(eg::ConditionKind::MaterialTweening, "", 0, 0, "");
+
+    addAction(eg::ActionKind::SetMaterialNumber, "roughness", 0, 0, "", {"0.5"});
+    addAction(eg::ActionKind::SetMaterialColor, "baseColor", 1, 0, "", {"1", "0.2", "0.2"});
+    addAction(eg::ActionKind::SetMaterialChoice, "surfaceType", 0, 2, "", {});
+    addAction(eg::ActionKind::SetMaterialTexture, "albedoMap", 0, 0, "textures/brick.png", {});
+    addAction(eg::ActionKind::SetMaterialTexture, "normalMap", 0, 0, "", {});
+    addAction(eg::ActionKind::TweenMaterialNumber, "roughness", 0, 1, "", {"0.1", "1.5"});
+    addAction(eg::ActionKind::TweenMaterialColor, "baseColor", 0, 2, "",
+               {"1", "0.2", "0.2", "1.5"});
+    addAction(eg::ActionKind::ResetMaterialProperty, "opacity", 0, 0, "", {});
+    addAction(eg::ActionKind::ResetMaterialProperty, "", 0, 0, "", {});
+
+    Check(eg::ValidateEventSheet(scene.Events(), &error),
+          "the material sheet validates: " + error);
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error),
+          "a scene with material events serializes: " + error);
+    Check(document.find("\"materialProperty\": \"roughness\"") != std::string::npos,
+          "the file stores the stable property id, not the table index");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error),
+          "the material sheet loads back: " + error);
+    Check(loaded.Events() == scene.Events(), "material rows round trip identically");
+
+    const auto withReplacement = [](std::string text, const std::string& from,
+                                    const std::string& to) {
+        const std::size_t position = text.find(from);
+        Check(position != std::string::npos, "test fixture contains " + from);
+        text.replace(position, from.size(), to);
+        return text;
+    };
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(
+                  withReplacement(document, "\"materialProperty\": \"roughness\"",
+                                  "\"materialProperty\": \"nonsense\""),
+                  rejected, &error),
+              "an unknown material property id is rejected");
+    }
+    {
+        eg::Scene rejected;
+        Check(!eg::DeserializeScene(withReplacement(document, "\"slot\": 2", "\"slot\": -1"),
+                                    rejected, &error),
+              "a negative material slot is rejected");
+    }
+
+    const auto checkTexturePath = [](const std::string& path) {
+        eg::EventSheet sheet;
+        eg::Event* textureEvent = sheet.AddEvent();
+        eg::Action* action = sheet.AddAction(textureEvent->id);
+        action->kind = eg::ActionKind::SetMaterialTexture;
+        action->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        action->text = path;
+        return eg::ValidateEventSheet(sheet);
+    };
+    Check(checkTexturePath("textures/brick.png"), "a project texture path is valid");
+    Check(checkTexturePath(""), "clearing a texture is valid");
+    Check(!checkTexturePath("C:\\textures\\brick.png"), "a drive path is rejected");
+    Check(!checkTexturePath("textures\\brick.png"), "backslashes are rejected");
+    Check(!checkTexturePath("../brick.png"), "a parent segment is rejected");
+    Check(!checkTexturePath("/textures/brick.png"), "an absolute path is rejected");
+    Check(!checkTexturePath("textures//brick.png"), "an empty segment is rejected");
+    Check(!checkTexturePath("textures/brick.bmp"), "an unknown extension is rejected");
+    Check(!checkTexturePath(std::string(eg::EventSheet::MaxMaterialTextLength, 'a') + ".png"),
+          "an over-long path is rejected");
+
+    {
+        eg::EventSheet sheet;
+        eg::Event* badEvent = sheet.AddEvent();
+        eg::Condition* condition = sheet.AddCondition(badEvent->id);
+        condition->kind = eg::ConditionKind::MaterialNumber;
+        condition->materialProperty = eg::MaterialPropertyIndex("albedoMap");
+        Check(!eg::ValidateEventSheet(sheet),
+              "a number condition rejects a texture property");
+        condition->materialProperty = static_cast<std::uint16_t>(999);
+        Check(!eg::ValidateEventSheet(sheet), "an unknown property index is rejected");
+        condition->materialProperty = eg::MaterialPropertyIndex("roughness");
+        Check(eg::ValidateEventSheet(sheet),
+              "the same row is valid with a number property");
+    }
+    {
+        eg::EventSheet sheet;
+        eg::Event* badEvent = sheet.AddEvent();
+        eg::Action* action = sheet.AddAction(badEvent->id);
+        action->kind = eg::ActionKind::TweenMaterialNumber;
+        action->materialProperty = eg::MaterialPropertyIndex("roughness");
+        action->mode = 4;
+        Check(!eg::ValidateEventSheet(sheet), "an unknown easing is rejected");
+        action->mode = 3;
+        Check(eg::ValidateEventSheet(sheet), "every easing 0..3 is accepted");
+    }
+
+    {
+        eg::Scene named;
+        eg::SceneObject& object = named.AddObject(eg::ObjectType::Cube);
+        object.name = "Car";
+        eg::Event* described = named.Events().AddEvent();
+        eg::Condition* condition = named.Events().AddCondition(described->id);
+        condition->kind = eg::ConditionKind::MaterialNumber;
+        condition->materialProperty = eg::MaterialPropertyIndex("roughness");
+        condition->objectId = object.id;
+        condition->slot = 2;
+        condition->compare = eg::CompareOp::Less;
+        condition->value = "0.3";
+        Check(eg::DescribeCondition(named, *condition) ==
+                  "Roughness of \"Car\" (slot 2) is less than 0.3",
+              "the condition sentence is registry driven");
+        eg::Action* action = named.Events().AddAction(described->id);
+        action->kind = eg::ActionKind::TweenMaterialColor;
+        action->materialProperty = eg::MaterialPropertyIndex("baseColor");
+        action->objectId = object.id;
+        action->args = {"1", "0.2", "0.2", "1.5"};
+        action->mode = 1;
+        Check(eg::DescribeAction(named, *action) ==
+                  "Tween Base color of \"Car\" to (1, 0.2, 0.2) over 1.5 seconds "
+                  "(smooth step)",
+              "the tween sentence names the property, target and easing");
+    }
+}
+
 } // namespace
 
 int main()
@@ -2682,6 +2851,7 @@ int main()
     TestTransparencyConditions();
     TestCollisionConditions();
     TestMeshCollisionConditions();
+    TestMaterialEventModel();
     BenchmarkAngleEvents();
 
     std::cout << "All event sheet checks passed\n";

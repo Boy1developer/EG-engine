@@ -1,5 +1,7 @@
 #include <eg/engine/EventSheet.hpp>
 
+#include <eg/engine/MaterialProperties.hpp>
+
 #include <algorithm>
 #include <iterator>
 #include <unordered_set>
@@ -199,6 +201,8 @@ int ConditionModeLimit(const ConditionKind kind)
     case ConditionKind::ObjectInside: return 1;
     case ConditionKind::ObjectSurfaceType:
     case ConditionKind::ObjectTransparencyState: return 3;
+    case ConditionKind::MaterialChoice: return 3;
+    case ConditionKind::MaterialTexture: return 1;
     default: return 0;
     }
 }
@@ -262,6 +266,40 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 return fail("Event sheet condition has an invalid mode.");
             if (condition.value.size() > EventSheet::MaxExpressionLength)
                 return fail("Event sheet expression exceeds the length limit.");
+            const MaterialPropertyInfo* material =
+                MaterialPropertyAt(condition.materialProperty);
+            switch (condition.kind) {
+            case ConditionKind::MaterialNumber:
+                if (material == nullptr || material->type != MaterialPropertyType::Number)
+                    return fail("Event sheet material condition needs a number property.");
+                break;
+            case ConditionKind::MaterialColor:
+                if (material == nullptr || material->type != MaterialPropertyType::Color)
+                    return fail("Event sheet material condition needs a color property.");
+                break;
+            case ConditionKind::MaterialChoice:
+                if (material == nullptr || !MaterialChoiceProperty(*material))
+                    return fail("Event sheet material condition needs a choice property.");
+                if (!MaterialChoiceModeValid(*material, condition.mode))
+                    return fail("Event sheet material condition has an invalid choice value.");
+                break;
+            case ConditionKind::MaterialTexture:
+                if (material == nullptr || material->type != MaterialPropertyType::Texture)
+                    return fail("Event sheet material condition needs a texture property.");
+                if (!condition.text.empty() &&
+                    !IsValidMaterialTexturePath(condition.text))
+                    return fail(
+                        "Event sheet material texture path must be a project image path.");
+                break;
+            case ConditionKind::MaterialTweening:
+                if (condition.materialProperty != 0 && material == nullptr)
+                    return fail(
+                        "Event sheet material condition references an unknown property.");
+                break;
+            default: break;
+            }
+            if (condition.text.size() > EventSheet::MaxMaterialTextLength)
+                return fail("Event sheet material text exceeds the length limit.");
         }
         for (std::size_t row = 0; row < event.actions.size(); ++row) {
             const Action& action = event.actions[row];
@@ -279,6 +317,48 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 if (argument.size() > EventSheet::MaxExpressionLength)
                     return fail("Event sheet expression exceeds the length limit.");
             }
+            const MaterialPropertyInfo* material =
+                MaterialPropertyAt(action.materialProperty);
+            switch (action.kind) {
+            case ActionKind::SetMaterialNumber:
+                if (material == nullptr || material->type != MaterialPropertyType::Number)
+                    return fail("Event sheet material action needs a number property.");
+                break;
+            case ActionKind::SetMaterialColor:
+                if (material == nullptr || material->type != MaterialPropertyType::Color)
+                    return fail("Event sheet material action needs a color property.");
+                break;
+            case ActionKind::SetMaterialChoice:
+                if (material == nullptr || !MaterialChoiceProperty(*material))
+                    return fail("Event sheet material action needs a choice property.");
+                if (!MaterialChoiceModeValid(*material, action.mode))
+                    return fail("Event sheet material action has an invalid choice value.");
+                break;
+            case ActionKind::SetMaterialTexture:
+                if (material == nullptr || material->type != MaterialPropertyType::Texture)
+                    return fail("Event sheet material action needs a texture property.");
+                if (!action.text.empty() && !IsValidMaterialTexturePath(action.text))
+                    return fail(
+                        "Event sheet material texture path must be a project image path.");
+                break;
+            case ActionKind::TweenMaterialNumber:
+            case ActionKind::TweenMaterialColor:
+                if (material == nullptr ||
+                    material->type != (action.kind == ActionKind::TweenMaterialNumber
+                                           ? MaterialPropertyType::Number
+                                           : MaterialPropertyType::Color))
+                    return fail("Event sheet tween needs a matching property.");
+                if (action.mode > 3)
+                    return fail("Event sheet tween has an invalid easing.");
+                break;
+            case ActionKind::ResetMaterialProperty:
+                if (action.materialProperty != 0 && material == nullptr)
+                    return fail("Event sheet material action references an unknown property.");
+                break;
+            default: break;
+            }
+            if (action.text.size() > EventSheet::MaxMaterialTextLength)
+                return fail("Event sheet material text exceeds the length limit.");
         }
     }
 

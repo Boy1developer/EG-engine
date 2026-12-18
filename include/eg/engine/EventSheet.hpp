@@ -83,6 +83,11 @@ enum class ConditionKind : std::uint8_t {
     ObjectInside,
     ObjectSurfaceType,
     ObjectTransparencyState,
+    MaterialNumber,
+    MaterialColor,
+    MaterialChoice,
+    MaterialTexture,
+    MaterialTweening,
     Count,
 };
 
@@ -103,6 +108,13 @@ enum class ActionKind : std::uint8_t {
     LookAtObject,
     LookAtPosition,
     RotateTowardAngle,
+    SetMaterialNumber,
+    SetMaterialColor,
+    SetMaterialChoice,
+    SetMaterialTexture,
+    TweenMaterialNumber,
+    TweenMaterialColor,
+    ResetMaterialProperty,
     Count,
 };
 
@@ -117,6 +129,12 @@ struct Condition {
     CompareOp compare = CompareOp::Equal;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z for the angle conditions
     std::uint8_t mode = 0; // shape / surface type / transparency state, per kind
+    // Material rows: materialProperty is a 1-based index into the material
+    // registry (0 = none, so a default row is independent of table order),
+    // slot 0 = all slots, text = texture path or material text.
+    std::uint16_t materialProperty = 0;
+    std::uint8_t slot = 0;
+    std::string text;
     std::string value; // expression source
     bool operator==(const Condition&) const = default;
 };
@@ -129,6 +147,10 @@ struct Action {
     ObjectProperty property = ObjectProperty::PositionX;
     ModifyOp modify = ModifyOp::Set;
     std::uint8_t localAxis = 0;
+    std::uint8_t mode = 0; // material choice value / tween easing
+    std::uint16_t materialProperty = 0; // 1-based registry index, 0 = none / any
+    std::uint8_t slot = 0; // 0 = all slots, 1..N = slot N-1
+    std::string text; // texture path or material text
     std::vector<std::string> args; // expression sources, count fixed per kind
     bool operator==(const Action&) const = default;
 };
@@ -150,6 +172,8 @@ struct EventSheet {
     static constexpr std::size_t MaxActionsPerEvent = 256;
     static constexpr std::size_t MaxExpressionLength = 2048;
     static constexpr std::size_t MaxArgsPerAction = 8;
+    // Texture paths and other material text (matches the registry's path limit).
+    static constexpr std::size_t MaxMaterialTextLength = 1024;
 
     std::vector<Event> events;
     std::uint64_t nextId = 1;
