@@ -763,6 +763,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ApplyPendingEdit(sheet, output);
     }
 
+    if (context.browsedTexturePath != nullptr)
+        m_picker.SetBrowsedTexture(*context.browsedTexturePath);
     if (const auto picked = m_picker.Draw(scene)) {
         output.before = sheet;
         if (picked->rowId == 0) {
@@ -800,6 +802,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         m_layoutDirty = true;
         m_rows.clear();
     }
+    output.textureBrowseRequested = m_picker.TakeTextureBrowseRequest();
     return output;
 }
 

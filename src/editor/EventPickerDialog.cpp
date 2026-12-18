@@ -740,7 +740,9 @@ void EasingCombo(const char* id, std::uint8_t& easing)
     ImGui::EndCombo();
 }
 
-void MaterialTextField(std::string& text)
+// Text field for a material text value (a texture path today). Returns true
+// when the Add button asked for a file dialog this frame.
+bool MaterialTextField(std::string& text)
 {
     char buffer[EventSheet::MaxMaterialTextLength + 1] = {};
     std::snprintf(buffer, sizeof(buffer), "%s", text.c_str());
@@ -748,8 +750,36 @@ void MaterialTextField(std::string& text)
     if (ImGui::InputText("##materialText", buffer, sizeof(buffer)))
         text = buffer;
     ImGui::SameLine();
+    const bool browse = ImGui::SmallButton("Add");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Choose an image file");
+    ImGui::SameLine();
     if (ImGui::SmallButton("Clear"))
         text.clear();
+    return browse;
+}
+
+// Texture paths already used by Set material texture actions in this sheet,
+// the ones for the selected property first. The condition can pick from them
+// instead of typing the path.
+void CollectSheetTexturePaths(const Scene& scene, const std::uint16_t property,
+                              std::vector<std::string>& sameProperty,
+                              std::vector<std::string>& others)
+{
+    const auto addUnique = [](std::vector<std::string>& list, const std::string& path) {
+        if (std::find(list.begin(), list.end(), path) == list.end())
+            list.push_back(path);
+    };
+    for (const Event& event : scene.Events().events) {
+        for (const Action& action : event.actions) {
+            if (action.kind != ActionKind::SetMaterialTexture || action.text.empty())
+                continue;
+            if (action.materialProperty == property)
+                addUnique(sameProperty, action.text);
+            else
+                addUnique(others, action.text);
+        }
+    }
 }
 
 // Compact range text, for example "0..1" or "0 and up".
@@ -815,6 +845,7 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_keySearch[0] = '\0';
     m_keyListening = false;
     m_mouseListening = false;
+    m_textureBrowseRequested = false;
     m_needsDisplayConversion = true;
     m_parameterError.clear();
     m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
@@ -1499,6 +1530,23 @@ void EventPickerDialog::DrawMouseButtonPicker()
     }
 }
 
+bool EventPickerDialog::TakeTextureBrowseRequest()
+{
+    const bool requested = m_textureBrowseRequested;
+    m_textureBrowseRequested = false;
+    return requested;
+}
+
+void EventPickerDialog::SetBrowsedTexture(const std::string& path)
+{
+    if (!m_open)
+        return;
+    if (m_condition && m_conditionDraft.kind == ConditionKind::MaterialTexture)
+        m_conditionDraft.text = path;
+    else if (!m_condition && m_actionDraft.kind == ActionKind::SetMaterialTexture)
+        m_actionDraft.text = path;
+}
+
 bool EventPickerDialog::DraftValid(const Scene& scene) const
 {
     if (m_condition) {
@@ -1825,7 +1873,30 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
                 if (draft.mode == 1) {
                     ImGui::TextUnformatted("Texture path");
-                    MaterialTextField(draft.text);
+                    if (MaterialTextField(draft.text))
+                        m_textureBrowseRequested = true;
+                    // The sheet's texture actions already name the images:
+                    // offer the ones for this property first, then the rest.
+                    std::vector<std::string> sameProperty;
+                    std::vector<std::string> others;
+                    CollectSheetTexturePaths(scene, draft.materialProperty, sameProperty,
+                                             others);
+                    if (!sameProperty.empty() || !others.empty()) {
+                        ImGui::SetNextItemWidth(360.0F);
+                        if (ImGui::BeginCombo("##textureOptions",
+                                             "Use a texture from this sheet")) {
+                            for (const std::string& path : sameProperty)
+                                if (ImGui::Selectable(path.c_str()))
+                                    draft.text = path;
+                            if (!others.empty()) {
+                                ImGui::SeparatorText("Other textures");
+                                for (const std::string& path : others)
+                                    if (ImGui::Selectable(path.c_str()))
+                                        draft.text = path;
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
                 }
             }
         }
@@ -1888,7 +1959,8 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 MaterialChoiceCombo("##materialChoice", draft.materialProperty, draft.mode);
             } else if (draft.kind == ActionKind::SetMaterialTexture) {
                 ImGui::TextUnformatted("Texture path");
-                MaterialTextField(draft.text);
+                if (MaterialTextField(draft.text))
+                    m_textureBrowseRequested = true;
             } else if (draft.kind == ActionKind::TweenMaterialNumber ||
                        draft.kind == ActionKind::TweenMaterialColor ||
                        draft.kind == ActionKind::FadeOpacity) {

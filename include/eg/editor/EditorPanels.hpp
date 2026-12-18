@@ -54,6 +54,7 @@ enum class FileDialogPurpose {
     OpenProjectFile,
     SaveProjectFile, // First save: choose the .egproj the project lives at.
     SaveAsFolder,
+    EventTexturePath, // An event picker texture field asked for an image.
 };
 
 struct FileDialogResult {
@@ -201,6 +202,9 @@ private:
     bool m_playRayValid = false;
     float m_playRayOrigin[3]{};
     float m_playRayDirection[3]{};
+    // An image picked for the event picker's texture field, waiting for the
+    // next Events draw to be handed over.
+    std::optional<std::string> m_pendingEventTexturePath;
     EventSheetPanel m_eventSheetPanel;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first

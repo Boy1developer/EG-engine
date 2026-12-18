@@ -93,6 +93,8 @@ constexpr float kDirectionalLightIconPickRadius = 14.0F;
 
 bool IsTextureSlot(const FileDialogPurpose purpose)
 {
+    if (purpose == FileDialogPurpose::EventTexturePath)
+        return true;
     return purpose >= FileDialogPurpose::ReplaceAlbedoMap &&
            purpose <= FileDialogPurpose::ReplaceClearCoatRoughnessMap;
 }
@@ -373,6 +375,15 @@ void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene
     m_ownerWindow = ownerWindow;
     ProcessOnePendingAction(ownerWindow);
     ApplyMaterialDialogResults(scene);
+    // An image picked for the event picker goes to the next Events draw.
+    while (!m_fileDialogResults.empty() &&
+           m_fileDialogResults.front().purpose == FileDialogPurpose::EventTexturePath) {
+        const auto result = TakeFileDialogResult();
+        if (result && result->path)
+            m_pendingEventTexturePath = m_hasProject
+                ? StoredPathForPickedFile(*result->path, m_project)
+                : PathToUtf8(*result->path);
+    }
     ApplyImportMaterialResults();
     ProcessProjectDialogResults(scene, renderer, ownerWindow);
     ResolvePendingSwitch(scene, renderer, ownerWindow);
@@ -407,8 +418,10 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
     const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
         : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
                                  : std::span<const FileDialogFilter>(kMaterialFilters);
-    const std::wstring_view title = importingModel ? L"Import FBX Model"
-                                                   : L"Choose Material or Texture";
+    const std::wstring_view title = purpose == FileDialogPurpose::EventTexturePath
+        ? L"Choose Event Texture"
+        : importingModel ? L"Import FBX Model"
+                         : L"Choose Material or Texture";
     m_fileDialogResults.push_back({purpose, OpenFileDialog(ownerWindow, title, filters)});
 }
 
@@ -417,7 +430,8 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
     while (!m_fileDialogResults.empty() &&
            m_fileDialogResults.front().purpose != FileDialogPurpose::ImportFbx &&
            m_fileDialogResults.front().purpose !=
-               FileDialogPurpose::ReplaceImportMaterial) {
+               FileDialogPurpose::ReplaceImportMaterial &&
+           m_fileDialogResults.front().purpose != FileDialogPurpose::EventTexturePath) {
         const auto result = TakeFileDialogResult();
         if (!result || !result->path) continue;
         SceneObject* object = scene.FindObject(m_pendingMaterialObjectId);
@@ -2511,8 +2525,15 @@ void EditorPanels::DrawEventSheet(Scene& scene)
         }
         ImGui::EndDisabled();
     } else {
-        const EventSheetPanelOutput output =
-            m_eventSheetPanel.Draw(scene, {readOnly, &m_eventRuntime.FiredEvents()});
+        EventSheetPanelContext context;
+        context.readOnly = readOnly;
+        context.firedEvents = &m_eventRuntime.FiredEvents();
+        if (m_pendingEventTexturePath)
+            context.browsedTexturePath = &*m_pendingEventTexturePath;
+        const EventSheetPanelOutput output = m_eventSheetPanel.Draw(scene, context);
+        m_pendingEventTexturePath.reset();
+        if (output.textureBrowseRequested)
+            QueueFileDialog(FileDialogPurpose::EventTexturePath);
         if (output.changed)
             m_history.PushEventSheetEdit(output.before, output.after);
     }
