@@ -14,6 +14,10 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -734,6 +738,30 @@ void MaterialTextField(std::string& text)
     ImGui::SameLine();
     if (ImGui::SmallButton("Clear"))
         text.clear();
+}
+
+// Compact range text, for example "0..1" or "0 and up".
+std::string MaterialRangeText(const float minimum, const float maximum)
+{
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(6) << minimum;
+    if (maximum >= (std::numeric_limits<float>::max)())
+        return stream.str() + " and up";
+    stream << ".." << maximum;
+    return stream.str();
+}
+
+// One line under a material field: the highest and lowest value it accepts.
+void MaterialRangeHint(const float minimum, const float maximum)
+{
+    ImGui::TextDisabled("Allowed range: %s", MaterialRangeText(minimum, maximum).c_str());
+}
+
+void MaterialRangeHint(const std::uint16_t field)
+{
+    if (const MaterialPropertyInfo* info = MaterialPropertyAt(field))
+        MaterialRangeHint(info->minimum, info->maximum);
 }
 
 } // namespace
@@ -1506,6 +1534,20 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
                 ImGui::EndCombo();
             }
+            if (draft.kind == ConditionKind::MaterialNumber ||
+                draft.kind == ConditionKind::MaterialColor) {
+                MaterialRangeHint(draft.materialProperty);
+            } else if (draft.kind == ConditionKind::ObjectNumber) {
+                const std::string_view id = draft.property == ObjectProperty::Opacity
+                    ? std::string_view("opacity")
+                    : draft.property == ObjectProperty::AlphaCutoff
+                    ? std::string_view("alphaCutoff")
+                    : draft.property == ObjectProperty::Transmission
+                    ? std::string_view("transmission")
+                    : std::string_view();
+                if (!id.empty())
+                    MaterialRangeHint(MaterialPropertyIndex(id));
+            }
             ExpressionField(scene, "Value to compare", draft.value, overlay);
         };
         if (draft.kind == ConditionKind::KeyJustPressed ||
@@ -1690,6 +1732,14 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                        draft.kind == ActionKind::FadeOpacity) {
                 ImGui::TextUnformatted("Easing");
                 EasingCombo("##easing", draft.mode);
+            }
+            if (draft.kind == ActionKind::SetMaterialNumber ||
+                draft.kind == ActionKind::SetMaterialColor ||
+                draft.kind == ActionKind::TweenMaterialNumber ||
+                draft.kind == ActionKind::TweenMaterialColor) {
+                MaterialRangeHint(draft.materialProperty);
+            } else if (draft.kind == ActionKind::FadeOpacity) {
+                MaterialRangeHint(MaterialPropertyIndex("opacity"));
             }
         }
         const ArgumentLabelSet labels = LabelsFor(draft.kind);
