@@ -66,6 +66,7 @@ endif()
 add_library(eg_engine_core
     src/engine/Scene.cpp
     src/engine/Light.cpp
+    src/engine/CameraMath.cpp
     src/engine/SceneSerializer.cpp
     src/engine/ImageData.cpp
     src/engine/ModelImporter.cpp
@@ -155,6 +156,14 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_material_property_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_material_property_tests)
     add_test(NAME eg_engine_material_property_tests COMMAND eg_engine_material_property_tests)
+
+    add_executable(eg_engine_camera_math_tests
+        tests/CameraMathTests.cpp
+    )
+    target_link_libraries(eg_engine_camera_math_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_camera_math_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_camera_math_tests)
+    add_test(NAME eg_engine_camera_math_tests COMMAND eg_engine_camera_math_tests)
 endif()
 
 include(FetchContent)

@@ -1,4 +1,5 @@
 // Math-safety tests for the event system (see .codex/MATH_SAFETY_PLAN.md).
+#include <eg/engine/CameraMath.hpp>
 #include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
@@ -1224,6 +1225,133 @@ void TestNoFastMath()
           "overflow is not finite: the build is not fast-math");
 }
 
+// Camera math is fed by user data (panel fields, scene files, events), so it
+// follows the same rule as the expression kernel: hostile input is clamped by
+// the sanitizer and every function either fails cleanly or returns finite
+// numbers. Runs under UBSan too.
+void TestCameraMathSafety()
+{
+    const auto finiteVec = [](const eg::Vec3& value) {
+        return std::isfinite(value.x) && std::isfinite(value.y) &&
+            std::isfinite(value.z);
+    };
+    const auto finiteMatrix = [](const float* matrix) {
+        for (int index = 0; index < 16; ++index) {
+            if (!std::isfinite(matrix[index]))
+                return false;
+        }
+        return true;
+    };
+
+    // Hostile fields are clamped into the documented limits.
+    {
+        eg::CameraView view;
+        view.position = {kNaN, kInfinity, 0.0F};
+        view.forward = {0.0F, 0.0F, 0.0F};
+        view.up = {kNaN, kNaN, kNaN};
+        view.clearColor = {kNaN, kInfinity, -1.0F};
+        view.fovDegrees = kNaN;
+        view.nearClip = kInfinity;
+        view.farClip = -kInfinity;
+        view.orthoSize = -1.0F;
+        view.projectionBlend = kInfinity;
+        const eg::CameraView sanitized = eg::SanitizeCameraView(view);
+        Check(finiteVec(sanitized.position) && finiteVec(sanitized.forward) &&
+                  finiteVec(sanitized.up) && finiteVec(sanitized.clearColor),
+              "sanitize keeps every camera field finite");
+        Check(sanitized.fovDegrees >= eg::kMinCameraFovDegrees &&
+                  sanitized.fovDegrees <= eg::kMaxCameraFovDegrees,
+              "sanitize clamps the field of view");
+        Check(sanitized.nearClip >= eg::kMinCameraClip,
+              "sanitize floors the near clip");
+        Check(sanitized.farClip > sanitized.nearClip,
+              "sanitize keeps the far clip beyond the near clip");
+        Check(sanitized.orthoSize >= eg::kMinCameraOrthoSize,
+              "sanitize keeps the ortho size positive");
+        Check(sanitized.projectionBlend >= 0.0F && sanitized.projectionBlend <= 1.0F,
+              "sanitize clamps the projection blend");
+    }
+
+    // Invalid aspects and null outputs fail instead of producing NaN.
+    {
+        const eg::CameraView view = eg::SanitizeCameraView({});
+        float matrix[16]{};
+        Check(!eg::BuildProjectionMatrix(view, kNaN, matrix),
+              "a NaN aspect is rejected");
+        Check(!eg::BuildProjectionMatrix(view, 0.0F, matrix),
+              "a zero aspect is rejected");
+        Check(!eg::BuildProjectionMatrix(view, -1.0F, matrix),
+              "a negative aspect is rejected");
+        Check(!eg::BuildProjectionMatrix(view, kInfinity, matrix),
+              "an infinite aspect is rejected");
+        Check(eg::BuildProjectionMatrix(view, 1.0F, matrix),
+              "a valid aspect builds");
+        Check(finiteMatrix(matrix), "the projection matrix is finite");
+        Check(!eg::BuildViewMatrix(view, nullptr), "a null output is rejected");
+
+        eg::Vec3 origin{};
+        eg::Vec3 direction{};
+        Check(!eg::MakeRay(view, kNaN, 0.0F, 100.0F, 100.0F, origin, direction),
+              "a NaN screen point is rejected");
+        Check(!eg::MakeRay(view, 0.0F, 0.0F, 0.0F, 100.0F, origin, direction),
+              "a zero viewport is rejected");
+        Check(eg::MakeRay(view, 50.0F, 50.0F, 100.0F, 100.0F, origin, direction),
+              "a valid screen point makes a ray");
+        Check(finiteVec(origin) && finiteVec(direction), "the ray is finite");
+    }
+
+    // Extreme but legal lens settings stay finite end to end.
+    {
+        eg::CameraView view;
+        view.fovDegrees = eg::kMaxCameraFovDegrees;
+        view.nearClip = eg::kMinCameraClip;
+        view.farClip = eg::kMaxCameraClip;
+        view.orthoSize = eg::kMinCameraOrthoSize;
+        view.projectionBlend = 1.0F;
+        const eg::CameraView sanitized = eg::SanitizeCameraView(view);
+        float viewProjection[16]{};
+        Check(eg::BuildViewProjection(sanitized, 16.0F, viewProjection),
+              "the extreme ortho view builds");
+        Check(finiteMatrix(viewProjection), "the extreme ortho matrix is finite");
+        eg::FrustumPlanes planes;
+        Check(eg::ExtractFrustumPlanes(viewProjection, planes), "planes extract");
+        Check(!eg::ExtractFrustumPlanes(nullptr, planes), "a null matrix is rejected");
+        float nanMatrix[16]{};
+        nanMatrix[3] = kNaN;
+        Check(!eg::ExtractFrustumPlanes(nanMatrix, planes), "a NaN matrix is rejected");
+        Check(!eg::AabbIntersectsFrustum(planes, {kNaN, 0.0F, 0.0F},
+                                        {1.0F, 1.0F, 1.0F}),
+              "a NaN box never intersects");
+        Check(eg::AabbIntersectsFrustum(planes, {-1.0e5F, -1.0e5F, -1.0e5F},
+                                       {1.0e5F, 1.0e5F, 1.0e5F}),
+              "a huge box around the camera intersects");
+
+        eg::Vec3 corners[8]{};
+        Check(eg::FrustumCorners(sanitized, 16.0F, corners), "the corners build");
+        for (const eg::Vec3& corner : corners)
+            Check(finiteVec(corner), "every corner is finite");
+    }
+
+    // Interpolating opposite directions never divides by zero.
+    {
+        eg::CameraView from;
+        from.forward = {0.0F, 0.0F, 1.0F};
+        eg::CameraView to;
+        to.forward = {0.0F, 0.0F, -1.0F};
+        to.position = {kNaN, kInfinity, -kInfinity};
+        const eg::CameraView middle = eg::LerpCameraView(from, to, 0.5F);
+        Check(finiteVec(middle.forward) && finiteVec(middle.position),
+              "the opposite-direction blend is finite");
+        const float length = std::sqrt(middle.forward.x * middle.forward.x +
+                                      middle.forward.y * middle.forward.y +
+                                      middle.forward.z * middle.forward.z);
+        Check(std::abs(length - 1.0F) <= 1.0e-4F,
+              "the blended forward is unit length");
+        Check(eg::LerpCameraView(from, to, kNaN).forward.z == from.forward.z,
+              "a NaN t keeps the start view");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1244,6 +1372,7 @@ int main()
     TestObjectWriteDomains();
     TestRuntimeWriteDomains();
     TestNoFastMath();
+    TestCameraMathSafety();
     TestFuzz();
     TestSoak();
     BenchmarkExpressions();
