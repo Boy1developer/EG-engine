@@ -175,8 +175,13 @@ CameraView SanitizeCameraView(CameraView view)
                                    kMinCameraFovDegrees, kMaxCameraFovDegrees);
     view.nearClip = ClampedFinite(view.nearClip, kDefaultNearClip, kMinCameraClip,
                                  kMaxCameraClip * 0.5F);
-    view.farClip = ClampedFinite(view.farClip, kDefaultFarClip,
-                                view.nearClip + kMinCameraClip, kMaxCameraClip);
+    // The far clip must stay strictly beyond the near clip with a gap that is
+    // representable at the near plane's magnitude (near + 1e-3 collapses back
+    // to near once near is large, which would zero the depth range).
+    const float minimumFar =
+        view.nearClip + (std::max)(kMinCameraClip, view.nearClip * 1.0e-3F);
+    view.farClip = ClampedFinite(view.farClip, kDefaultFarClip, minimumFar,
+                                kMaxCameraClip);
     view.orthoSize = ClampedFinite(view.orthoSize, kDefaultOrthoSize,
                                   kMinCameraOrthoSize, kMaxCameraOrthoSize);
     view.projectionBlend = ClampedFinite(view.projectionBlend, 0.0F, 0.0F, 1.0F);

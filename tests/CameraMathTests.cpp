@@ -239,6 +239,20 @@ int main()
         Check(NearlyEqual(blended[15], 0.5F), "the blend splits the constant term");
     }
 
+    // --- A huge near clip still leaves a usable depth range. ---
+    {
+        eg::CameraView view = UnitCamera();
+        view.nearClip = eg::kMaxCameraClip * 0.5F;
+        view.farClip = 1.0F; // below near: must be pushed past it
+        const eg::CameraView sanitized = eg::SanitizeCameraView(view);
+        Check(sanitized.farClip > sanitized.nearClip,
+              "far stays beyond a huge near clip");
+        float matrix[16]{};
+        Check(eg::BuildProjectionMatrix(sanitized, 1.0F, matrix),
+              "the huge near projection builds");
+        Check(FiniteMatrix(matrix), "the huge near projection is finite");
+    }
+
     // --- Rays: the center ray points along forward. ---
     {
         const eg::CameraView view = UnitCamera();
