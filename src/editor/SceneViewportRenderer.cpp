@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstring>
 
 namespace eg::editor {
 namespace {
@@ -87,29 +88,24 @@ bool WorldBounds(const SceneObject& object, const ModelBoundsProvider& boundsPro
 void SceneViewportRenderer::UpdateCameraState(const EditorCamera& camera, float width,
                                                float height)
 {
+    UpdateCameraState(camera.ToCameraView(), width, height);
+}
+
+void SceneViewportRenderer::UpdateCameraState(const eg::CameraView& cameraView,
+                                               float width, float height)
+{
     width = (std::max)(width, 1.0F);
     height = (std::max)(height, 1.0F);
-    const Vec3 position = camera.Position();
-    const Vec3 forward = camera.Forward();
-    const XMMATRIX view = XMMatrixLookToLH(
-        XMVectorSet(position.x, position.y, position.z, 1.0F),
-        XMVectorSet(forward.x, forward.y, forward.z, 0.0F),
-        XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
-    const CameraSettings& settings = camera.Settings();
-    const float aspect = width / height;
-    const XMMATRIX perspective = XMMatrixPerspectiveFovLH(
-        XMConvertToRadians(settings.fieldOfViewDegrees), aspect, settings.nearClip,
-        settings.farClip);
-    const XMMATRIX orthographic = XMMatrixOrthographicLH(
-        settings.orthographicSize * aspect, settings.orthographicSize, settings.nearClip,
-        settings.farClip);
-    const float blend = camera.ProjectionBlend();
-    const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
-
-    XMStoreFloat4x4(&m_view, view);
-    XMStoreFloat4x4(&m_projection, projection);
-    m_cameraPosition = {position.x, position.y, position.z};
-    m_orthographic = camera.Projection() == CameraProjection::Orthographic;
+    const eg::CameraView camera = eg::SanitizeCameraView(cameraView);
+    float viewValues[16]{};
+    float projectionValues[16]{};
+    if (!eg::BuildViewMatrix(camera, viewValues) ||
+        !eg::BuildProjectionMatrix(camera, width / height, projectionValues))
+        return;
+    std::memcpy(&m_view, viewValues, sizeof(m_view));
+    std::memcpy(&m_projection, projectionValues, sizeof(m_projection));
+    m_cameraPosition = {camera.position.x, camera.position.y, camera.position.z};
+    m_orthographic = camera.projection == eg::CameraProjectionKind::Orthographic;
 }
 
 bool SceneViewportRenderer::ProjectToScreen(const Vec3 world, const float viewportX,

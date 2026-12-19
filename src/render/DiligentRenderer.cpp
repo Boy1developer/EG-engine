@@ -3,6 +3,7 @@
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/CameraMath.hpp>
 #include <eg/engine/MaterialBindingCache.hpp>
 #include <eg/engine/MaterialKey.hpp>
 #include <eg/engine/MaterialProperties.hpp>
@@ -2037,6 +2038,8 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         return false;
     }
     eg::editor::WriteStartupLog(L"Renderer: swap chain created.");
+    LogDeviceDiagnostics(m_impl->device, swapChainDesc.ColorBufferFormat,
+                         m_impl->backend);
     if (!m_impl->CreatePipeline()) {
         Shutdown();
         return false;
@@ -2156,11 +2159,18 @@ void DiligentRenderer::BeginFrame()
 void DiligentRenderer::RenderScene(const eg::Scene& scene,
                                    const eg::editor::EditorCamera& camera)
 {
-    RenderScene(scene, camera, MainViewportTarget);
+    RenderScene(scene, camera.ToCameraView(), MainViewportTarget);
 }
 
 void DiligentRenderer::RenderScene(const eg::Scene& scene,
                                    const eg::editor::EditorCamera& camera,
+                                   RenderTargetHandle targetHandle)
+{
+    RenderScene(scene, camera.ToCameraView(), targetHandle);
+}
+
+void DiligentRenderer::RenderScene(const eg::Scene& scene,
+                                   const eg::CameraView& cameraView,
                                    RenderTargetHandle targetHandle)
 {
     ITextureView* target = nullptr;
@@ -2183,6 +2193,10 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         targetWidth == 0 || targetHeight == 0)
         return;
 
+    // One sanitizer for every camera number: the renderer never sees a NaN,
+    // a zero forward or an inverted clip range.
+    const eg::CameraView camera = eg::SanitizeCameraView(cameraView);
+
     // Shadow maps render before the scene targets are bound; PrepareLights
     // assigns the directional slots EnsureShadowMaps relies on.
     m_impl->PrepareLights(scene);
@@ -2193,27 +2207,28 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
                                      RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     const Viewport viewport{targetWidth, targetHeight};
     m_impl->context->SetViewports(1, &viewport, targetWidth, targetHeight);
-    constexpr float clearColor[] = {0.075F, 0.09F, 0.12F, 1.0F};
+    const float clearColor[] = {camera.clearColor.x, camera.clearColor.y,
+                               camera.clearColor.z, 1.0F};
     m_impl->context->ClearRenderTarget(target, clearColor,
                                        RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     m_impl->context->ClearDepthStencil(depthView, CLEAR_DEPTH_FLAG, 1.0F, 0,
                                        RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
-    const eg::Vec3 cameraPosition = camera.Position();
-    const eg::Vec3 cameraForward = camera.Forward();
-    const XMMATRIX view = XMMatrixLookToLH(
-        XMVectorSet(cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F),
-        XMVectorSet(cameraForward.x, cameraForward.y, cameraForward.z, 0.0F),
-        XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
-    const eg::editor::CameraSettings& settings = camera.Settings();
+    const eg::Vec3 cameraPosition = camera.position;
     const float aspect =
         static_cast<float>(targetWidth) / static_cast<float>(targetHeight);
-    const XMMATRIX perspective = XMMatrixPerspectiveFovLH(
-        XMConvertToRadians(settings.fieldOfViewDegrees), aspect, settings.nearClip, settings.farClip);
-    const XMMATRIX orthographic = XMMatrixOrthographicLH(
-        settings.orthographicSize * aspect, settings.orthographicSize, settings.nearClip, settings.farClip);
-    const float blend = camera.ProjectionBlend();
-    const XMMATRIX projection = perspective * (1.0F - blend) + orthographic * blend;
+    float viewValues[16]{};
+    float projectionValues[16]{};
+    if (!eg::BuildViewMatrix(camera, viewValues) ||
+        !eg::BuildProjectionMatrix(camera, aspect, projectionValues))
+        return;
+    // DirectXMath layout: row-major storage, row-vector multiplication.
+    XMFLOAT4X4 viewMatrix{};
+    XMFLOAT4X4 projectionMatrix{};
+    std::memcpy(viewMatrix.m, viewValues, sizeof(viewMatrix));
+    std::memcpy(projectionMatrix.m, projectionValues, sizeof(projectionMatrix));
+    const XMMATRIX view = XMLoadFloat4x4(&viewMatrix);
+    const XMMATRIX projection = XMLoadFloat4x4(&projectionMatrix);
 
     FrameConstants frameConstants{};
     frameConstants.cameraPosition = {cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0F};

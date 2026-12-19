@@ -33,6 +33,9 @@ public:
     void ResizeViewport(std::uint32_t width, std::uint32_t height) override;
     void BeginFrame() override;
     void RenderScene(const eg::Scene& scene,
+                     const eg::CameraView& cameraView,
+                     RenderTargetHandle target) override;
+    void RenderScene(const eg::Scene& scene,
                      const eg::editor::EditorCamera& camera) override;
     void RenderScene(const eg::Scene& scene,
                      const eg::editor::EditorCamera& camera,

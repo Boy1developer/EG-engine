@@ -29,6 +29,9 @@ bool WorldBounds(const eg::SceneObject& object,
 
 class SceneViewportRenderer {
 public:
+    // Primary: viewport matrices from a plain camera view (see CameraMath).
+    void UpdateCameraState(const eg::CameraView& cameraView, float width, float height);
+    // Editor-camera convenience wrapper.
     void UpdateCameraState(const EditorCamera& camera, float width, float height);
     bool ProjectToScreen(Vec3 world, float viewportX, float viewportY, float width,
                          float height, Vec3& screen) const;

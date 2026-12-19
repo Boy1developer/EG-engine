@@ -12,6 +12,7 @@
 namespace eg {
 class Scene;
 struct Material;
+struct CameraView;
 }
 
 namespace eg::editor {
@@ -71,6 +72,14 @@ public:
     virtual void Resize(std::uint32_t width, std::uint32_t height) = 0;
     virtual void ResizeViewport(std::uint32_t width, std::uint32_t height) = 0;
     virtual void BeginFrame() = 0;
+    // Primary entry point: renders from a plain camera view (pose + lens are
+    // the only camera input the renderer knows; the clear color comes from
+    // the view).
+    virtual void RenderScene(const eg::Scene& scene,
+                             const eg::CameraView& cameraView,
+                             RenderTargetHandle target) = 0;
+    // Convenience wrappers for the editor camera; they convert to a
+    // CameraView and call the overload above.
     virtual void RenderScene(const eg::Scene& scene,
                              const eg::editor::EditorCamera& camera) = 0;
     // Renders to an offscreen target created with CreateRenderTarget (or to

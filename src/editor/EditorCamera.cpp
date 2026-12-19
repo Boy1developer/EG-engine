@@ -64,6 +64,23 @@ Vec3 EditorCamera::Up() const
                       forward.x * right.y - forward.y * right.x});
 }
 
+eg::CameraView EditorCamera::ToCameraView() const
+{
+    eg::CameraView view;
+    view.position = m_position;
+    view.forward = Forward();
+    view.up = {0.0F, 1.0F, 0.0F};
+    view.projection = m_projection == CameraProjection::Orthographic
+        ? eg::CameraProjectionKind::Orthographic
+        : eg::CameraProjectionKind::Perspective;
+    view.fovDegrees = m_settings.fieldOfViewDegrees;
+    view.nearClip = m_settings.nearClip;
+    view.farClip = m_settings.farClip;
+    view.orthoSize = m_settings.orthographicSize;
+    view.projectionBlend = m_projectionBlend;
+    return eg::SanitizeCameraView(view);
+}
+
 void EditorCamera::SetSpeed(const float speed)
 {
     m_settings.moveSpeed = std::clamp(speed, kMinimumMoveSpeed, kMaximumMoveSpeed);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/CameraMath.hpp>
 #include <eg/engine/Scene.hpp>
 
 namespace eg::editor {
@@ -75,6 +76,9 @@ public:
     float ProjectionBlend() const { return m_projectionBlend; }
     CameraSettings& Settings() { return m_settings; }
     const CameraSettings& Settings() const { return m_settings; }
+    // The editor camera as the plain, sanitized view the renderer and the
+    // viewport math consume.
+    eg::CameraView ToCameraView() const;
 
     void SetSpeed(float speed);
     void SetOrbitPivot(Vec3 pivot, bool preserveView = true);
