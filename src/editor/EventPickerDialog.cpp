@@ -750,11 +750,12 @@ bool MaterialTextField(std::string& text)
     if (ImGui::InputText("##materialText", buffer, sizeof(buffer)))
         text = buffer;
     ImGui::SameLine();
-    const bool browse = ImGui::SmallButton("Add");
+    // Unique ids: the dialog's own Add/Clear buttons are in the same window.
+    const bool browse = ImGui::SmallButton("Add##textureBrowse");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Choose an image file");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Clear"))
+    if (ImGui::SmallButton("Clear##texturePath"))
         text.clear();
     return browse;
 }
