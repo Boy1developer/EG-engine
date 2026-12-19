@@ -80,6 +80,11 @@ add_library(eg_engine_core
     src/engine/CollisionMesh.cpp
     src/engine/Expression.cpp
     src/engine/ObjectMetrics.cpp
+    src/engine/RayMath.cpp
+    src/engine/CursorLockPolicy.cpp
+    src/engine/MaterialProperties.cpp
+    src/engine/MaterialKey.cpp
+    src/engine/MaterialBindingCache.cpp
     src/engine/KeyCode.cpp
     src/engine/EventRuntime.cpp
 )
@@ -142,6 +147,14 @@ if(BUILD_TESTING)
         EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_collision_tests)
     add_test(NAME eg_engine_collision_tests COMMAND eg_engine_collision_tests)
+
+    add_executable(eg_engine_material_property_tests
+        tests/MaterialPropertyTests.cpp
+    )
+    target_link_libraries(eg_engine_material_property_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_material_property_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_material_property_tests)
+    add_test(NAME eg_engine_material_property_tests COMMAND eg_engine_material_property_tests)
 endif()
 
 include(FetchContent)

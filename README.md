@@ -16,6 +16,7 @@ Real-time PBR renderer · FBX import · lights & shadows · Play mode
 ![Status: early prototype](https://img.shields.io/badge/status-early%20prototype-orange)
 
 [Features](#features) ·
+[Event Sheets](#event-sheets) ·
 [Controls](#controls) ·
 [Build](#build-instructions) ·
 [Tests](#running-the-tests) ·
@@ -37,9 +38,10 @@ import, lights with shadows, and a basic Play mode. Scenes are edited in the
 viewport, saved inside `.egproj` project files, and rendered by the built-in
 renderer.
 
-> [!IMPORTANT]
-> There is no physics, no scripting, and no visual logic system yet, so games
-> cannot be built with it today. Those are roadmap items, not current features.
+> [!NOTE]
+> Physics and scripting are not implemented yet. Gameplay logic can be
+> authored with [Event Sheets](#event-sheets); rigid bodies and C++ scripting
+> are on the [roadmap](#roadmap).
 
 ### At a glance
 
@@ -48,10 +50,12 @@ renderer.
 | **Language** | C++20 |
 | **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
 | **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
-| **Scene format** | `.egscene` documents (JSON, v10) embedded in `.egproj` projects |
+| **Scene format** | `.egscene` documents (JSON, v11) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
+| **Logic** | Per-scene Event Sheets (conditions and actions), run in Play mode |
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [AGPL-3.0](LICENSE) |
+
 
 ---
 
@@ -153,7 +157,7 @@ discards them.
 
 - A project is a single `.egproj` file plus an `assets/` folder beside it:
   imported models and textures in `assets/models/`, materials in
-  `assets/materials/`, and per-project editor settings in `settings/`.
+  `assets/materials/`, event textures in `assets/textures/`, and per-project editor settings in `settings/`.
   The `.egproj` embeds every scene in full (objects, transforms, values,
   materials, lights), the scene order and the active scene, so opening it
   brings the project back exactly as it was left. Every path stored inside
@@ -174,50 +178,117 @@ discards them.
 - Old `.egscene` files are no longer opened directly: version 1 projects
   that reference them still load (their scenes are read into the project
   and saved in the new format), and loose scene files can be converted to
-  a project with the engine's conversion helper. Scene format v10 is
-  current; v1-v9 scene documents inside old projects load and are
+  a project with the engine's conversion helper. Scene format v11 is
+  current; v1-v10 scene documents inside old projects load and are
   upgraded on the next save.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
-- **Event Sheets** are per-scene visual logic: switch the center panel with
-  the **Events** / **Scene** buttons on the Play row. Each event has
-  conditions (all must pass) and actions that run in order. Click a row to
-  edit it, use `+ Add condition` / `+ Add action` to add rows and
-  `+ Add event` for a new event; long rows wrap and the selected row is
-  outlined. The picker offers keyboard conditions, object position, size,
-  rotation and angle conditions (angle on an axis, facing another object,
-  angle between two rotations), transparency conditions (opacity, alpha
-  cutoff, transmission, surface type, transparency state), collision
-  conditions (colliding, started, stopped, inside - as bounds, oriented box
-  or mesh) and actions (set/rotate local or world/
-  match/look-at rotation, rotate toward an angle, put around, separate,
-  move), and every value is a number or an expression (`TimeDelta`,
-  `sin()`, `wrap180()`, `angleDiff()`, object values such as
-  `"Cube 1".width` or `"Cube 1".Yaw`, ...) with live validation,
-  autocomplete and the fx palette. Rotations are Euler degrees (X pitch,
-  Y yaw, Z roll), wrapped to [-180, 180). Sheets are saved inside the
-  scene document, run in Play mode, and are read-only while playing.
+- **Event Sheets** add per-scene visual logic that runs in Play mode; see
+  [Event Sheets](#event-sheets).
 
-  Invalid math is caught while you type it: `sqrt(-1)`, `tan(90)`, `1/0` or
-  `1e30*1e30` are errors and cannot be added, and expressions that are only
-  *sometimes* invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) get an amber warning.
-  An undefined value never makes a condition true (not even under NOT), and
-  an impossible write (a zero size or scale, a position past ±10,000,000) is
-  refused and reported once in the Console instead of silently applying.
+---
 
-  | Math rule | What happens |
-  | --- | --- |
-  | `sin`, `cos` at 0/90/180/270 | exactly 0, 1 or -1 (never -8.7e-8) |
-  | `tan(90 + 180k)` | undefined; the action is skipped |
-  | `asin`/`acos` outside -1..1 | undefined; they are not clamped |
-  | `sqrt` of a negative, `ln(0)`, `0/0`, `x/0`, `x % 0` | undefined; the action is skipped |
-  | `min`/`max`/`sign`/`clamp` with an undefined argument | stays undefined (never swallowed) |
-  | reading a property that does not exist (width of a light) | undefined, not 0 |
-  | a condition whose value is undefined | false, even when negated |
+## Event Sheets
 
-  Rows saved by older versions that are no longer valid stay in the file,
-  are shown in red, do not run, and are listed in the Console when Play
-  starts.
+Event Sheets are per-scene visual logic. A sheet is saved inside the scene
+document and runs in Play mode only; it is read-only while playing. Use the
+**Events** / **Scene** buttons on the Play row to switch the center panel.
+
+### Authoring
+
+- An **event** is a set of conditions (all must pass) and a list of actions
+  that run in order.
+- Click a row to edit it. `+ Add condition`, `+ Add action` and `+ Add event`
+  open the picker. Long rows wrap, and the selected row is outlined.
+- Every value is a number or an [expression](#expressions), validated as you
+  type, with autocomplete and an fx palette.
+
+### Available rows
+
+| Group | Conditions | Actions |
+| --- | --- | --- |
+| **Keyboard** | Key state | n/a |
+| **Mouse** | Button press/release, wheel, motion, viewport, ground plane, hover started/ended, click, drag | n/a |
+| **Transform** | Position, size, rotation; angle on an axis, facing another object, angle between two rotations | Set or rotate (local or world), match rotation, look at, rotate toward an angle, put around, separate, move |
+| **Collision** | Colliding, started, stopped, inside (bounds, oriented box or mesh) | n/a |
+| **Transparency** | Opacity, alpha cutoff, transmission, surface type, transparency state | n/a |
+| **Material** | Any PBR property | Set (instant), tween, reset |
+| **Cursor** | Cursor is locked | Set cursor mode |
+
+### Expressions
+
+Expressions can use `TimeDelta`, math functions such as `sin()`, `wrap180()`
+and `angleDiff()`, and object values such as `"Cube 1".width` or
+`"Cube 1".Yaw`. Rotations are Euler degrees (X pitch, Y yaw, Z roll), wrapped
+to [-180, 180).
+
+Mouse variables: `MouseX`, `MouseY`, `MouseNX`, `MouseNY`, `MouseDX`,
+`MouseDY`, `MouseWheel`, `MouseGroundX`, `MouseGroundZ`.
+
+### Material control
+
+Material rows cover every property in the PBR registry: numbers, colors,
+enum, bool and channel values, and the 14 texture slots. They target a single
+material or every slot of a model.
+
+- **Set** writes instantly and clamps to the property's range.
+- **Tween** animates a value over time with one of four easings.
+- **Reset** restores the value the material had when Play started.
+
+Texture fields have an **Add** button that opens a file dialog. Paths are
+stored relative to the project root. An image from outside the project is
+copied to `assets/textures/`, and a red hint appears under the field if the
+path is not a valid project image. A texture condition in "Is exactly" mode
+offers the texture paths already used by the sheet's actions. Rows saved with
+an absolute path stay invalid until the image is picked again.
+
+### Mouse input
+
+While Play runs and the sheet uses the mouse, the viewport mouse belongs to
+the events: the camera, selection and gizmo are suspended, the viewport shows
+a "Mouse -> Events" badge, and the Play row has a **Mouse to events** toggle.
+Holding `Alt` gives the mouse back to the editor temporarily.
+
+Hover, click and drag conditions on objects pick either the topmost object or
+ignore occlusion.
+
+### Cursor control
+
+The **Set cursor mode** action switches between Normal, Hidden and Locked.
+While locked:
+
+- The cursor is clipped in place and returns to its original position on
+  release.
+- The game reads raw, unaccelerated device movement. `MouseDX` and `MouseDY`
+  are device counts, not pixels, so scale them in the sheet.
+- `Alt`, Pause, Stop, a file dialog or losing window focus always release it.
+- The viewport shows "Cursor locked - hold Alt to release".
+
+The editor's fly camera captures the cursor the same way, in edit mode as
+well as in Play.
+
+### Math safety
+
+Invalid math is rejected while you type. `sqrt(-1)`, `tan(90)`, `1/0` and
+`1e30*1e30` are errors and cannot be added. Expressions that are only
+sometimes invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) show an amber warning.
+
+An undefined value never makes a condition true, not even under NOT. An
+impossible write (a zero size or scale, a position beyond +/-10,000,000) is
+refused and reported once in the Console.
+
+| Rule | Result |
+| --- | --- |
+| `sin`, `cos` at 0/90/180/270 | Exactly 0, 1 or -1 |
+| `tan(90 + 180k)` | Undefined; the action is skipped |
+| `asin` / `acos` outside -1..1 | Undefined (not clamped) |
+| `sqrt` of a negative, `ln(0)`, `0/0`, `x/0`, `x % 0` | Undefined; the action is skipped |
+| `min`, `max`, `sign`, `clamp` with an undefined argument | Undefined |
+| Reading a property that does not exist (width of a light) | Undefined, not 0 |
+| A condition whose value is undefined | False, even when negated |
+
+Rows saved by older versions that are no longer valid stay in the file, are
+shown in red, do not run, and are listed in the Console when Play starts.
 
 ---
 
@@ -239,7 +310,8 @@ discards them.
 
 > [!NOTE]
 > Horizontal mouse-look is inverted by default. You can change that in
-> Camera Settings.
+> Camera Settings. While flying, the cursor is captured and the camera reads
+> raw mouse movement; `Alt` releases it.
 
 ### Editing
 
@@ -362,17 +434,16 @@ you can tell exactly which artifact is running.
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The smoke tests cover scene serialization (including light round trips),
-hierarchy, templates, undo/redo, camera input guards, image loading, and the
-light/shadow math. A second test binary guards renderer backend naming. The
-event tests cover the event sheet data model, expressions, object metrics,
-input latching, the compiled runtime (including zero allocations per tick)
-and sheet history/dirty detection. A separate angle test binary covers the
-shared rotation math (wrapping, Euler extraction, look-at, azimuth and
-elevation), and the math safety binary covers the strict numeric kernel,
-value-range analysis, invalid-condition and invalid-write semantics, plus a
-fuzz and soak pass. CI runs all of them on every push to `main`, on Windows
-and Linux.
+CI runs every binary on each push to `main`, on Windows and Linux.
+
+| Binary | Covers |
+| --- | --- |
+| Smoke tests | Scene serialization (including light round trips), hierarchy, templates, undo/redo, camera input guards, image loading, light and shadow math |
+| Renderer guard | Renderer backend naming |
+| Event tests | Event sheet data model, expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection |
+| Material property tests | PBR registry, allocation-free binding keys, binding LRU |
+| Angle tests | Shared rotation math: wrapping, Euler extraction, look-at, azimuth, elevation |
+| Math safety tests | Strict numeric kernel, value-range analysis, invalid-condition and invalid-write semantics, fuzz and soak pass |
 
 <details>
 <summary><strong>Verifying visual or runtime fixes</strong></summary>
@@ -449,7 +520,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
-- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events and mouse input (conditions, picking, expressions)
 
 **Next**
 

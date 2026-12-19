@@ -4,6 +4,8 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/MaterialQuery.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/RayMath.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -99,15 +101,61 @@ bool FiniteVec3(const Vec3& value)
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
+// Restores one registry property from a Compile-time snapshot. Returns true
+// when the value actually changed. Texture assigns stay inside the capacity
+// the field already has, so no allocation happens in Tick.
+bool RestoreMaterialProperty(Material& material, const MaterialPropertyInfo& property,
+                             const Material& snapshot)
+{
+    switch (property.type) {
+    case MaterialPropertyType::Number:
+        if (material.*property.number == snapshot.*property.number)
+            return false;
+        material.*property.number = snapshot.*property.number;
+        return true;
+    case MaterialPropertyType::Color: {
+        const Vec3 current = material.*property.color;
+        const Vec3 saved = snapshot.*property.color;
+        if (current.x == saved.x && current.y == saved.y && current.z == saved.z)
+            return false;
+        material.*property.color = saved;
+        return true;
+    }
+    case MaterialPropertyType::Choice:
+    case MaterialPropertyType::Channel:
+        if (property.intGetter(material) == property.intGetter(snapshot))
+            return false;
+        property.intSetter(material, property.intGetter(snapshot));
+        return true;
+    case MaterialPropertyType::Bool:
+        if (material.*property.boolean == snapshot.*property.boolean)
+            return false;
+        material.*property.boolean = snapshot.*property.boolean;
+        return true;
+    case MaterialPropertyType::Texture:
+        if (material.*property.texture == snapshot.*property.texture)
+            return false;
+        (material.*property.texture).assign(snapshot.*property.texture);
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
-void EventRuntime::Start(const Scene& scene, const EventRuntimeSettings& settings)
+void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
 {
     m_settings = settings;
     m_elapsed = 0.0;
     m_tickCount = 0;
     m_randomState = settings.randomSeed;
     m_running = true;
+    m_requestedCursor = CursorMode::Normal;
+    // A new run starts with no hover history and no drag.
+    m_hoverFrame = 0xffffffffU;
+    m_dragObject = kNoObjectIndex;
+    m_dragObjectId = 0;
+    m_dragButton = MouseButton::None;
     Compile(scene);
 }
 
@@ -120,9 +168,33 @@ void EventRuntime::Stop()
     m_conditionLogged.clear();
     m_pairCache.clear();
     m_edgeStates.clear();
+    m_promotions.clear();
+    m_pendingPromotions.clear();
+    m_resetSnapshots.clear();
+    m_promotionMask = 0;
+    m_tweens.clear();
+    m_activeTweens.clear();
+    m_objectTweens.clear();
+    m_pendingTweens.clear();
+    m_tweenMask = 0;
+    m_textureStates.clear();
+    m_pendingTextures.clear();
+    m_prewarmRequests.clear();
+    m_textureMask = 0;
+    m_prewarmOverflow = false;
     m_pairCacheMask = 0;
     m_stats = EventRuntimeStats{};
     m_firedEvents.clear();
+    m_hoverObjects.clear();
+    m_hoverHits.clear();
+    m_hoverDistances.clear();
+    m_hoverFrame = 0xffffffffU;
+    m_topmostObject = kNoObjectIndex;
+    m_topmostDistance = 0.0F;
+    m_dragObject = kNoObjectIndex;
+    m_dragObjectId = 0;
+    m_dragButton = MouseButton::None;
+    m_requestedCursor = CursorMode::Normal;
     m_elapsed = 0.0;
     m_tickCount = 0;
 }
@@ -142,13 +214,21 @@ void EventRuntime::InvalidateTransforms()
     // Edge conditions start a new history: no spurious "started".
     for (CollisionEdgeState& edge : m_edgeStates)
         edge.evaluated = false;
+    // The hover cache was computed from the old transforms.
+    m_hoverFrame = 0xffffffffU;
 }
 
-void EventRuntime::Compile(const Scene& scene)
+void EventRuntime::Compile(Scene& scene)
 {
     m_sheet = CompiledSheet{};
     m_sheet.sceneRevision = scene.StructureRevision();
     m_droppedRows = 0;
+    m_resetSnapshots.clear();
+    m_pendingPromotions.clear();
+    m_pendingTweens.clear();
+    m_pendingTextures.clear();
+    m_prewarmRequests.clear();
+    m_prewarmOverflow = false;
     m_derived.Reset(scene.Objects().size());
 
     for (const Event& event : scene.Events().events) {
@@ -202,12 +282,54 @@ void EventRuntime::Compile(const Scene& scene)
     for (std::size_t index = 0; index < m_sheet.conditions.size(); ++index) {
         CompiledCondition& condition = m_sheet.conditions[index];
         if (condition.opcode != ConditionOp::ObjectCollisionStarted &&
-            condition.opcode != ConditionOp::ObjectCollisionEnded)
+            condition.opcode != ConditionOp::ObjectCollisionEnded &&
+            condition.opcode != ConditionOp::MouseOverStarted &&
+            condition.opcode != ConditionOp::MouseOverEnded)
             continue;
         condition.edge = static_cast<std::uint32_t>(m_edgeStates.size());
         CollisionEdgeState state;
         state.condition = static_cast<std::uint32_t>(index);
         m_edgeStates.push_back(state);
+    }
+    // Unique objects referenced by hover rows; the per-frame hover results
+    // are sized here so Tick never allocates.
+    m_hoverObjects.clear();
+    for (CompiledCondition& condition : m_sheet.conditions) {
+        if (condition.opcode != ConditionOp::MouseOverObject &&
+            condition.opcode != ConditionOp::MouseOverStarted &&
+            condition.opcode != ConditionOp::MouseOverEnded &&
+            condition.opcode != ConditionOp::ObjectClicked &&
+            condition.opcode != ConditionOp::ObjectDragging)
+            continue;
+        std::uint32_t slot = kNoObjectIndex;
+        for (std::size_t existing = 0; existing < m_hoverObjects.size(); ++existing) {
+            if (m_hoverObjects[existing] == condition.object) {
+                slot = static_cast<std::uint32_t>(existing);
+                break;
+            }
+        }
+        if (slot == kNoObjectIndex) {
+            slot = static_cast<std::uint32_t>(m_hoverObjects.size());
+            m_hoverObjects.push_back(condition.object);
+        }
+        condition.hoverSlot = slot;
+    }
+    m_hoverHits.assign(m_hoverObjects.size(), 0);
+    m_hoverDistances.assign(m_hoverObjects.size(), 0.0F);
+    m_hoverFrame = 0xffffffffU; // force a pick on the first tick
+    // A drag keeps its object across recompiles by id; a deleted one is dropped.
+    if (m_dragObjectId != 0) {
+        m_dragObject = kNoObjectIndex;
+        for (std::uint32_t index = 0; index < scene.Objects().size(); ++index) {
+            if (scene.Objects()[index].id == m_dragObjectId) {
+                m_dragObject = index;
+                break;
+            }
+        }
+        if (m_dragObject == kNoObjectIndex) {
+            m_dragObjectId = 0;
+            m_dragButton = MouseButton::None;
+        }
     }
     std::size_t pairCount = 0;
     for (const CompiledCondition& condition : m_sheet.conditions) {
@@ -229,8 +351,451 @@ void EventRuntime::Compile(const Scene& scene)
     }
     m_firedEvents.clear();
     m_firedEvents.reserve(m_sheet.events.size());
+    CompileMaterialPromotions();
+    CompileMaterialTweens(scene);
+    CompileMaterialTextures(scene);
+    BuildPrewarmRequests(scene);
 }
 
+void EventRuntime::CompileMaterialPromotions()
+{
+    std::size_t size = 4;
+    while (size < m_pendingPromotions.size() * 2)
+        size *= 2;
+    m_promotions.assign(size, MaterialPromotion{});
+    m_promotionMask = static_cast<std::uint32_t>(size - 1);
+    for (const auto& [object, slot] : m_pendingPromotions)
+        InsertPromotion(object, slot);
+    m_pendingPromotions.clear();
+}
+
+void EventRuntime::InsertPromotion(const std::uint32_t object, const std::uint8_t slot)
+{
+    if (m_promotions.empty())
+        return;
+    std::uint32_t index =
+        ((object * 0x9e3779b1U) ^ (static_cast<std::uint32_t>(slot) * 0x85ebca77U)) &
+        m_promotionMask;
+    for (std::size_t probe = 0; probe < m_promotions.size(); ++probe) {
+        MaterialPromotion& entry = m_promotions[index];
+        if (entry.object == kNoObjectIndex) {
+            entry.object = object;
+            entry.slot = slot;
+            return;
+        }
+        if (entry.object == object && entry.slot == slot)
+            return;
+        index = (index + 1) & m_promotionMask;
+    }
+}
+
+EventRuntime::MaterialPromotion* EventRuntime::FindPromotion(const std::uint32_t object,
+                                                             const std::uint8_t slot)
+{
+    if (m_promotions.empty())
+        return nullptr;
+    std::uint32_t index =
+        ((object * 0x9e3779b1U) ^ (static_cast<std::uint32_t>(slot) * 0x85ebca77U)) &
+        m_promotionMask;
+    for (std::size_t probe = 0; probe < m_promotions.size(); ++probe) {
+        MaterialPromotion& entry = m_promotions[index];
+        if (entry.object == kNoObjectIndex)
+            return nullptr;
+        if (entry.object == object && entry.slot == slot)
+            return &entry;
+        index = (index + 1) & m_promotionMask;
+    }
+    return nullptr;
+}
+
+void EventRuntime::PromoteOpacity(const std::uint32_t object, const std::uint8_t slot,
+                                  Material& material)
+{
+    MaterialPromotion* promotion = FindPromotion(object, slot);
+    if (promotion == nullptr || promotion->promoted)
+        return;
+    if (material.surfaceType != SurfaceType::Opaque)
+        return;
+    promotion->originalSurface = static_cast<std::uint8_t>(material.surfaceType);
+    promotion->promoted = true;
+    material.surfaceType = SurfaceType::Fade;
+}
+
+void EventRuntime::ClearPromotion(const std::uint32_t object, const std::uint8_t slot)
+{
+    if (MaterialPromotion* promotion = FindPromotion(object, slot))
+        promotion->promoted = false;
+}
+
+void EventRuntime::RestorePromotion(const std::uint32_t object, const std::uint8_t slot,
+                                    Material& material)
+{
+    MaterialPromotion* promotion = FindPromotion(object, slot);
+    if (promotion == nullptr || !promotion->promoted)
+        return;
+    material.surfaceType = static_cast<SurfaceType>(promotion->originalSurface);
+    promotion->promoted = false;
+}
+
+void EventRuntime::CompileMaterialTweens(const Scene& scene)
+{
+    // Active tweens survive a recompile when their object still exists.
+    struct SavedTween {
+        std::uint64_t objectId = 0;
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+        float start[3] = {};
+        float target[3] = {};
+        float elapsed = 0.0F;
+        float duration = 0.0F;
+        std::uint8_t easing = 0;
+    };
+    std::vector<SavedTween> saved;
+    for (const MaterialTween& tween : m_tweens) {
+        if (!tween.active)
+            continue;
+        SavedTween entry;
+        entry.objectId = tween.objectId;
+        entry.materialProperty = tween.materialProperty;
+        entry.slot = tween.slot;
+        entry.elapsed = tween.elapsed;
+        entry.duration = tween.duration;
+        entry.easing = tween.easing;
+        for (int channel = 0; channel < 3; ++channel) {
+            entry.start[channel] = tween.start[channel];
+            entry.target[channel] = tween.target[channel];
+        }
+        saved.push_back(entry);
+    }
+
+    // The hard limit bounds the table: extra targets compile to no-ops.
+    const std::size_t targetCount =
+        (std::min)(m_pendingTweens.size(), EventSheet::MaxTweenTargets);
+    std::size_t size = 4;
+    while (size < targetCount * 2)
+        size *= 2;
+    m_tweens.assign(size, MaterialTween{});
+    m_tweenMask = static_cast<std::uint32_t>(size - 1);
+    m_activeTweens.clear();
+    // Every tween is listed at most once, so this capacity is enough: the
+    // active list never allocates during a tick.
+    m_activeTweens.reserve(targetCount);
+    m_objectTweens.assign(scene.Objects().size(), 0);
+    for (std::size_t index = 0; index < targetCount; ++index) {
+        const MaterialTargetKey& key = m_pendingTweens[index];
+        const std::uint64_t objectId =
+            key.object < scene.Objects().size() ? scene.Objects()[key.object].id : 0;
+        InsertTween(key, objectId);
+    }
+    m_pendingTweens.clear();
+
+    for (const SavedTween& entry : saved) {
+        std::uint32_t object = kNoObjectIndex;
+        for (std::size_t index = 0; index < scene.Objects().size(); ++index) {
+            if (scene.Objects()[index].id == entry.objectId) {
+                object = static_cast<std::uint32_t>(index);
+                break;
+            }
+        }
+        if (object == kNoObjectIndex)
+            continue;
+        MaterialTween* tween = FindTween(object, entry.slot, entry.materialProperty);
+        if (tween == nullptr)
+            continue;
+        tween->elapsed = entry.elapsed;
+        tween->duration = entry.duration;
+        tween->easing = entry.easing;
+        for (int channel = 0; channel < 3; ++channel) {
+            tween->start[channel] = entry.start[channel];
+            tween->target[channel] = entry.target[channel];
+        }
+        ActivateTween(*tween);
+    }
+}
+
+void EventRuntime::InsertTween(const MaterialTargetKey& key, const std::uint64_t objectId)
+{
+    if (m_tweens.empty())
+        return;
+    std::uint32_t index = ((key.object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(key.materialProperty) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(key.slot) * 0xc2b2ae35U)) &
+        m_tweenMask;
+    for (std::size_t probe = 0; probe < m_tweens.size(); ++probe) {
+        MaterialTween& tween = m_tweens[index];
+        if (tween.object == kNoObjectIndex) {
+            tween.object = key.object;
+            tween.objectId = objectId;
+            tween.materialProperty = key.materialProperty;
+            tween.slot = key.slot;
+            return;
+        }
+        if (tween.object == key.object && tween.materialProperty == key.materialProperty &&
+            tween.slot == key.slot)
+            return;
+        index = (index + 1) & m_tweenMask;
+    }
+}
+
+EventRuntime::MaterialTween* EventRuntime::FindTween(const std::uint32_t object,
+                                                     const std::uint8_t slot,
+                                                     const std::uint16_t property)
+{
+    if (m_tweens.empty())
+        return nullptr;
+    std::uint32_t index = ((object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(property) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(slot) * 0xc2b2ae35U)) &
+        m_tweenMask;
+    for (std::size_t probe = 0; probe < m_tweens.size(); ++probe) {
+        MaterialTween& tween = m_tweens[index];
+        if (tween.object == kNoObjectIndex)
+            return nullptr;
+        if (tween.object == object && tween.materialProperty == property &&
+            tween.slot == slot)
+            return &tween;
+        index = (index + 1) & m_tweenMask;
+    }
+    return nullptr;
+}
+
+void EventRuntime::ActivateTween(MaterialTween& tween)
+{
+    if (!tween.active) {
+        tween.active = true;
+        if (tween.object < m_objectTweens.size())
+            ++m_objectTweens[tween.object];
+    }
+    if (!tween.listed) {
+        tween.listed = true;
+        m_activeTweens.push_back(
+            static_cast<std::uint32_t>(&tween - m_tweens.data()));
+    }
+}
+
+void EventRuntime::DeactivateTween(MaterialTween& tween)
+{
+    if (!tween.active)
+        return;
+    tween.active = false;
+    if (tween.object < m_objectTweens.size() && m_objectTweens[tween.object] > 0)
+        --m_objectTweens[tween.object];
+}
+
+void EventRuntime::CancelTween(const std::uint32_t object, const std::uint8_t slot,
+                               const std::uint16_t property)
+{
+    if (MaterialTween* tween = FindTween(object, slot, property))
+        DeactivateTween(*tween);
+}
+
+void EventRuntime::UpdateMaterialTweens(Scene& scene, const float delta)
+{
+    if (m_activeTweens.empty())
+        return;
+    std::size_t write = 0;
+    for (std::size_t read = 0; read < m_activeTweens.size(); ++read) {
+        const std::uint32_t index = m_activeTweens[read];
+        MaterialTween& tween = m_tweens[index];
+        if (!tween.active) {
+            tween.listed = false;
+            continue;
+        }
+        tween.elapsed += delta;
+        const float progress = tween.duration > 0.0F
+            ? (std::min)(tween.elapsed / tween.duration, 1.0F)
+            : 1.0F;
+        const float eased = EasingFloat(tween.easing, progress);
+        Material* material = tween.object < scene.Objects().size()
+            ? MaterialForSlot(scene.Objects()[tween.object], tween.slot)
+            : nullptr;
+        const MaterialPropertyInfo* property = MaterialPropertyAt(tween.materialProperty);
+        if (material == nullptr || property == nullptr) {
+            DeactivateTween(tween);
+            tween.listed = false;
+            continue;
+        }
+        Material& target = *material;
+        if (property->type == MaterialPropertyType::Number) {
+            const float value = progress >= 1.0F
+                ? tween.target[0]
+                : tween.start[0] + (tween.target[0] - tween.start[0]) * eased;
+            target.*property->number = value;
+            if (property->id == "opacity")
+                PromoteOpacity(tween.object, tween.slot, target);
+        } else if (property->type == MaterialPropertyType::Color) {
+            Vec3& color = target.*(property->color);
+            float* channels[3] = {&color.x, &color.y, &color.z};
+            for (int channel = 0; channel < 3; ++channel) {
+                *channels[channel] = progress >= 1.0F
+                    ? tween.target[channel]
+                    : tween.start[channel] +
+                        (tween.target[channel] - tween.start[channel]) * eased;
+            }
+        }
+        ++m_stats.tweenUpdates;
+        if (progress >= 1.0F) {
+            DeactivateTween(tween);
+            tween.listed = false;
+            continue;
+        }
+        m_activeTweens[write++] = index;
+    }
+    m_activeTweens.resize(write);
+}
+
+void EventRuntime::CompileMaterialTextures(const Scene& scene)
+{
+    std::size_t size = 4;
+    while (size < m_pendingTextures.size() * 2)
+        size *= 2;
+    m_textureStates.assign(size, MaterialTextureState{});
+    m_textureMask = static_cast<std::uint32_t>(size - 1);
+    for (const MaterialTargetKey& key : m_pendingTextures) {
+        std::uint64_t hash = kMaterialTextureHashOffset;
+        bool empty = true;
+        const MaterialPropertyInfo* property = MaterialPropertyAt(key.materialProperty);
+        if (property != nullptr && property->texture != nullptr) {
+            if (const Material* material =
+                    MaterialForSlot(scene.Objects()[key.object], key.slot)) {
+                const std::string& path = material->*property->texture;
+                hash = MaterialTextureHash(path);
+                empty = path.empty();
+            }
+        }
+        InsertTextureState(key, hash, empty);
+    }
+    m_pendingTextures.clear();
+}
+
+void EventRuntime::InsertTextureState(const MaterialTargetKey& key,
+                                      const std::uint64_t hash, const bool empty)
+{
+    if (m_textureStates.empty())
+        return;
+    std::uint32_t index = ((key.object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(key.materialProperty) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(key.slot) * 0xc2b2ae35U)) &
+        m_textureMask;
+    for (std::size_t probe = 0; probe < m_textureStates.size(); ++probe) {
+        MaterialTextureState& state = m_textureStates[index];
+        if (state.object == kNoObjectIndex) {
+            state.object = key.object;
+            state.materialProperty = key.materialProperty;
+            state.slot = key.slot;
+            state.hash = hash;
+            state.empty = empty;
+            return;
+        }
+        if (state.object == key.object && state.materialProperty == key.materialProperty &&
+            state.slot == key.slot)
+            return;
+        index = (index + 1) & m_textureMask;
+    }
+}
+
+EventRuntime::MaterialTextureState* EventRuntime::FindTextureState(
+    const std::uint32_t object, const std::uint8_t slot, const std::uint16_t property)
+{
+    if (m_textureStates.empty())
+        return nullptr;
+    std::uint32_t index = ((object * 0x9e3779b1U) ^
+                           (static_cast<std::uint32_t>(property) * 0x85ebca77U) ^
+                           (static_cast<std::uint32_t>(slot) * 0xc2b2ae35U)) &
+        m_textureMask;
+    for (std::size_t probe = 0; probe < m_textureStates.size(); ++probe) {
+        MaterialTextureState& state = m_textureStates[index];
+        if (state.object == kNoObjectIndex)
+            return nullptr;
+        if (state.object == object && state.materialProperty == property &&
+            state.slot == slot)
+            return &state;
+        index = (index + 1) & m_textureMask;
+    }
+    return nullptr;
+}
+
+void EventRuntime::AddPrewarmRequest(const Material& material,
+                                     const std::uint32_t variantMask)
+{
+    for (MaterialPrewarmRequest& request : m_prewarmRequests) {
+        if (request.material == material) {
+            request.variantMask |= variantMask;
+            return;
+        }
+    }
+    m_prewarmRequests.push_back({material, variantMask});
+}
+
+void EventRuntime::BuildPrewarmRequests(const Scene& scene)
+{
+    // Counts the bindings one source (object, slot) requested, for the cap.
+    struct Source {
+        std::uint32_t object;
+        std::uint8_t slot;
+        std::size_t count;
+    };
+    std::vector<Source> sources;
+    const auto sourceIndex = [&sources](const std::uint32_t object, const std::uint8_t slot) {
+        for (std::size_t index = 0; index < sources.size(); ++index) {
+            if (sources[index].object == object && sources[index].slot == slot)
+                return index;
+        }
+        sources.push_back({object, slot, 0});
+        return sources.size() - 1;
+    };
+    for (const CompiledAction& action : m_sheet.actions) {
+        if (action.materialProperty == 0 || action.object == kNoObjectIndex)
+            continue;
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->target != MaterialTarget::Material)
+            continue;
+        const SceneObject& object = scene.Objects()[action.object];
+        ForEachTargetSlot(object, action.slot, [&](const std::uint8_t actualSlot) {
+            const Material* material = MaterialForSlot(object, actualSlot);
+            if (material == nullptr)
+                return;
+            std::uint32_t mask =
+                1U << static_cast<unsigned>(MaterialVariantIndex(*material));
+            Material variant = *material;
+            bool hasVariant = false;
+            if (action.opcode == ActionOp::SetMaterialChoice &&
+                property->id == "surfaceType") {
+                variant.surfaceType = static_cast<SurfaceType>(
+                    MaterialChoiceValue(*property, action.mode));
+                hasVariant = true;
+            } else if (action.opcode == ActionOp::SetMaterialChoice &&
+                       property->id == "renderFace") {
+                variant.renderFace = static_cast<RenderFace>(
+                    MaterialChoiceValue(*property, action.mode));
+                hasVariant = true;
+            } else if (property->id == "opacity" &&
+                       material->surfaceType == SurfaceType::Opaque) {
+                variant.surfaceType = SurfaceType::Fade;
+                hasVariant = true;
+            }
+            if (hasVariant)
+                mask |= 1U << static_cast<unsigned>(MaterialVariantIndex(variant));
+            const bool texture =
+                action.opcode == ActionOp::SetMaterialTexture &&
+                property->type == MaterialPropertyType::Texture;
+            const std::size_t index = sourceIndex(action.object, actualSlot);
+            if (sources[index].count + (texture ? 2U : 1U) >
+                kMaximumPrewarmBindingsPerMaterial) {
+                m_prewarmOverflow = true;
+                return;
+            }
+            AddPrewarmRequest(*material, mask);
+            ++sources[index].count;
+            if (texture) {
+                Material swapped = *material;
+                (swapped.*property->texture) = action.text;
+                AddPrewarmRequest(swapped, mask);
+                ++sources[index].count;
+            }
+        });
+    }
+}
 bool EventRuntime::CompileCondition(const Condition& condition, const Scene& scene)
 {
     CompiledCondition compiled;
@@ -238,6 +803,7 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     compiled.property = condition.property;
     compiled.compare = condition.compare;
     compiled.key = condition.key;
+    compiled.button = condition.button;
     compiled.axis = condition.axis;
     compiled.mode = condition.mode;
     compiled.rowId = condition.id;
@@ -339,19 +905,161 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             compiled.opcode = ConditionOp::AlwaysFalse;
         break;
     }
+    case ConditionKind::MaterialNumber:
+    case ConditionKind::MaterialColor:
+    case ConditionKind::MaterialChoice:
+    case ConditionKind::MaterialTexture: {
+        compiled.opcode = condition.kind == ConditionKind::MaterialNumber
+            ? ConditionOp::MaterialNumber
+            : condition.kind == ConditionKind::MaterialColor
+            ? ConditionOp::MaterialColor
+            : condition.kind == ConditionKind::MaterialChoice
+            ? ConditionOp::MaterialChoice
+            : ConditionOp::MaterialTexture;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        compiled.materialProperty = condition.materialProperty;
+        compiled.slot = condition.slot;
+        if (compiled.object == kNoObjectIndex) {
+            compiled.opcode = ConditionOp::AlwaysFalse;
+            break;
+        }
+        if (condition.kind == ConditionKind::MaterialNumber ||
+            condition.kind == ConditionKind::MaterialColor) {
+            if (!AppendExpression(condition.value, scene, compiled.value))
+                return false;
+            compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+            compiled.constant = m_sheet.values[compiled.value].constant;
+            break;
+        }
+        if (condition.kind == ConditionKind::MaterialTexture) {
+            const MaterialPropertyInfo* property =
+                MaterialPropertyAt(condition.materialProperty);
+            if (property == nullptr) {
+                compiled.opcode = ConditionOp::AlwaysFalse;
+                break;
+            }
+            compiled.textHash = MaterialTextureHash(condition.text);
+            std::uint8_t actualSlot = 0;
+            if (!FirstTargetSlot(scene.Objects()[compiled.object], condition.slot,
+                                 actualSlot)) {
+                compiled.opcode = ConditionOp::AlwaysFalse;
+                break;
+            }
+            // The state table holds the current path hash for both reads
+            // and writes.
+            m_pendingTextures.push_back(
+                {compiled.object, condition.materialProperty, actualSlot});
+        }
+        break;
+    }
+    case ConditionKind::MaterialTweening:
+    case ConditionKind::ObjectOpacityFading:
+        compiled.opcode = ConditionOp::MaterialTweening;
+        compiled.materialProperty = condition.kind == ConditionKind::ObjectOpacityFading
+            ? MaterialPropertyIndex("opacity")
+            : condition.materialProperty;
+        compiled.slot = condition.kind == ConditionKind::ObjectOpacityFading ? 0 : condition.slot;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    case ConditionKind::AnyMouseButtonPressed:
+        compiled.opcode = ConditionOp::AnyMouseButtonPressed;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::AnyMouseButtonReleased:
+        compiled.opcode = ConditionOp::AnyMouseButtonReleased;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseButtonJustPressed:
+        compiled.opcode = ConditionOp::MouseButtonJustPressed;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseButtonPressed:
+        compiled.opcode = ConditionOp::MouseButtonPressed;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseButtonReleased:
+        compiled.opcode = ConditionOp::MouseButtonReleased;
+        m_sheet.mouse.buttons = true;
+        break;
+    case ConditionKind::MouseWheel:
+        compiled.opcode = ConditionOp::MouseWheel;
+        m_sheet.mouse.motion = true;
+        break;
+    case ConditionKind::MouseMoved:
+        compiled.opcode = ConditionOp::MouseMoved;
+        m_sheet.mouse.motion = true;
+        break;
+    case ConditionKind::MouseInViewport:
+        compiled.opcode = ConditionOp::MouseInViewport;
+        m_sheet.mouse.motion = true;
+        break;
+    case ConditionKind::MouseOnGround:
+        compiled.opcode = ConditionOp::MouseOnGround;
+        m_sheet.mouse.ground = true;
+        break;
+    case ConditionKind::CursorLocked:
+        compiled.opcode = ConditionOp::CursorLocked;
+        m_sheet.mouse.cursorLock = true;
+        break;
+    case ConditionKind::MouseOverObject:
+        compiled.opcode = ConditionOp::MouseOverObject;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        m_sheet.mouse.objectPick = true;
+        if (condition.mode == 0)
+            m_sheet.mouse.topMost = true;
+        break;
+    case ConditionKind::MouseOverStarted:
+    case ConditionKind::MouseOverEnded:
+        compiled.opcode = condition.kind == ConditionKind::MouseOverStarted
+            ? ConditionOp::MouseOverStarted
+            : ConditionOp::MouseOverEnded;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        m_sheet.mouse.objectPick = true;
+        if (condition.mode == 0)
+            m_sheet.mouse.topMost = true;
+        break;
+    case ConditionKind::ObjectClicked:
+    case ConditionKind::ObjectDragging:
+        compiled.opcode = condition.kind == ConditionKind::ObjectClicked
+            ? ConditionOp::ObjectClicked
+            : ConditionOp::ObjectDragging;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        m_sheet.mouse.objectPick = true;
+        if (condition.kind == ConditionKind::ObjectDragging) {
+            m_sheet.mouse.drag = true;
+        } else if (condition.mode == 0) {
+            m_sheet.mouse.topMost = true;
+        }
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
     return true;
 }
 
-bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
+bool EventRuntime::CompileAction(const Action& action, Scene& scene)
 {
     CompiledAction compiled;
     compiled.property = action.property;
     compiled.modify = action.modify;
     compiled.localAxis = action.localAxis;
     compiled.rowId = action.id;
+    if (action.kind == ActionKind::SetCursorMode) {
+        // A global action: it needs no object.
+        compiled.opcode = ActionOp::SetCursorMode;
+        compiled.mode = action.mode;
+        m_sheet.mouse.cursorLock = true;
+        m_sheet.actions.push_back(compiled);
+        return true;
+    }
     compiled.object = FindObjectIndex(scene, action.objectId);
     if (compiled.object == kNoObjectIndex)
         return true; // missing object: the action is skipped, the event stays
@@ -437,6 +1145,130 @@ bool EventRuntime::CompileAction(const Action& action, const Scene& scene)
         compiled.opcode = ActionOp::RotateTowardAngle;
         argumentCount = 2;
         break;
+    case ActionKind::SetMaterialNumber:
+    case ActionKind::SetMaterialColor:
+    case ActionKind::SetMaterialChoice: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr)
+            return true; // invalid row: the runtime skips it
+        compiled.opcode = action.kind == ActionKind::SetMaterialNumber
+            ? ActionOp::SetMaterialNumber
+            : action.kind == ActionKind::SetMaterialColor ? ActionOp::SetMaterialColor
+                                                          : ActionOp::SetMaterialChoice;
+        compiled.materialProperty = action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.mode = action.mode;
+        argumentCount = action.kind == ActionKind::SetMaterialColor
+            ? 3
+            : action.kind == ActionKind::SetMaterialNumber ? 1 : 0;
+        // Rows that can change the surface reserve their promotion entries.
+        if (property->target == MaterialTarget::Material &&
+            (property->id == "opacity" || property->id == "surfaceType")) {
+            ForEachTargetSlot(scene.Objects()[compiled.object],
+                              action.slot, [this, &compiled](const std::uint8_t actualSlot) {
+                                  m_pendingPromotions.emplace_back(compiled.object, actualSlot);
+                              });
+        }
+        break;
+    }
+    case ActionKind::ResetMaterialProperty: {
+        compiled.opcode = ActionOp::ResetMaterialProperty;
+        compiled.materialProperty = action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.resetBegin = static_cast<std::uint32_t>(m_resetSnapshots.size());
+        const SceneObject& target = scene.Objects()[compiled.object];
+        // One object-level snapshot (shadow flags) per reset row.
+        MaterialResetSnapshot objectSnapshot;
+        objectSnapshot.objectLevel = true;
+        objectSnapshot.castShadow = target.castShadow;
+        objectSnapshot.receiveShadow = target.receiveShadow;
+        // The hard limit bounds the table: a row past it becomes a no-op.
+        if (m_resetSnapshots.size() >= EventSheet::MaxResetSnapshots)
+            return true;
+        m_resetSnapshots.push_back(std::move(objectSnapshot));
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->target == MaterialTarget::Material) {
+            const bool touchesSurface = property == nullptr || property->id == "opacity" ||
+                property->id == "surfaceType";
+            ForEachTargetSlot(target, action.slot, [this, &compiled, &target,
+                                                    touchesSurface](
+                                                       const std::uint8_t actualSlot) {
+                if (touchesSurface)
+                    m_pendingPromotions.emplace_back(compiled.object, actualSlot);
+                const Material* material = MaterialForSlot(target, actualSlot);
+                if (material == nullptr)
+                    return;
+                if (m_resetSnapshots.size() >= EventSheet::MaxResetSnapshots)
+                    return;
+                MaterialResetSnapshot snapshot;
+                snapshot.material = *material;
+                snapshot.slot = actualSlot;
+                m_resetSnapshots.push_back(std::move(snapshot));
+            });
+        }
+        compiled.resetCount =
+            static_cast<std::uint32_t>(m_resetSnapshots.size()) - compiled.resetBegin;
+        break;
+    }
+    case ActionKind::TweenMaterialNumber:
+    case ActionKind::TweenMaterialColor:
+    case ActionKind::FadeOpacity: {
+        const bool fade = action.kind == ActionKind::FadeOpacity;
+        const bool color = action.kind == ActionKind::TweenMaterialColor;
+        const MaterialPropertyInfo* property = fade
+            ? FindMaterialProperty("opacity")
+            : MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr)
+            return true; // invalid row: the runtime skips it
+        compiled.opcode = color ? ActionOp::TweenMaterialColor : ActionOp::TweenMaterialNumber;
+        compiled.materialProperty =
+            fade ? MaterialPropertyIndex("opacity") : action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.mode = action.mode;
+        argumentCount = color ? 4 : 2;
+        ForEachTargetSlot(scene.Objects()[compiled.object], action.slot,
+                          [this, &compiled, &property](const std::uint8_t actualSlot) {
+            m_pendingTweens.push_back(
+                {compiled.object, compiled.materialProperty, actualSlot});
+            if (property->id == "opacity")
+                m_pendingPromotions.emplace_back(compiled.object, actualSlot);
+        });
+        break;
+    }
+    case ActionKind::SetMaterialTexture: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->texture == nullptr)
+            return true; // invalid row: the runtime skips it
+        if (!action.text.empty()) {
+            if (!IsValidMaterialTexturePath(action.text))
+                return false; // dropped row, reported at Play start
+            if (!m_settings.projectRoot.empty()) {
+                const std::optional<std::filesystem::path> file =
+                    ResolveProjectPath(m_settings.projectRoot, action.text);
+                std::error_code code;
+                if (!file || !std::filesystem::is_regular_file(*file, code))
+                    return false;
+            }
+        }
+        compiled.opcode = ActionOp::SetMaterialTexture;
+        compiled.materialProperty = action.materialProperty;
+        compiled.slot = action.slot;
+        compiled.text = action.text;
+        compiled.textHash = MaterialTextureHash(action.text);
+        SceneObject& target = scene.Objects()[compiled.object];
+        ForEachTargetSlot(target, action.slot,
+                          [this, &compiled, &property, &target](const std::uint8_t actualSlot) {
+            m_pendingTextures.push_back(
+                {compiled.object, compiled.materialProperty, actualSlot});
+            // assign() into this capacity never allocates in Tick.
+            if (Material* material = MaterialForSlot(target, actualSlot)) {
+                std::string& field = material->*property->texture;
+                if (field.capacity() < compiled.text.size())
+                    field.reserve(compiled.text.size());
+            }
+        });
+        break;
+    }
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -465,6 +1297,15 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
     if (!CompileExpression(text, context, expression, &error))
         return false;
     for (ExprOp& op : expression.code) {
+        if (op.opcode == ExprOpCode::PushMouse) {
+            // A mouse value in any expression means the sheet needs the
+            // mouse sampled; ground values need the world ray.
+            m_sheet.mouse.motion = true;
+            const auto channel = static_cast<MouseChannel>(op.function);
+            if (channel == MouseChannel::GroundX || channel == MouseChannel::GroundZ)
+                m_sheet.mouse.ground = true;
+            continue;
+        }
         if (op.opcode != ExprOpCode::PushObject)
             continue;
         const std::uint32_t index = FindObjectIndex(scene, op.object);
@@ -510,6 +1351,58 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::KeyPressed: result = context.input->down.test(KeyIndex(condition.key)); break;
     case ConditionOp::KeyReleased:
         result = context.input->releasedEdge.test(KeyIndex(condition.key));
+        break;
+    case ConditionOp::AnyMouseButtonPressed: result = context.input->mouse.down != 0; break;
+    case ConditionOp::AnyMouseButtonReleased:
+        result = context.input->mouse.releasedEdge != 0;
+        break;
+    case ConditionOp::MouseButtonJustPressed:
+        result = (context.input->mouse.pressedEdge &
+                  MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::MouseButtonPressed:
+        result = (context.input->mouse.down & MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::MouseButtonReleased:
+        result = (context.input->mouse.releasedEdge &
+                  MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::MouseWheel:
+        result = condition.mode == 0 ? context.input->mouse.wheel > 0.0F
+                                     : context.input->mouse.wheel < 0.0F;
+        break;
+    case ConditionOp::MouseMoved:
+        result = context.input->mouse.deltaX != 0.0F ||
+            context.input->mouse.deltaY != 0.0F;
+        break;
+    case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
+    case ConditionOp::CursorLocked: result = context.input->mouse.locked; break;
+    case ConditionOp::MouseOnGround: {
+        float groundX = 0.0F;
+        float groundZ = 0.0F;
+        result = MouseGroundPosition(context.input->mouse, groundX, groundZ);
+        break;
+    }
+    case ConditionOp::MouseOverObject:
+        result = HoveredObject(condition.object, condition.mode);
+        break;
+    case ConditionOp::MouseOverStarted:
+    case ConditionOp::MouseOverEnded: {
+        if (condition.edge >= m_edgeStates.size())
+            return false;
+        const CollisionEdgeState& edge = m_edgeStates[condition.edge];
+        result = condition.opcode == ConditionOp::MouseOverStarted
+            ? (edge.current != 0 && edge.previous == 0)
+            : (edge.current == 0 && edge.previous != 0);
+        break;
+    }
+    case ConditionOp::ObjectClicked:
+        result = HoveredObject(condition.object, condition.mode) &&
+            (context.input->mouse.pressedEdge & MouseButtonMask(condition.button)) != 0;
+        break;
+    case ConditionOp::ObjectDragging:
+        result = m_dragObject != kNoObjectIndex && m_dragObject == condition.object &&
+            m_dragButton == condition.button;
         break;
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
@@ -678,6 +1571,89 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             return false;
         }
         result = contained;
+        break;
+    }
+    case ConditionOp::MaterialNumber: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
+        float propertyValue = 0.0F;
+        if (property == nullptr ||
+            !ReadMaterialNumber(*property, context.scene->Objects()[condition.object],
+                                condition.slot, propertyValue)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(propertyValue, value, condition.compare);
+        break;
+    }
+    case ConditionOp::MaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
+        float propertyValue = 0.0F;
+        if (property == nullptr ||
+            !ReadMaterialColorChannel(*property, context.scene->Objects()[condition.object],
+                                      condition.slot, condition.axis, propertyValue)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        const float value = EvaluateValue(condition.value, context);
+        if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = CompareValues(propertyValue, value, condition.compare);
+        break;
+    }
+    case ConditionOp::MaterialChoice: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
+        int propertyValue = 0;
+        if (property == nullptr ||
+            !ReadMaterialChoice(*property, context.scene->Objects()[condition.object],
+                                condition.slot, propertyValue)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = propertyValue == MaterialChoiceValue(*property, condition.mode);
+        break;
+    }
+    case ConditionOp::MaterialTexture: {
+        std::uint8_t actualSlot = 0;
+        if (!FirstTargetSlot(context.scene->Objects()[condition.object], condition.slot,
+                             actualSlot)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        const MaterialTextureState* state =
+            FindTextureState(condition.object, actualSlot, condition.materialProperty);
+        if (state == nullptr) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = condition.mode == 1 ? state->hash == condition.textHash : !state->empty;
+        break;
+    }
+    case ConditionOp::MaterialTweening: {
+        if (condition.materialProperty == 0) {
+            result = condition.object < m_objectTweens.size() &&
+                m_objectTweens[condition.object] > 0;
+            break;
+        }
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        bool tweening = false;
+        const bool ok = ForEachTargetSlot(
+            object, condition.slot, [&](const std::uint8_t actualSlot) {
+                const MaterialTween* tween =
+                    FindTween(condition.object, actualSlot, condition.materialProperty);
+                tweening = tweening || (tween != nullptr && tween->active);
+            });
+        if (!ok) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return false;
+        }
+        result = tweening;
         break;
     }
     default: return false;
@@ -871,10 +1847,185 @@ bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t sec
                        inner.halfExtents, inner.rotation);
 }
 
+namespace {
+
+// Row-vector inverse rotation: value * rotation^T (rotation is orthonormal).
+Vec3 InverseRotate(const Mat3& rotation, const Vec3& value)
+{
+    return {
+        value.x * rotation.m[0][0] + value.y * rotation.m[0][1] + value.z * rotation.m[0][2],
+        value.x * rotation.m[1][0] + value.y * rotation.m[1][1] + value.z * rotation.m[1][2],
+        value.x * rotation.m[2][0] + value.y * rotation.m[2][1] + value.z * rotation.m[2][2],
+    };
+}
+
+} // namespace
+
+bool EventRuntime::TestHoverObject(const std::uint32_t objectIndex, TickContext& context,
+                                   float& distance)
+{
+    distance = 0.0F;
+    const MouseSnapshot& mouse = context.input->mouse;
+    if (objectIndex == kNoObjectIndex || !mouse.hasRay)
+        return false;
+    Scene& scene = *context.scene;
+    if (objectIndex >= scene.Objects().size())
+        return false;
+    const SceneObject& object = scene.Objects()[objectIndex];
+    const DerivedObject& derived = context.derived->Get(objectIndex, object, context.bounds);
+    if (!derived.valid)
+        return false;
+    const Vec3 origin{mouse.rayOrigin[0], mouse.rayOrigin[1], mouse.rayOrigin[2]};
+    const Vec3 direction{mouse.rayDir[0], mouse.rayDir[1], mouse.rayDir[2]};
+    ++m_stats.mousePickTests;
+    // Broad phase: the world axis-aligned box rejects before any local math.
+    float broadHit = 0.0F;
+    if (!RayBox(origin, direction, derived.minimum, derived.maximum, broadHit)) {
+        ++m_stats.mousePickBroadReject;
+        return false;
+    }
+    // Narrow phase: the ray in the object's local shape space.
+    const Transform& transform = object.transform;
+    if (std::abs(transform.scale.x) < 1.0e-6F || std::abs(transform.scale.y) < 1.0e-6F ||
+        std::abs(transform.scale.z) < 1.0e-6F)
+        return false;
+    Vec3 localOrigin = InverseRotate(
+        derived.rotation, {origin.x - transform.position.x, origin.y - transform.position.y,
+                           origin.z - transform.position.z});
+    Vec3 localDirection = InverseRotate(derived.rotation, direction);
+    localOrigin.x /= transform.scale.x;
+    localOrigin.y /= transform.scale.y;
+    localOrigin.z /= transform.scale.z;
+    localDirection.x /= transform.scale.x;
+    localDirection.y /= transform.scale.y;
+    localDirection.z /= transform.scale.z;
+    float localHit = 0.0F;
+    Vec3 minimum{};
+    Vec3 maximum{};
+    bool hit = false;
+    switch (object.type) {
+    case ObjectType::Cube:
+    case ObjectType::Plane:
+    case ObjectType::Model:
+        hit = LocalBounds(object, context.bounds, minimum, maximum) &&
+            RayBox(localOrigin, localDirection, minimum, maximum, localHit);
+        break;
+    case ObjectType::Sphere:
+        hit = RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F, localHit);
+        break;
+    case ObjectType::Cylinder:
+        hit = RayCylinder(localOrigin, localDirection, localHit);
+        break;
+    case ObjectType::Capsule:
+        hit = RayCapsule(localOrigin, localDirection, localHit);
+        break;
+    case ObjectType::DirectionalLight:
+    case ObjectType::Count:
+        return false;
+    }
+    if (!hit)
+        return false;
+    // Hit point back in world space; the distance is its projection on the
+    // world direction (the local ray was denormalized by the scale).
+    const Vec3 localPoint{localOrigin.x + localDirection.x * localHit,
+                          localOrigin.y + localDirection.y * localHit,
+                          localOrigin.z + localDirection.z * localHit};
+    const Vec3 worldPoint =
+        RotateVector(derived.rotation, {localPoint.x * transform.scale.x,
+                                       localPoint.y * transform.scale.y,
+                                       localPoint.z * transform.scale.z});
+    const Vec3 offset{worldPoint.x + transform.position.x - origin.x,
+                      worldPoint.y + transform.position.y - origin.y,
+                      worldPoint.z + transform.position.z - origin.z};
+    distance = offset.x * direction.x + offset.y * direction.y + offset.z * direction.z;
+    return distance >= 0.0F;
+}
+
+std::uint32_t EventRuntime::HoverSlotFor(const std::uint32_t objectIndex) const
+{
+    for (std::size_t slot = 0; slot < m_hoverObjects.size(); ++slot) {
+        if (m_hoverObjects[slot] == objectIndex)
+            return static_cast<std::uint32_t>(slot);
+    }
+    return kNoObjectIndex;
+}
+
+bool EventRuntime::HoveredObject(const std::uint32_t objectIndex, const std::uint8_t mode) const
+{
+    if (objectIndex == kNoObjectIndex)
+        return false;
+    if (mode == 0)
+        return m_topmostObject == objectIndex;
+    const std::uint32_t slot = HoverSlotFor(objectIndex);
+    return slot != kNoObjectIndex && m_hoverHits[slot] != 0;
+}
+
+void EventRuntime::UpdateMouseHover(TickContext& context)
+{
+    const MouseSnapshot& mouse = context.input->mouse;
+    if (m_hoverFrame == mouse.frame)
+        return; // once per frame: all ticks share the frame counter
+    m_hoverFrame = mouse.frame;
+    ++m_stats.mousePickFrames;
+    const bool valid = mouse.inViewport && mouse.hasRay;
+    for (std::size_t slot = 0; slot < m_hoverObjects.size(); ++slot) {
+        float distance = 0.0F;
+        const bool hit = valid && TestHoverObject(m_hoverObjects[slot], context, distance);
+        m_hoverHits[slot] = hit ? 1 : 0;
+        m_hoverDistances[slot] = distance;
+    }
+    m_topmostObject = kNoObjectIndex;
+    m_topmostDistance = 0.0F;
+    if (valid && (m_sheet.mouse.topMost || m_sheet.mouse.drag)) {
+        for (std::uint32_t index = 0; index < context.scene->Objects().size(); ++index) {
+            float distance = 0.0F;
+            if (!TestHoverObject(index, context, distance))
+                continue;
+            if (m_topmostObject == kNoObjectIndex || distance < m_topmostDistance) {
+                m_topmostObject = index;
+                m_topmostDistance = distance;
+            }
+        }
+    }
+    if (!m_sheet.mouse.drag)
+        return;
+    const auto pressMask = mouse.pressedEdge;
+    if (pressMask != 0 && m_topmostObject != kNoObjectIndex) {
+        for (std::uint8_t bit = 0; bit < kMouseButtonCount; ++bit) {
+            if ((pressMask & (1U << bit)) == 0)
+                continue;
+            m_dragObject = m_topmostObject;
+            m_dragObjectId = context.scene->Objects()[m_topmostObject].id;
+            m_dragButton = static_cast<MouseButton>(bit + 1);
+            break;
+        }
+    }
+    if (m_dragObject != kNoObjectIndex) {
+        const bool buttonDown = (mouse.down & MouseButtonMask(m_dragButton)) != 0;
+        const bool objectGone = m_dragObject >= context.scene->Objects().size() ||
+            context.scene->Objects()[m_dragObject].id != m_dragObjectId;
+        if (!buttonDown || objectGone) {
+            m_dragObject = kNoObjectIndex;
+            m_dragObjectId = 0;
+            m_dragButton = MouseButton::None;
+        }
+    }
+}
+
 void EventRuntime::RollEdgeStates(TickContext& context)
 {
     for (CollisionEdgeState& edge : m_edgeStates) {
         const CompiledCondition& condition = m_sheet.conditions[edge.condition];
+        if (condition.opcode == ConditionOp::MouseOverStarted ||
+            condition.opcode == ConditionOp::MouseOverEnded) {
+            const std::uint8_t current = HoveredObject(condition.object, condition.mode) ? 1 : 0;
+            edge.invalid = 0;
+            // The first tick after Compile has no history: no spurious "started".
+            edge.previous = edge.evaluated ? edge.current : current;
+            edge.current = current;
+            edge.evaluated = true;
+            continue;
+        }
         const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
                                                 condition.mode, context);
         const std::uint8_t current = outcome == PairOutcome::Overlapping ? 1 : 0;
@@ -889,6 +2040,12 @@ void EventRuntime::RollEdgeStates(TickContext& context)
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
                              TickContext& context)
 {
+    if (action.opcode == ActionOp::SetCursorMode) {
+        // The last write of the frame wins; the editor applies it through
+        // CursorLockPolicy (Alt, Pause, Stop and focus loss override it).
+        m_requestedCursor = static_cast<CursorMode>(action.mode);
+        return;
+    }
     SceneObject& object = context.scene->Objects()[action.object];
     const auto argument = [&](const std::size_t index) {
         return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
@@ -1260,6 +2417,399 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         invalidate();
         break;
     }
+    case ActionOp::SetMaterialNumber: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->number == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const float value = argument(0);
+        if (!std::isfinite(value)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon)) {
+            skip(EventLogKind::DivideByZero);
+            return;
+        }
+        const bool separateMapScalar =
+            property->id == "roughness" || property->id == "metallic";
+        const bool opacity = property->id == "opacity";
+        bool wrote = false;
+        bool clamped = false;
+        bool mapBlocked = false;
+        bool nonFinite = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                if (separateMapScalar && (!material.roughnessMap.empty() ||
+                                          !material.metallicMap.empty() ||
+                                          !material.aoMap.empty())) {
+                    mapBlocked = true;
+                    return;
+                }
+                const float current = material.*property->number;
+                float result = ApplyModify(current, action.modify, value);
+                if (!std::isfinite(result)) {
+                    nonFinite = true;
+                    return;
+                }
+                if (result < property->minimum || result > property->maximum) {
+                    result = SafeClamp(result, property->minimum, property->maximum);
+                    clamped = true;
+                }
+                // An instant write cancels any tween on the same target.
+                CancelTween(action.object, actualSlot, action.materialProperty);
+                if (result == current)
+                    return; // no-op write
+                material.*property->number = result;
+                if (opacity)
+                    PromoteOpacity(action.object, actualSlot, material);
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (mapBlocked) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (nonFinite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        if (clamped) {
+            ++m_stats.clampedWrites;
+            skip(EventLogKind::OutOfRange);
+        }
+        return;
+    }
+    case ActionOp::SetMaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->color == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const Vec3 value{argument(0), argument(1), argument(2)};
+        if (!FiniteVec3(value)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (action.modify == ModifyOp::Divide &&
+            (!(std::abs(value.x) >= kDivisionEpsilon) ||
+             !(std::abs(value.y) >= kDivisionEpsilon) ||
+             !(std::abs(value.z) >= kDivisionEpsilon))) {
+            skip(EventLogKind::DivideByZero);
+            return;
+        }
+        bool wrote = false;
+        bool clamped = false;
+        bool nonFinite = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                const Vec3 current = material.*property->color;
+                const Vec3 result{ApplyModify(current.x, action.modify, value.x),
+                                  ApplyModify(current.y, action.modify, value.y),
+                                  ApplyModify(current.z, action.modify, value.z)};
+                if (!FiniteVec3(result)) {
+                    nonFinite = true;
+                    return;
+                }
+                const Vec3 bounded{SafeClamp(result.x, property->minimum, property->maximum),
+                                   SafeClamp(result.y, property->minimum, property->maximum),
+                                   SafeClamp(result.z, property->minimum, property->maximum)};
+                if (bounded.x != result.x || bounded.y != result.y || bounded.z != result.z)
+                    clamped = true;
+                CancelTween(action.object, actualSlot, action.materialProperty);
+                if (bounded.x == current.x && bounded.y == current.y &&
+                    bounded.z == current.z)
+                    return;
+                material.*property->color = bounded;
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (nonFinite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        if (clamped) {
+            ++m_stats.clampedWrites;
+            skip(EventLogKind::OutOfRange);
+        }
+        return;
+    }
+    case ActionOp::SetMaterialChoice: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (property->target == MaterialTarget::Object) {
+            bool& flag = object.*property->objectBoolean;
+            const bool target = action.mode != 0;
+            if (flag == target) {
+                ++m_stats.skippedWrites;
+                return;
+            }
+            flag = target;
+            ++m_stats.materialWrites;
+            return;
+        }
+        // A row from a hand-edited file may hold an impossible mode: never
+        // write a material value the serializer would reject.
+        if (!MaterialChoiceModeValid(*property, action.mode)) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const int value = MaterialChoiceValue(*property, action.mode);
+        bool wrote = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                CancelTween(action.object, actualSlot, action.materialProperty);
+                if (property->type == MaterialPropertyType::Bool) {
+                    bool& flag = material.*property->boolean;
+                    const bool target = value != 0;
+                    if (flag == target)
+                        return;
+                    flag = target;
+                } else {
+                    if (property->intGetter(material) == value)
+                        return;
+                    property->intSetter(material, value);
+                }
+                if (property->id == "surfaceType")
+                    ClearPromotion(action.object, actualSlot);
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        return;
+    }
+    case ActionOp::ResetMaterialProperty: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (action.materialProperty != 0 && property == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        bool changed = false;
+        for (std::uint32_t index = action.resetBegin;
+             index < action.resetBegin + action.resetCount; ++index) {
+            const MaterialResetSnapshot& snapshot = m_resetSnapshots[index];
+            if (snapshot.objectLevel) {
+                if (property == nullptr || property->id == "castShadow") {
+                    if (object.castShadow != snapshot.castShadow) {
+                        object.castShadow = snapshot.castShadow;
+                        changed = true;
+                    }
+                }
+                if (property == nullptr || property->id == "receiveShadow") {
+                    if (object.receiveShadow != snapshot.receiveShadow) {
+                        object.receiveShadow = snapshot.receiveShadow;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            Material* material = MaterialForSlot(object, snapshot.slot);
+            if (material == nullptr)
+                continue;
+            if (property == nullptr) {
+                const std::span<const MaterialPropertyInfo> properties = MaterialProperties();
+                for (std::size_t index = 0; index < properties.size(); ++index) {
+                    const MaterialPropertyInfo& info = properties[index];
+                    if (info.target != MaterialTarget::Material)
+                        continue;
+                    changed =
+                        RestoreMaterialProperty(*material, info, snapshot.material) || changed;
+                    if (info.type != MaterialPropertyType::Texture)
+                        continue;
+                    MaterialTextureState* state = FindTextureState(
+                        action.object, snapshot.slot, static_cast<std::uint16_t>(index + 1));
+                    if (state == nullptr)
+                        continue;
+                    const std::string& path = material->*info.texture;
+                    state->hash = MaterialTextureHash(path);
+                    state->empty = path.empty();
+                }
+                // Cancel every tween on the restored slot.
+                for (const std::uint32_t tweenIndex : m_activeTweens) {
+                    MaterialTween& tween = m_tweens[tweenIndex];
+                    if (tween.object == action.object && tween.slot == snapshot.slot)
+                        DeactivateTween(tween);
+                }
+                RestorePromotion(action.object, snapshot.slot, *material);
+            } else if (property->target == MaterialTarget::Material) {
+                changed =
+                    RestoreMaterialProperty(*material, *property, snapshot.material) || changed;
+                CancelTween(action.object, snapshot.slot, action.materialProperty);
+                if (property->id == "opacity" || property->id == "surfaceType")
+                    RestorePromotion(action.object, snapshot.slot, *material);
+                if (property->type == MaterialPropertyType::Texture) {
+                    MaterialTextureState* state = FindTextureState(
+                        action.object, snapshot.slot, action.materialProperty);
+                    if (state != nullptr) {
+                        const std::string& path = material->*property->texture;
+                        state->hash = MaterialTextureHash(path);
+                        state->empty = path.empty();
+                    }
+                }
+            }
+        }
+        if (changed)
+            ++m_stats.resets;
+        else
+            ++m_stats.skippedWrites;
+        return;
+    }
+    case ActionOp::TweenMaterialNumber:
+    case ActionOp::TweenMaterialColor: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const bool color = action.opcode == ActionOp::TweenMaterialColor;
+        float target[3] = {argument(0), 0.0F, 0.0F};
+        if (color) {
+            target[1] = argument(1);
+            target[2] = argument(2);
+        }
+        const float duration = argument(color ? 3 : 1);
+        bool finite = std::isfinite(target[0]) && std::isfinite(duration);
+        if (color)
+            finite = finite && std::isfinite(target[1]) && std::isfinite(target[2]);
+        if (!finite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        bool wrote = false;
+        bool clamped = false;
+        bool nonFinite = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                MaterialTween* tween =
+                    FindTween(action.object, actualSlot, action.materialProperty);
+                if (tween == nullptr)
+                    return;
+                float bounded[3] = {};
+                const std::size_t channels = color ? 3 : 1;
+                for (std::size_t channel = 0; channel < channels; ++channel) {
+                    bounded[channel] =
+                        SafeClamp(target[channel], property->minimum, property->maximum);
+                    if (bounded[channel] != target[channel])
+                        clamped = true;
+                }
+                if (tween->active && tween->target[0] == bounded[0] &&
+                    (!color || (tween->target[1] == bounded[1] &&
+                                tween->target[2] == bounded[2])))
+                    return; // idempotent re-trigger: keep the running tween
+                if (property->type == MaterialPropertyType::Number) {
+                    tween->start[0] = material.*property->number;
+                } else {
+                    const Vec3 current = material.*(property->color);
+                    tween->start[0] = current.x;
+                    tween->start[1] = current.y;
+                    tween->start[2] = current.z;
+                }
+                if (!std::isfinite(tween->start[0]) ||
+                    (color && (!std::isfinite(tween->start[1]) ||
+                               !std::isfinite(tween->start[2])))) {
+                    nonFinite = true;
+                    return;
+                }
+                const bool same = !color
+                    ? tween->start[0] == bounded[0]
+                    : (tween->start[0] == bounded[0] && tween->start[1] == bounded[1] &&
+                       tween->start[2] == bounded[2]);
+                if (!tween->active && same)
+                    return; // nothing to animate
+                for (std::size_t channel = 0; channel < channels; ++channel)
+                    tween->target[channel] = bounded[channel];
+                tween->elapsed = 0.0F;
+                tween->duration = duration;
+                tween->easing = action.mode;
+                if (duration > 0.0F) {
+                    ActivateTween(*tween);
+                } else {
+                    // A zero or negative duration snaps to the target now.
+                    if (property->type == MaterialPropertyType::Number) {
+                        material.*property->number = bounded[0];
+                        if (property->id == "opacity")
+                            PromoteOpacity(action.object, actualSlot, material);
+                    } else {
+                        Vec3& colorValue = material.*(property->color);
+                        colorValue = {bounded[0], bounded[1], bounded[2]};
+                    }
+                    DeactivateTween(*tween);
+                }
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (nonFinite) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (wrote)
+            ++m_stats.materialWrites;
+        else
+            ++m_stats.skippedWrites;
+        if (clamped) {
+            ++m_stats.clampedWrites;
+            skip(EventLogKind::OutOfRange);
+        }
+        return;
+    }
+    case ActionOp::SetMaterialTexture: {
+        const MaterialPropertyInfo* property = MaterialPropertyAt(action.materialProperty);
+        if (property == nullptr || property->texture == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        bool wrote = false;
+        const bool ok = ForEachMaterialSlot(
+            object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
+                MaterialTextureState* state =
+                    FindTextureState(action.object, actualSlot, action.materialProperty);
+                if (state == nullptr || state->hash == action.textHash)
+                    return; // no-op swap
+                // Capacity was reserved at Compile: assign never allocates.
+                (material.*property->texture).assign(action.text);
+                state->hash = action.textHash;
+                state->empty = action.text.empty();
+                wrote = true;
+            });
+        if (!ok) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (wrote) {
+            ++m_stats.materialWrites;
+            ++m_stats.textureSwaps;
+        } else {
+            ++m_stats.skippedWrites;
+        }
+        return;
+    }
     default: break;
     }
 }
@@ -1285,11 +2835,15 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.timeElapsed = static_cast<float>(m_elapsed);
     context.environment.tickCount = m_tickCount;
     context.environment.randomState = &m_randomState;
+    context.environment.mouse = &input.mouse;
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
     m_meshPairsThisTick = 0;
+    if (m_sheet.mouse.objectPick)
+        UpdateMouseHover(context);
     if (!m_edgeStates.empty())
         RollEdgeStates(context);
+    UpdateMaterialTweens(scene, fixedDelta);
     for (const CompiledEvent& event : m_sheet.events) {
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {

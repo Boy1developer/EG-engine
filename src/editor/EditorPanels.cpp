@@ -93,6 +93,8 @@ constexpr float kDirectionalLightIconPickRadius = 14.0F;
 
 bool IsTextureSlot(const FileDialogPurpose purpose)
 {
+    if (purpose == FileDialogPurpose::EventTexturePath)
+        return true;
     return purpose >= FileDialogPurpose::ReplaceAlbedoMap &&
            purpose <= FileDialogPurpose::ReplaceClearCoatRoughnessMap;
 }
@@ -146,6 +148,26 @@ std::string LeafName(const std::string& utf8Path)
     const std::size_t separator = utf8Path.find_last_of("/\\");
     return separator == std::string::npos ? utf8Path
                                           : utf8Path.substr(separator + 1);
+}
+
+// Copies an image picked outside the project into assets/textures and returns
+// its project-relative path, so event texture rows stay portable.
+bool CopyTextureIntoProject(const std::filesystem::path& source,
+                            const eg::Project& project, std::string& storedPath)
+{
+    const std::filesystem::path texturesDir = project.rootPath / "assets" / "textures";
+    std::error_code error;
+    std::filesystem::create_directories(texturesDir, error);
+    if (error)
+        return false;
+    const std::filesystem::path destination = texturesDir / source.filename();
+    std::filesystem::copy_file(source, destination,
+                               std::filesystem::copy_options::overwrite_existing, error);
+    if (error)
+        return false;
+    storedPath = PathToUtf8(std::filesystem::path("assets") / "textures" /
+                            destination.filename());
+    return true;
 }
 
 // Scene names may not start or end with whitespace (the manifest writer
@@ -373,6 +395,26 @@ void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene
     m_ownerWindow = ownerWindow;
     ProcessOnePendingAction(ownerWindow);
     ApplyMaterialDialogResults(scene);
+    // An image picked for the event picker goes to the next Events draw.
+    while (!m_fileDialogResults.empty() &&
+           m_fileDialogResults.front().purpose == FileDialogPurpose::EventTexturePath) {
+        const auto result = TakeFileDialogResult();
+        if (!result || !result->path)
+            continue;
+        std::string stored = PathToUtf8(*result->path);
+        if (m_hasProject) {
+            if (const auto relative =
+                    eg::MakeProjectRelativePath(m_project.rootPath, *result->path)) {
+                stored = *relative;
+            } else if (CopyTextureIntoProject(*result->path, m_project, stored)) {
+                SetStatus("Texture copied into the project: " + stored);
+            } else {
+                SetStatus("Could not copy the texture into the project folder");
+                continue;
+            }
+        }
+        m_pendingEventTexturePath = stored;
+    }
     ApplyImportMaterialResults();
     ProcessProjectDialogResults(scene, renderer, ownerWindow);
     ResolvePendingSwitch(scene, renderer, ownerWindow);
@@ -407,8 +449,10 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
     const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
         : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
                                  : std::span<const FileDialogFilter>(kMaterialFilters);
-    const std::wstring_view title = importingModel ? L"Import FBX Model"
-                                                   : L"Choose Material or Texture";
+    const std::wstring_view title = purpose == FileDialogPurpose::EventTexturePath
+        ? L"Choose Event Texture"
+        : importingModel ? L"Import FBX Model"
+                         : L"Choose Material or Texture";
     m_fileDialogResults.push_back({purpose, OpenFileDialog(ownerWindow, title, filters)});
 }
 
@@ -417,7 +461,8 @@ void EditorPanels::ApplyMaterialDialogResults(Scene& scene)
     while (!m_fileDialogResults.empty() &&
            m_fileDialogResults.front().purpose != FileDialogPurpose::ImportFbx &&
            m_fileDialogResults.front().purpose !=
-               FileDialogPurpose::ReplaceImportMaterial) {
+               FileDialogPurpose::ReplaceImportMaterial &&
+           m_fileDialogResults.front().purpose != FileDialogPurpose::EventTexturePath) {
         const auto result = TakeFileDialogResult();
         if (!result || !result->path) continue;
         SceneObject* object = scene.FindObject(m_pendingMaterialObjectId);
@@ -1226,6 +1271,7 @@ eg::EditorSettings EditorPanels::CaptureEditorSettings() const
     settings.cameraPivot = m_camera.Pivot();
     settings.showGrid = m_showViewportGrid;
     settings.snapEnabled = m_snapEnabled;
+    settings.mouseToEvents = m_playMouseToEvents;
     switch (m_gizmoMode) {
     case GizmoMode::Hand: settings.gizmoMode = "hand"; break;
     case GizmoMode::Translate: settings.gizmoMode = "translate"; break;
@@ -1244,6 +1290,7 @@ void EditorPanels::ApplyEditorSettings(const eg::EditorSettings& settings)
     }
     m_showViewportGrid = settings.showGrid;
     m_snapEnabled = settings.snapEnabled;
+    m_playMouseToEvents = settings.mouseToEvents;
     if (settings.gizmoMode == "hand")
         m_gizmoMode = GizmoMode::Hand;
     else if (settings.gizmoMode == "rotate")
@@ -1292,6 +1339,15 @@ void EditorPanels::AddRawMouseDelta(const float deltaX, const float deltaY)
     m_rawMouseDeltaY += deltaY;
 }
 
+void EditorPanels::SetMouseDebugCounters(const std::uint64_t rawEvents,
+                                         const std::uint64_t rawBatches,
+                                         const std::uint64_t cursorCalls)
+{
+    m_debugRawEvents = rawEvents;
+    m_debugRawBatches = rawBatches;
+    m_debugCursorCalls = cursorCalls;
+}
+
 void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                         eg::render::IRenderer& renderer)
 {
@@ -1309,7 +1365,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
 
     m_frameDirty = IsSceneDirty(scene);
     UpdateWindowTitle(m_ownerWindow, m_frameDirty);
-    DrawSceneToolbar(scene);
+    DrawSceneToolbar(scene, renderer);
     DrawUnsavedChangesPrompt();
     const ImGuiIO& inputIo = ImGui::GetIO();
     const bool anyPopupOpen = ImGui::IsPopupOpen(
@@ -1317,10 +1373,54 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     const bool samplingInput = m_runtimeSession.IsPlaying() &&
         !m_runtimeSession.IsPaused() && !inputIo.WantTextInput && !inputIo.AppFocusLost &&
         !anyPopupOpen;
-    if (samplingInput)
-        m_inputLatch.BeginFrame(eg::editor::SampleKeyboard());
-    else if (m_runtimeSession.IsPlaying())
+    if (samplingInput) {
+        InputSnapshot frameInput = eg::editor::SampleKeyboard();
+        if (inputIo.KeyAlt) {
+            // Alt hands the mouse back to the editor: the events see none of
+            // it, and a held button stays ignored until it is released.
+            m_inputLatch.ReleaseMouse();
+            m_playMouseHeld = 0;
+        } else {
+            // The events see a mouse button only when its press started in
+            // the viewport (D4); releases always pass so nothing stays stuck.
+            eg::editor::MouseSampleContext mouseContext;
+            mouseContext.viewportX = m_playViewportX;
+            mouseContext.viewportY = m_playViewportY;
+            mouseContext.viewportWidth = m_playViewportWidth;
+            mouseContext.viewportHeight = m_playViewportHeight;
+            mouseContext.captureAllowed = m_playMouseToEvents &&
+                m_eventRuntime.Sheet().usesMouse() && m_playViewportHovered &&
+                !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
+                !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+            mouseContext.locked = m_cursorLockDecision.lockedByGame;
+            mouseContext.rayFromCenter = m_cursorLockDecision.lockedByGame;
+            mouseContext.rayValid = m_playRayValid;
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                mouseContext.rayOrigin[axis] = m_playRayOrigin[axis];
+                mouseContext.rayDirection[axis] = m_playRayDirection[axis];
+            }
+            frameInput.mouse = eg::editor::SampleMouse(mouseContext);
+            if (m_cursorLockDecision.discardNextDelta) {
+                // The cursor jumped because the mode changed: drop that delta.
+                frameInput.mouse.deltaX = 0.0F;
+                frameInput.mouse.deltaY = 0.0F;
+            } else if (m_cursorLockDecision.effective == eg::CursorMode::Locked) {
+                // The clipped cursor cannot move; use the raw device delta.
+                frameInput.mouse.deltaX = std::clamp(m_rawMouseDeltaX,
+                    -eg::kMaxMouseDeltaPerFrame, eg::kMaxMouseDeltaPerFrame);
+                frameInput.mouse.deltaY = std::clamp(m_rawMouseDeltaY,
+                    -eg::kMaxMouseDeltaPerFrame, eg::kMaxMouseDeltaPerFrame);
+            }
+            m_playMouseHeld |= frameInput.mouse.pressedEdge;
+            m_playMouseHeld &=
+                static_cast<std::uint8_t>(~frameInput.mouse.releasedEdge);
+            frameInput.mouse.down &= m_playMouseHeld;
+        }
+        m_inputLatch.BeginFrame(frameInput);
+    } else if (m_runtimeSession.IsPlaying()) {
+        m_playMouseHeld = 0;
         m_inputLatch.ReleaseAll(); // no stuck keys while unfocused, typing or in a dialog
+    }
     m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
                                  m_centerView == CenterView::Events);
     m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
@@ -1329,6 +1429,19 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                                                      static_cast<float>(fixedDelta),
                                                      m_inputLatch.ConsumeForTick());
                              });
+    // Cursor decision once per frame: the events ask, the policy decides.
+    {
+        eg::CursorLockInputs lockInputs;
+        lockInputs.requested = m_eventRuntime.RequestedCursorMode();
+        lockInputs.playing = m_runtimeSession.IsPlaying();
+        lockInputs.paused = m_runtimeSession.IsPaused();
+        lockInputs.windowFocused = !inputIo.AppFocusLost;
+        lockInputs.altHeld = inputIo.KeyAlt;
+        lockInputs.blockedByUi = anyPopupOpen || inputIo.WantTextInput;
+        lockInputs.cameraFlying = m_camera.IsFlying();
+        m_cursorLockDecision =
+            eg::ResolveCursorLock(lockInputs, m_cursorLockDecision.effective);
+    }
     Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
         ? *m_runtimeSession.RuntimeScene() : scene;
 
@@ -1402,9 +1515,13 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     }
     if (m_importDialog.ConsumeApplyRequest())
         ApplyModelImport(scene);
+    // Raw mouse delta is collected for the whole frame (events and camera);
+    // clear it here so it cannot pile up when the viewport is not drawn.
+    m_rawMouseDeltaX = 0.0F;
+    m_rawMouseDeltaY = 0.0F;
 }
 
-void EditorPanels::DrawSceneToolbar(Scene& scene)
+void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer)
 {
     ImGuiIO& io = ImGui::GetIO();
     EnsureRecentProjectsLoaded();
@@ -1575,7 +1692,13 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
             runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
             runtimeSettings.logSink = RuntimeLogSink;
             runtimeSettings.logContext = &m_consoleMessages;
+            runtimeSettings.projectRoot = m_project.rootPath;
             m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
+            for (const eg::MaterialPrewarmRequest& request : m_eventRuntime.PrewarmRequests())
+                renderer.PrewarmMaterial(request.material, request.variantMask);
+            if (m_eventRuntime.PrewarmOverflowed())
+                m_consoleMessages.push_back(
+                    "Some texture swap combinations are not prewarmed; they will load on first use");
             if (m_eventRuntime.DroppedRowCount() > 0) {
                 m_consoleMessages.push_back(
                     std::to_string(m_eventRuntime.DroppedRowCount()) +
@@ -1606,6 +1729,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
             m_eventRuntime.Stop();
+            renderer.ClearMaterialCache();
             m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
         }
@@ -1613,6 +1737,12 @@ void EditorPanels::DrawSceneToolbar(Scene& scene)
         toolbar.Place(112.0F);
         ImGui::TextDisabled("%llu fixed ticks",
                             static_cast<unsigned long long>(m_runtimeSession.TickCount()));
+        toolbar.Record();
+        toolbar.Place(190.0F);
+        ImGui::Checkbox("Mouse to events", &m_playMouseToEvents);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Hand the viewport mouse to the event sheets during Play.\n"
+                              "Hold Alt to use the editor mouse temporarily.");
         toolbar.Record();
     }
     if (!m_hasProject && !m_runtimeSession.IsPlaying()) {
@@ -2465,8 +2595,15 @@ void EditorPanels::DrawEventSheet(Scene& scene)
         }
         ImGui::EndDisabled();
     } else {
-        const EventSheetPanelOutput output =
-            m_eventSheetPanel.Draw(scene, {readOnly, &m_eventRuntime.FiredEvents()});
+        EventSheetPanelContext context;
+        context.readOnly = readOnly;
+        context.firedEvents = &m_eventRuntime.FiredEvents();
+        if (m_pendingEventTexturePath)
+            context.browsedTexturePath = &*m_pendingEventTexturePath;
+        const EventSheetPanelOutput output = m_eventSheetPanel.Draw(scene, context);
+        m_pendingEventTexturePath.reset();
+        if (output.textureBrowseRequested)
+            QueueFileDialog(FileDialogPurpose::EventTexturePath);
         if (output.changed)
             m_history.PushEventSheetEdit(output.before, output.after);
     }
@@ -2476,6 +2613,9 @@ void EditorPanels::DrawEventSheet(Scene& scene)
 void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 eg::render::IRenderer& renderer)
 {
+    // Decided in Draw (after the ticks): the ray comes from the center and
+    // the editor mouse is suspended while the game holds the lock.
+    const bool lockedByGame = m_cursorLockDecision.lockedByGame;
     ImGui::BeginChild("SceneViewportPanel", ImVec2(0.0F, 0.0F));
     ImGui::TextUnformatted("Scene");
     // Directional lights have no meaningful scale: while any light object
@@ -2578,6 +2718,12 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         ImGui::EndPopup();
     }
     const ImVec2 size = ImGui::GetContentRegionAvail();
+    if (size.x <= 1.0F || size.y <= 1.0F) {
+        m_playViewportWidth = 0.0F;
+        m_playViewportHeight = 0.0F;
+        m_playViewportHovered = false;
+        m_playRayValid = false;
+    }
     if (size.x > 1.0F && size.y > 1.0F) {
         const ImVec2 viewportPosition = ImGui::GetCursorScreenPos();
         const ImVec2 viewportBottomRight(viewportPosition.x + size.x, viewportPosition.y + size.y);
@@ -2585,6 +2731,12 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             ImGui::IsMouseHoveringRect(viewportPosition, viewportBottomRight) &&
             !ImGui::IsAnyItemActive();
         ImGuiIO& io = ImGui::GetIO();
+        // Play Input Capture: while it is on, the viewport mouse belongs to
+        // the events; Alt gives it back to the editor for a moment.
+        const bool playMouseCapture = m_runtimeSession.IsPlaying() &&
+            !m_runtimeSession.IsPaused() && m_playMouseToEvents &&
+            m_eventRuntime.Sheet().usesMouse() && !io.KeyAlt;
+        const bool editorMouse = !playMouseCapture;
         const bool cameraInputAllowed = !io.WantTextInput && !m_addLightPopupOpen;
         const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(
             viewportHovered, io.WantTextInput, ImGui::IsAnyItemActive(), m_camera.IsFlying(),
@@ -2596,21 +2748,23 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         input.deltaTime = deltaTime;
         input.viewportHeight = size.y;
         input.viewportHovered = viewportHovered;
-        input.rightPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-        input.rightDown = ImGui::IsMouseDown(ImGuiMouseButton_Right);
-        input.leftPressed = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        input.leftDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
-        input.middlePressed = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
-        input.middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+        input.rightPressed = editorMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        input.rightDown = editorMouse && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        input.leftPressed = editorMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        input.leftDown = editorMouse && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        input.middlePressed = editorMouse && ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+        input.middleDown = editorMouse && ImGui::IsMouseDown(ImGuiMouseButton_Middle);
         input.alt = io.KeyAlt;
         input.control = io.KeyCtrl;
         input.shift = io.KeyShift;
         input.gizmoOver = ImGuizmo::IsOver();
         input.gizmoUsing = ImGuizmo::IsUsing();
         input.handTool = m_gizmoMode == GizmoMode::Hand;
-        input.scroll = (viewportHovered || m_camera.IsFlying()) ? io.MouseWheel : 0.0F;
-        input.mouseDeltaX = m_camera.IsFlying() ? m_rawMouseDeltaX : io.MouseDelta.x;
-        input.mouseDeltaY = m_camera.IsFlying() ? m_rawMouseDeltaY : io.MouseDelta.y;
+        input.scroll = editorMouse && (viewportHovered || m_camera.IsFlying()) ? io.MouseWheel : 0.0F;
+        input.mouseDeltaX = editorMouse
+            ? (m_camera.IsFlying() ? m_rawMouseDeltaX : io.MouseDelta.x) : 0.0F;
+        input.mouseDeltaY = editorMouse
+            ? (m_camera.IsFlying() ? m_rawMouseDeltaY : io.MouseDelta.y) : 0.0F;
         if (cameraInputAllowed) {
             if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_F) && m_selectedObjectId != 0) {
                 if (const SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
@@ -2658,10 +2812,35 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                 m_selectedObjectIds.clear();
             }
         }
-        m_rawMouseDeltaX = 0.0F;
-        m_rawMouseDeltaY = 0.0F;
 
         viewport.UpdateCameraState(m_camera, size.x, size.y);
+        // Remember the rectangle and the ray for the event sampling above
+        // (it runs before the viewport is drawn, so it uses last frame's).
+        m_playViewportX = viewportPosition.x;
+        m_playViewportY = viewportPosition.y;
+        m_playViewportWidth = size.x;
+        m_playViewportHeight = size.y;
+        m_playViewportHovered = viewportHovered;
+        Vec3 playRayOrigin{};
+        Vec3 playRayDirection{};
+        const float rayScreenX = lockedByGame
+            ? viewportPosition.x + size.x * 0.5F
+            : io.MousePos.x;
+        const float rayScreenY = lockedByGame
+            ? viewportPosition.y + size.y * 0.5F
+            : io.MousePos.y;
+        m_playRayValid = m_runtimeSession.IsPlaying() &&
+            (m_eventRuntime.Sheet().mouse.objectPick ||
+             m_eventRuntime.Sheet().mouse.ground) &&
+            viewport.MakeRay(rayScreenX, rayScreenY, viewportPosition.x,
+                             viewportPosition.y, size.x, size.y, playRayOrigin,
+                             playRayDirection);
+        m_playRayOrigin[0] = playRayOrigin.x;
+        m_playRayOrigin[1] = playRayOrigin.y;
+        m_playRayOrigin[2] = playRayOrigin.z;
+        m_playRayDirection[0] = playRayDirection.x;
+        m_playRayDirection[1] = playRayDirection.y;
+        m_playRayDirection[2] = playRayDirection.z;
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
         renderer.SetAssetBasePath(AssetBaseDirectory());
@@ -2714,19 +2893,47 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (m_showViewportStats) {
             const ImGuiIO& statsIo = ImGui::GetIO();
             const eg::render::RendererStats stats = renderer.Stats();
-            char overlay[160]{};
+            const eg::EventRuntimeStats& eventStats = m_eventRuntime.Stats();
+            char overlay[400]{};
             const FrameTimeSummary timing = m_frameTimeProfiler.Summary();
             std::snprintf(overlay, sizeof(overlay),
-                "%.1f FPS | frame %.2f ms (avg %.2f / p95 %.2f) | objects %zu | draws %u | %s",
+                "%.1f FPS | frame %.2f ms (avg %.2f / p95 %.2f) | objects %zu | draws %u | %s | "
+                "mouse tests %llu broad %llu frames %llu | raw %llu batches %llu cursor %llu",
                 statsIo.Framerate, statsIo.DeltaTime * 1000.0F, timing.averageMilliseconds,
                 timing.p95Milliseconds, scene.Objects().size(), stats.drawCalls,
-                renderer.ActiveBackend());
+                renderer.ActiveBackend(),
+                static_cast<unsigned long long>(eventStats.mousePickTests),
+                static_cast<unsigned long long>(eventStats.mousePickBroadReject),
+                static_cast<unsigned long long>(eventStats.mousePickFrames),
+                static_cast<unsigned long long>(m_debugRawEvents),
+                static_cast<unsigned long long>(m_debugRawBatches),
+                static_cast<unsigned long long>(m_debugCursorCalls));
             const ImVec2 textPosition(viewportPosition.x + 10.0F, viewportPosition.y + 10.0F);
             const ImVec2 textSize = ImGui::CalcTextSize(overlay);
             drawList->AddRectFilled({textPosition.x - 5.0F, textPosition.y - 3.0F},
                 {textPosition.x + textSize.x + 5.0F, textPosition.y + textSize.y + 3.0F},
                 IM_COL32(12, 14, 18, 190), 3.0F);
             drawList->AddText(textPosition, IM_COL32(235, 240, 245, 255), overlay);
+        }
+        if (playMouseCapture) {
+            constexpr const char* badge = "Mouse -> Events (Alt: editor)";
+            const ImVec2 badgeSize = ImGui::CalcTextSize(badge);
+            const ImVec2 badgePosition(viewportPosition.x + size.x - badgeSize.x - 18.0F,
+                                       viewportPosition.y + 10.0F);
+            drawList->AddRectFilled({badgePosition.x - 5.0F, badgePosition.y - 3.0F},
+                {badgePosition.x + badgeSize.x + 5.0F, badgePosition.y + badgeSize.y + 3.0F},
+                IM_COL32(12, 14, 18, 190), 3.0F);
+            drawList->AddText(badgePosition, IM_COL32(235, 240, 245, 255), badge);
+        }
+        if (lockedByGame) {
+            constexpr const char* badge = "Cursor locked - hold Alt to release";
+            const ImVec2 badgeSize = ImGui::CalcTextSize(badge);
+            const ImVec2 badgePosition(viewportPosition.x + size.x - badgeSize.x - 18.0F,
+                                       viewportPosition.y + 32.0F);
+            drawList->AddRectFilled({badgePosition.x - 5.0F, badgePosition.y - 3.0F},
+                {badgePosition.x + badgeSize.x + 5.0F, badgePosition.y + badgeSize.y + 3.0F},
+                IM_COL32(12, 14, 18, 190), 3.0F);
+            drawList->AddText(badgePosition, IM_COL32(255, 214, 64, 255), badge);
         }
         // Directional light markers: a disc with short rays plus a whisker
         // along the travel direction, drawn in screen space only (no scene
@@ -2861,9 +3068,11 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             }
         }
         drawList->PopClipRect();
-        const bool selectClick = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        const bool selectClick = !playMouseCapture &&
+            ImGui::IsItemClicked(ImGuiMouseButton_Left);
         viewport.DrawViewGizmo(m_camera, viewportPosition.x, viewportPosition.y, size.x);
         const bool viewGizmoHovered = viewport.IsViewGizmoHovered();
+        m_playViewGizmoHovered = viewGizmoHovered;
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (!command && ImGui::IsKeyPressed(ImGuiKey_Q)) m_gizmoMode = GizmoMode::Hand;
@@ -2878,7 +3087,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             if (!command && ImGui::IsKeyPressed(ImGuiKey_U, false)) m_useCenterPivot = !m_useCenterPivot;
         }
         if (SceneObject* selected = scene.FindObject(m_selectedObjectId)) {
-            if (m_gizmoMode != GizmoMode::Hand) {
+            if (!playMouseCapture && m_gizmoMode != GizmoMode::Hand) {
                 int operation = ImGuizmo::TRANSLATE;
                 if (m_gizmoMode == GizmoMode::Rotate) operation = ImGuizmo::ROTATE;
                 if (!selectionHasDirectionalLight && m_gizmoMode == GizmoMode::Scale)

@@ -38,6 +38,12 @@ public:
     // Draws the modal; returns a result when the user confirmed.
     std::optional<EventPickerResult> Draw(Scene& scene);
 
+    // The texture Add button asked for a file dialog since the last call.
+    bool TakeTextureBrowseRequest();
+    // The editor picked an image: fills the open texture field (ignored when
+    // the picker closed meanwhile).
+    void SetBrowsedTexture(const std::string& path);
+
 private:
     enum class Page { SourceChoice, ObjectList, ObjectItems, GlobalItems, Parameters };
 
@@ -61,6 +67,7 @@ private:
     std::optional<EventPickerResult> DrawGlobalItems(Scene& scene);
     std::optional<EventPickerResult> DrawParameters(Scene& scene);
     void DrawKeyPicker();
+    void DrawMouseButtonPicker();
 
     bool m_open = false;
     bool m_justOpened = false;
@@ -79,6 +86,9 @@ private:
     bool m_distance = false;
     ActionKind m_actionKind = ActionKind::ObjectNumber;
     bool m_keyListening = false;
+    bool m_mouseListening = false;
+    // The Add button next to a texture field asked for a file dialog.
+    bool m_textureBrowseRequested = false;
     bool m_needsDisplayConversion = true;
     std::string m_parameterError;
 };

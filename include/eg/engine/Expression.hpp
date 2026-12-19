@@ -36,6 +36,7 @@ enum class ExprOpCode : std::uint8_t {
     Call,      // function + argument count
     Random,    // two arguments
     RandomInt, // two arguments
+    PushMouse, // mouse channel in function (MouseChannel)
     Count,
 };
 
@@ -77,9 +78,23 @@ enum class ExprFunction : std::uint8_t {
     Count,
 };
 
+// Mouse values read by a PushMouse op (stored in ExprOp::function).
+enum class MouseChannel : std::uint8_t {
+    X,
+    Y,
+    NX,
+    NY,
+    DX,
+    DY,
+    Wheel,
+    GroundX,
+    GroundZ,
+    Count,
+};
+
 struct ExprOp {
     ExprOpCode opcode = ExprOpCode::PushConstant;
-    std::uint8_t function = 0;      // ExprFunction for Call
+    std::uint8_t function = 0;      // ExprFunction for Call, MouseChannel for PushMouse
     std::uint8_t operandCount = 0;  // argument count for Call/Random/RandomInt
     ObjectProperty property = ObjectProperty::PositionX;
     float constant = 0.0F;
@@ -133,6 +148,8 @@ struct ExpressionEnvironment {
     float timeElapsed = 0.0F;
     std::uint64_t tickCount = 0;
     std::uint64_t* randomState = nullptr;
+    // Current mouse snapshot; null means every mouse value reads 0.
+    const MouseSnapshot* mouse = nullptr;
     float (*readObject)(void* context, std::uint64_t object, ObjectProperty property) = nullptr;
     void* objectContext = nullptr;
 };

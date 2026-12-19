@@ -4,11 +4,14 @@
 #include <eg/engine/CollisionMesh.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/KeyCode.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace eg {
@@ -53,6 +56,26 @@ enum class ConditionOp : std::uint8_t {
     ObjectInside,
     ObjectSurfaceType,
     ObjectTransparencyState,
+    MaterialNumber,
+    MaterialColor,
+    MaterialChoice,
+    MaterialTexture,
+    MaterialTweening,
+    AnyMouseButtonPressed,
+    AnyMouseButtonReleased,
+    MouseButtonJustPressed,
+    MouseButtonPressed,
+    MouseButtonReleased,
+    MouseWheel,
+    MouseMoved,
+    MouseInViewport,
+    MouseOnGround,
+    MouseOverObject, // mode: 0 TopMost, 1 IgnoreOcclusion
+    MouseOverStarted,
+    MouseOverEnded,
+    ObjectClicked,  // button pressed while hovering the object
+    ObjectDragging, // the press started on the object and the button is held
+    CursorLocked,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -74,6 +97,14 @@ enum class ActionOp : std::uint8_t {
     LookAtObject,
     LookAtPosition,
     RotateTowardAngle,
+    SetMaterialNumber,
+    SetMaterialColor,
+    SetMaterialChoice,
+    SetMaterialTexture,
+    ResetMaterialProperty,
+    TweenMaterialNumber,
+    TweenMaterialColor,
+    SetCursorMode,
     Count,
 };
 
@@ -99,8 +130,17 @@ struct CompiledCondition {
     ObjectProperty property = ObjectProperty::PositionX;
     CompareOp compare = CompareOp::Equal;
     KeyCode key = KeyCode::None;
+    MouseButton button = MouseButton::None;
     std::uint8_t axis = 0; // 0 = X, 1 = Y, 2 = Z
     std::uint8_t mode = 0; // shape / surface type / transparency state
+    // Material rows: resolved registry entry and slot; the texture hashes are
+    // compared instead of the path strings.
+    std::uint16_t materialProperty = 0; // 1-based registry index
+    std::uint8_t slot = 0; // 0 = all slots
+    std::uint64_t textHash = 0; // hash of Condition::text ("is exactly")
+    // Mouse hover rows: index into the per-frame hover results (sized at
+    // Compile), 0xffffffff when the row does not use one.
+    std::uint32_t hoverSlot = 0xffffffffU;
 };
 
 struct CompiledAction {
@@ -113,6 +153,16 @@ struct CompiledAction {
     ObjectProperty property = ObjectProperty::PositionX;
     ModifyOp modify = ModifyOp::Set;
     std::uint8_t localAxis = 0;
+    // Material rows: resolved registry entry, slot and mode; reset actions own
+    // a range of snapshots taken at Compile.
+    std::uint16_t materialProperty = 0; // 1-based registry index
+    std::uint8_t slot = 0; // 0 = all slots
+    std::uint8_t mode = 0; // choice value / tween easing
+    std::uint32_t resetBegin = 0;
+    std::uint32_t resetCount = 0;
+    // Texture actions: the validated path and its hash (assigned at Tick).
+    std::string text;
+    std::uint64_t textHash = 0;
 };
 
 struct CompiledEvent {
@@ -123,6 +173,22 @@ struct CompiledEvent {
     std::uint16_t actionCount = 0;
 };
 
+// What the compiled sheet needs from the mouse, computed once at Compile so a
+// keyboard-only sheet costs nothing (no sampling, no ray, no picking).
+struct MouseUsage {
+    bool buttons = false;    // button conditions
+    bool motion = false;     // moved / wheel / in viewport / mouse values
+    bool objectPick = false; // hover / click / drag on objects
+    bool ground = false;     // ground position values
+    bool drag = false;       // drag capture needs the topmost object
+    bool topMost = false;    // a TopMost hover row needs the nearest object
+    bool cursorLock = false; // a cursor mode action or locked condition
+    bool any() const
+    {
+        return buttons || motion || objectPick || ground || cursorLock;
+    }
+};
+
 struct CompiledSheet {
     std::vector<CompiledEvent> events;
     std::vector<CompiledCondition> conditions;
@@ -130,7 +196,9 @@ struct CompiledSheet {
     std::vector<CompiledValue> values;
     std::vector<ExprOp> bytecode;
     std::uint64_t sceneRevision = 0;
+    MouseUsage mouse;
     bool empty() const { return events.empty(); }
+    bool usesMouse() const { return mouse.any(); }
 };
 
 // Supplies the shared collision mesh for an object (models from the editor
@@ -149,6 +217,17 @@ struct EventRuntimeStats {
     std::uint64_t triangleTests = 0;
     std::uint64_t cacheHits = 0;
     std::uint64_t budgetSkips = 0;
+    // Material activity counters (plain increments, no timing).
+    std::uint64_t materialWrites = 0;
+    std::uint64_t clampedWrites = 0;
+    std::uint64_t skippedWrites = 0;
+    std::uint64_t resets = 0;
+    std::uint64_t tweenUpdates = 0;
+    std::uint64_t textureSwaps = 0;
+    // Mouse picking (plain increments, no timing).
+    std::uint64_t mousePickTests = 0;
+    std::uint64_t mousePickBroadReject = 0;
+    std::uint64_t mousePickFrames = 0;
 };
 
 // One slot of the flat pair cache (open addressing, sized at Compile).
@@ -177,14 +256,31 @@ struct EventRuntimeSettings {
     EventLogSink logSink = nullptr;
     void* logContext = nullptr;
     std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;
+    // Project root for validating texture paths at Compile (empty = the
+    // syntactic rules only).
+    std::filesystem::path projectRoot;
 };
+
+// One material the renderer should prepare at Play start: the material and
+// the pipeline variants it can reach (bit i = variant i, i = blend * 3 +
+// cull). Produced by Compile, consumed by the renderer's prewarm.
+struct MaterialPrewarmRequest {
+    Material material;
+    std::uint32_t variantMask = 0;
+};
+
+// Per-material prewarm cap (MATERIAL_CONTROL_PLAN 6.4 item 16): past it
+// bindings are created lazily and PrewarmOverflowed() reports it.
+inline constexpr std::size_t kMaximumPrewarmBindingsPerMaterial = 64;
 
 struct TickContext;
 
 class EventRuntime {
 public:
     // Compiles the scene's sheet, seeds the random state and resets time.
-    void Start(const Scene& scene, const EventRuntimeSettings& settings);
+    // May reserve texture string capacity in the scene (the runtime scene
+    // copy), never in an edit scene the caller keeps.
+    void Start(Scene& scene, const EventRuntimeSettings& settings);
     // Executes one fixed tick on the runtime scene. Recompiles first when the
     // scene's structure revision changed since the last compile.
     void Tick(Scene& scene, float fixedDelta, const InputSnapshot& input);
@@ -202,16 +298,102 @@ public:
 
     bool IsRunning() const { return m_running; }
     const CompiledSheet& Sheet() const { return m_sheet; }
+    // Cursor mode the sheet asked for (the editor decides whether it can be
+    // applied through CursorLockPolicy).
+    CursorMode RequestedCursorMode() const { return m_requestedCursor; }
     const EventRuntimeStats& Stats() const { return m_stats; }
     // Rows dropped by the last Compile (invalid expressions).
     std::size_t DroppedRowCount() const { return m_droppedRows; }
+    // Materials the renderer should prepare at Play start.
+    const std::vector<MaterialPrewarmRequest>& PrewarmRequests() const
+    {
+        return m_prewarmRequests;
+    }
+    // True when one material needed more prewarmed bindings than the cap.
+    bool PrewarmOverflowed() const { return m_prewarmOverflow; }
 
 private:
     enum class PairOutcome : std::uint8_t { Invalid, Separated, Overlapping };
 
-    void Compile(const Scene& scene);
+    // Promotion: a slot whose Opaque surface switched to Fade because opacity
+    // was written. Open addressing, sized at Compile; empty entries have
+    // object == kNoObjectIndex.
+    struct MaterialPromotion {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint8_t slot = 0;
+        std::uint8_t originalSurface = 0;
+        bool promoted = false;
+    };
+
+    // One snapshot for reset actions: the object-level entry holds the shadow
+    // flags, material entries hold slot k (0 for a single material).
+    struct MaterialResetSnapshot {
+        Material material;
+        std::uint8_t slot = 0;
+        bool objectLevel = false;
+        bool castShadow = false;
+        bool receiveShadow = false;
+    };
+
+    // One animated (object, slot, property) target. The table is open
+    // addressing sized at Compile; Tick visits only m_activeTweens.
+    struct MaterialTween {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint64_t objectId = 0; // keeps active tweens across recompiles
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+        float start[3] = {};
+        float target[3] = {};
+        float elapsed = 0.0F;
+        float duration = 0.0F;
+        std::uint8_t easing = 0;
+        bool active = false;
+        bool listed = false; // present in m_activeTweens
+    };
+
+    // One target key (object, slot, property) collected during Compile.
+    struct MaterialTargetKey {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+    };
+
+    void CompileMaterialTweens(const Scene& scene);
+    void InsertTween(const MaterialTargetKey& key, std::uint64_t objectId);
+    MaterialTween* FindTween(std::uint32_t object, std::uint8_t slot, std::uint16_t property);
+    void ActivateTween(MaterialTween& tween);
+    void DeactivateTween(MaterialTween& tween);
+    void UpdateMaterialTweens(Scene& scene, float delta);
+    void CancelTween(std::uint32_t object, std::uint8_t slot, std::uint16_t property);
+
+    // One (object, slot, texture property) current path hash: conditions read
+    // it and texture writes update it, so Tick never hashes or compares
+    // strings. Open addressing sized at Compile.
+    struct MaterialTextureState {
+        std::uint32_t object = kNoObjectIndex;
+        std::uint16_t materialProperty = 0;
+        std::uint8_t slot = 0;
+        std::uint64_t hash = 0;
+        bool empty = true;
+    };
+
+    void CompileMaterialTextures(const Scene& scene);
+    void InsertTextureState(const MaterialTargetKey& key, std::uint64_t hash, bool empty);
+    MaterialTextureState* FindTextureState(std::uint32_t object, std::uint8_t slot,
+                                           std::uint16_t property);
+    void BuildPrewarmRequests(const Scene& scene);
+    void AddPrewarmRequest(const Material& material, std::uint32_t variantMask);
+
+    void CompileMaterialPromotions();
+    void InsertPromotion(std::uint32_t object, std::uint8_t slot);
+    MaterialPromotion* FindPromotion(std::uint32_t object, std::uint8_t slot);
+    void PromoteOpacity(std::uint32_t object, std::uint8_t slot, Material& material);
+    void ClearPromotion(std::uint32_t object, std::uint8_t slot);
+    void RestorePromotion(std::uint32_t object, std::uint8_t slot, Material& material);
+
+    void Compile(Scene& scene);
     bool CompileCondition(const Condition& condition, const Scene& scene);
-    bool CompileAction(const Action& action, const Scene& scene);
+    bool CompileAction(const Action& action, Scene& scene);
     bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
     bool EvaluateCondition(std::size_t conditionIndex, const CompiledCondition& condition,
@@ -223,6 +405,12 @@ private:
                     TickContext& context, bool& invalid);
     const CollisionMesh* CollisionMeshFor(const SceneObject& object);
     void RollEdgeStates(TickContext& context);
+    // Hover/pick state for the mouse object conditions, refreshed once per
+    // frame (the snapshot carries the latch's frame counter).
+    bool TestHoverObject(std::uint32_t objectIndex, TickContext& context, float& distance);
+    void UpdateMouseHover(TickContext& context);
+    std::uint32_t HoverSlotFor(std::uint32_t objectIndex) const;
+    bool HoveredObject(std::uint32_t objectIndex, std::uint8_t mode) const;
     std::array<CollisionMesh, 3> m_primitiveMeshes; // sphere, capsule, cylinder
     std::uint32_t m_meshPairsThisTick = 0; // per-tick budget counter
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
@@ -238,10 +426,39 @@ private:
     std::vector<bool> m_conditionLogged;
     std::vector<CollisionCacheEntry> m_pairCache;
     std::vector<CollisionEdgeState> m_edgeStates;
+    std::vector<MaterialPromotion> m_promotions;
+    std::uint32_t m_promotionMask = 0;
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> m_pendingPromotions;
+    std::vector<MaterialResetSnapshot> m_resetSnapshots;
+    std::vector<MaterialTween> m_tweens;
+    std::uint32_t m_tweenMask = 0;
+    std::vector<std::uint32_t> m_activeTweens;
+    std::vector<std::uint32_t> m_objectTweens;
+    std::vector<MaterialTargetKey> m_pendingTweens;
+    std::vector<MaterialTextureState> m_textureStates;
+    std::uint32_t m_textureMask = 0;
+    std::vector<MaterialTargetKey> m_pendingTextures;
+    std::vector<MaterialPrewarmRequest> m_prewarmRequests;
+    bool m_prewarmOverflow = false;
     EventRuntimeStats m_stats;
     std::uint32_t m_pairCacheMask = 0;
     std::vector<std::uint64_t> m_firedEvents;
     bool m_debugTrace = false;
+    // Mouse picking, sized at Compile: unique objects referenced by hover
+    // rows, their per-frame hit results, and the topmost hit.
+    std::vector<std::uint32_t> m_hoverObjects;
+    std::vector<std::uint8_t> m_hoverHits;
+    std::vector<float> m_hoverDistances;
+    std::uint32_t m_hoverFrame = 0xffffffffU;
+    std::uint32_t m_topmostObject = kNoObjectIndex;
+    float m_topmostDistance = 0.0F;
+    // Drag capture: the object index and id (remapped by id after a
+    // recompile) and the button that started the drag.
+    std::uint32_t m_dragObject = kNoObjectIndex;
+    std::uint64_t m_dragObjectId = 0;
+    MouseButton m_dragButton = MouseButton::None;
+    // Last Set cursor mode write of the frame; reset by Start and Stop.
+    CursorMode m_requestedCursor = CursorMode::Normal;
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;

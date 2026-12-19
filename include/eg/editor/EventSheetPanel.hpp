@@ -19,12 +19,16 @@ struct EventSheetPanelContext {
     // Source event ids that ran in the last tick (debug highlight). Null when
     // tracing is off.
     const std::vector<std::uint64_t>* firedEvents = nullptr;
+    // An image the editor picked for the open texture field of the row picker.
+    const std::string* browsedTexturePath = nullptr;
 };
 
 struct EventSheetPanelOutput {
     bool changed = false;
     EventSheet before;
     EventSheet after;
+    // The picker's texture Add button wants a file dialog this frame.
+    bool textureBrowseRequested = false;
 };
 
 // Table view of the scene's event sheet: numbered events with condition and

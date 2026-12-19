@@ -13,6 +13,7 @@
 #include <eg/editor/ModelImportDialog.hpp>
 #include <eg/editor/RecentProjects.hpp>
 #include <eg/editor/SceneViewportRenderer.hpp>
+#include <eg/engine/CursorLockPolicy.hpp>
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
@@ -54,6 +55,7 @@ enum class FileDialogPurpose {
     OpenProjectFile,
     SaveProjectFile, // First save: choose the .egproj the project lives at.
     SaveAsFolder,
+    EventTexturePath, // An event picker texture field asked for an image.
 };
 
 struct FileDialogResult {
@@ -70,10 +72,18 @@ public:
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
-    bool IsCameraCapturingMouse() const { return m_camera.IsFlying(); }
+    // Per-frame Win32 counters from the host (raw input and cursor calls);
+    // shown in the viewport stats overlay and expected to stay 0 when idle.
+    void SetMouseDebugCounters(std::uint64_t rawEvents, std::uint64_t rawBatches,
+                               std::uint64_t cursorCalls);
+    // Cursor mode the OS should apply this frame (from CursorLockPolicy).
+    eg::CursorMode WantedCursorMode() const { return m_cursorLockDecision.effective; }
+    // True while a native file dialog is queued (the host releases the cursor
+    // before opening one).
+    bool HasPendingFileDialog() const { return !m_pendingFileDialogs.empty(); }
 
 private:
-    void DrawSceneToolbar(Scene& scene);
+    void DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer);
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
@@ -184,6 +194,33 @@ private:
     RuntimeSession m_runtimeSession;
     EventRuntime m_eventRuntime;
     InputLatch m_inputLatch;
+    // Play Input Capture: the viewport mouse goes to the events (Alt gives it
+    // back to the editor temporarily). Persisted in EditorSettings.
+    bool m_playMouseToEvents = true;
+    // Buttons whose press started inside the viewport; only those reach the
+    // events (a press outside and dragged in must not count).
+    std::uint8_t m_playMouseHeld = 0;
+    // Last viewport rectangle, hover state and world ray drawn (the input
+    // sampling above the viewport reads them one frame behind).
+    float m_playViewportX = 0.0F;
+    float m_playViewportY = 0.0F;
+    float m_playViewportWidth = 0.0F;
+    float m_playViewportHeight = 0.0F;
+    bool m_playViewportHovered = false;
+    bool m_playViewGizmoHovered = false;
+    bool m_playRayValid = false;
+    float m_playRayOrigin[3]{};
+    float m_playRayDirection[3]{};
+    // An image picked for the event picker's texture field, waiting for the
+    // next Events draw to be handed over.
+    std::optional<std::string> m_pendingEventTexturePath;
+    // This frame's cursor decision; effective doubles as the previous one
+    // for the next frame (discardNextDelta on a change).
+    eg::CursorLockDecision m_cursorLockDecision;
+    // Per-frame Win32 counters from the host.
+    std::uint64_t m_debugRawEvents = 0;
+    std::uint64_t m_debugRawBatches = 0;
+    std::uint64_t m_debugCursorCalls = 0;
     EventSheetPanel m_eventSheetPanel;
     FrameTimeProfiler m_frameTimeProfiler;
     // Project state. A project is inactive until one is opened or the first

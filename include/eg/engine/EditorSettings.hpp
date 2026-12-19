@@ -17,6 +17,9 @@ struct EditorSettings {
     Vec3 cameraPivot{};
     bool showGrid = true;
     bool snapEnabled = false;
+    // Play Input Capture: hand the viewport mouse to the event sheets while
+    // Play runs (Alt temporarily gives it back to the editor).
+    bool mouseToEvents = true;
     std::string gizmoMode = "translate"; // hand | translate | rotate | scale | universal
     std::string lastScene;               // Legacy project-relative path (version 1 projects).
     std::string lastSceneName;           // Name of the scene open when the settings were saved.

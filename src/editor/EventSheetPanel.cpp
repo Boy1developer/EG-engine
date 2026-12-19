@@ -3,6 +3,7 @@
 #include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <imgui.h>
@@ -131,6 +132,55 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
             return "The value is not a valid expression.";
         return {};
     }
+    if (condition.kind == ConditionKind::MaterialNumber ||
+        condition.kind == ConditionKind::MaterialColor ||
+        condition.kind == ConditionKind::MaterialChoice ||
+        condition.kind == ConditionKind::MaterialTexture ||
+        condition.kind == ConditionKind::MaterialTweening) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        if (condition.kind != ConditionKind::MaterialTweening &&
+            condition.materialProperty == 0)
+            return "No material property is selected.";
+        if (condition.kind == ConditionKind::MaterialNumber ||
+            condition.kind == ConditionKind::MaterialColor) {
+            if (condition.value.empty())
+                return "The value to compare is empty.";
+            if (!Compiles(condition.value))
+                return "The value is not a valid expression.";
+        }
+        if (!condition.text.empty() && !IsValidMaterialTexturePath(condition.text))
+            return "The texture path is not a project image path.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::MouseButtonJustPressed ||
+        condition.kind == ConditionKind::MouseButtonPressed ||
+        condition.kind == ConditionKind::MouseButtonReleased ||
+        condition.kind == ConditionKind::ObjectClicked ||
+        condition.kind == ConditionKind::ObjectDragging) {
+        if ((condition.kind == ConditionKind::ObjectClicked ||
+             condition.kind == ConditionKind::ObjectDragging) &&
+            condition.objectId == 0)
+            return "No object is selected.";
+        if (condition.button == MouseButton::None)
+            return "No mouse button is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::MouseOverObject ||
+        condition.kind == ConditionKind::MouseOverStarted ||
+        condition.kind == ConditionKind::MouseOverEnded) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::AnyMouseButtonPressed ||
+        condition.kind == ConditionKind::AnyMouseButtonReleased ||
+        condition.kind == ConditionKind::MouseWheel ||
+        condition.kind == ConditionKind::MouseMoved ||
+        condition.kind == ConditionKind::MouseInViewport ||
+        condition.kind == ConditionKind::MouseOnGround ||
+        condition.kind == ConditionKind::CursorLocked)
+        return {};
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
         condition.key == KeyCode::None)
@@ -140,6 +190,11 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
 
 std::string ActionIncompleteReason(const Action& action, const Scene& scene)
 {
+    if (action.kind == ActionKind::SetCursorMode) {
+        if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
+            return "The cursor mode is invalid.";
+        return {};
+    }
     if (action.objectId == 0 || scene.FindObject(action.objectId) == nullptr)
         return "The object no longer exists.";
     if (action.otherObjectId != 0 && scene.FindObject(action.otherObjectId) == nullptr)
@@ -158,6 +213,18 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
     }
     if (ActionNeedsOtherObject(action.kind) && action.otherObjectId == 0)
         return "No other object is selected.";
+    if (action.kind == ActionKind::SetMaterialNumber ||
+        action.kind == ActionKind::SetMaterialColor ||
+        action.kind == ActionKind::SetMaterialChoice ||
+        action.kind == ActionKind::SetMaterialTexture ||
+        action.kind == ActionKind::TweenMaterialNumber ||
+        action.kind == ActionKind::TweenMaterialColor) {
+        if (action.materialProperty == 0)
+            return "No material property is selected.";
+    }
+    if (action.kind == ActionKind::SetMaterialTexture && !action.text.empty() &&
+        !IsValidMaterialTexturePath(action.text))
+        return "The texture path is not a project image path.";
     for (const std::string& argument : action.args) {
         if (argument.empty())
             return "A value is empty.";
@@ -702,6 +769,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ApplyPendingEdit(sheet, output);
     }
 
+    if (context.browsedTexturePath != nullptr)
+        m_picker.SetBrowsedTexture(*context.browsedTexturePath);
     if (const auto picked = m_picker.Draw(scene)) {
         output.before = sheet;
         if (picked->rowId == 0) {
@@ -739,6 +808,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         m_layoutDirty = true;
         m_rows.clear();
     }
+    output.textureBrowseRequested = m_picker.TakeTextureBrowseRequest();
     return output;
 }
 

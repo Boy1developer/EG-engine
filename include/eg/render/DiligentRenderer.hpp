@@ -53,6 +53,9 @@ public:
     void EndFrame() override;
     void Shutdown() override;
     void SetAssetBasePath(const std::filesystem::path& path) override;
+    void PrewarmMaterial(const eg::Material& material,
+                         std::uint32_t variantMask) override;
+    void ClearMaterialCache() override;
 
     void BeginUiFrame();
     bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
