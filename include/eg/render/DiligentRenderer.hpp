@@ -65,6 +65,8 @@ public:
     const char* ActiveBackend() const override;
     const wchar_t* InitializationError() const;
     RendererStats Stats() const override;
+    std::size_t DrainDebugMessages(RendererDebugMessage* out,
+                                   std::size_t capacity) override;
 
 private:
     class Impl;

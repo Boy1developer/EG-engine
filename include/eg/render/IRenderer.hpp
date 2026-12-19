@@ -3,6 +3,7 @@
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/ModelData.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -49,6 +50,14 @@ struct RendererStats {
     // Texture cache: real image decodes and binding evictions.
     std::uint32_t textureDecodes = 0;
     std::uint32_t evictions = 0;
+};
+
+// One message from the graphics debug layer. Fixed size so draining it never
+// allocates; severity follows the backend's own order (0 info, 1 warning,
+// 2 error, 3 fatal).
+struct RendererDebugMessage {
+    std::uint8_t severity = 0;
+    char text[256]{};
 };
 
 // Graphics abstraction consumed by the editor. Backend API headers stay inside
@@ -104,6 +113,11 @@ public:
     virtual ViewportTextureHandle ViewportTexture() const = 0;
     virtual const char* ActiveBackend() const = 0;
     virtual RendererStats Stats() const = 0;
+    // Copies the debug-layer messages collected since the last call into
+    // `out` (oldest first) and clears them. Returns how many were written
+    // (at most `capacity`; the rest stay queued for the next call).
+    virtual std::size_t DrainDebugMessages(RendererDebugMessage* out,
+                                           std::size_t capacity) = 0;
 };
 
 } // namespace eg::render

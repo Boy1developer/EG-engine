@@ -75,11 +75,18 @@ void ApplyEditorTheme()
 bool TrySelectRendererBackend(const wchar_t* commandLine,
                              eg::render::DiligentBackend& backend)
 {
-    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d11") != nullptr) {
+    // --renderer= is the original spelling; --backend= (and the spaced
+    // --backend d3d11 form) is the documented alias, so all keep working.
+    const auto contains = [commandLine](const wchar_t* text) {
+        return commandLine != nullptr && std::wcsstr(commandLine, text) != nullptr;
+    };
+    if (contains(L"--renderer=d3d11") || contains(L"--backend=d3d11") ||
+        contains(L"--backend d3d11")) {
         backend = eg::render::DiligentBackend::Direct3D11;
         return true;
     }
-    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d12") != nullptr) {
+    if (contains(L"--renderer=d3d12") || contains(L"--backend=d3d12") ||
+        contains(L"--backend d3d12")) {
         backend = eg::render::DiligentBackend::Direct3D12;
         return true;
     }

@@ -1352,6 +1352,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                         eg::render::IRenderer& renderer)
 {
     ImGuizmo::BeginFrame();
+    DrainRendererDebugMessages(renderer);
     m_frameTimeProfiler.AddSample(ImGui::GetIO().DeltaTime);
     const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(mainViewport->WorkPos);
@@ -2118,6 +2119,26 @@ void EditorPanels::SetStatus(std::string message)
     m_consoleMessages.push_back(std::move(message));
     if (m_consoleMessages.size() > 100)
         m_consoleMessages.pop_front();
+}
+
+void EditorPanels::DrainRendererDebugMessages(eg::render::IRenderer& renderer)
+{
+    // The graphics debug layer reports through the renderer; forward it to
+    // the console so debug builds show the invalid call instead of a silent
+    // wrong frame.
+    eg::render::RendererDebugMessage messages[16];
+    const std::size_t count = renderer.DrainDebugMessages(messages, 16);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::string line;
+        switch (messages[i].severity) {
+        case 1: line = "Warning: "; break;
+        case 2: line = "Error: "; break;
+        case 3: line = "Fatal: "; break;
+        default: line = "Info: "; break;
+        }
+        line += messages[i].text;
+        SetStatus(std::move(line));
+    }
 }
 
 void EditorPanels::DrawConsole(const float height)

@@ -98,6 +98,7 @@ private:
     void DrawHemisphereLightFields(HemisphereLight& light);
     void DrawDirectionalLightFields(DirectionalLight& light);
     void SetStatus(std::string message);
+    void DrainRendererDebugMessages(eg::render::IRenderer& renderer);
     void DrawConsole(float height);
     void ProcessOnePendingAction(std::uintptr_t ownerWindow);
     // A validated project/scene switch waiting for the unsaved-changes

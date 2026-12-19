@@ -23,6 +23,7 @@
 #include <EngineFactoryD3D11.h>
 #include <RenderDeviceD3D11.h>
 #include <RenderDeviceD3D12.h>
+#include <DebugOutput.h>
 #include <DeviceContext.h>
 #include <GraphicsTypes.h>
 #include <PipelineState.h>
@@ -45,7 +46,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <exception>
@@ -63,6 +66,96 @@ namespace eg::render {
 namespace {
 using namespace DirectX;
 using namespace Diligent;
+
+// Debug-layer messages arrive through one process-wide callback, so they are
+// kept in a fixed ring buffer shared by every renderer instance and drained
+// by the editor each frame. Nothing here allocates.
+constexpr std::size_t kDebugMessageCapacity = 64;
+std::mutex g_debugMessageMutex;
+RendererDebugMessage g_debugMessages[kDebugMessageCapacity];
+std::size_t g_debugMessageWritten = 0; // monotonic; ring slot = index % capacity
+std::size_t g_debugMessageRead = 0;
+
+// UTF-8 text as a wide string for the startup log. Invalid input yields an
+// empty string instead of throwing.
+std::wstring WideFromUtf8(const char* text)
+{
+    if (text == nullptr || *text == '\0')
+        return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (length <= 1)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, wide.data(), length);
+    wide.resize(static_cast<std::size_t>(length - 1));
+    return wide;
+}
+
+void DILIGENT_CALL_TYPE OnDiligentDebugMessage(const DEBUG_MESSAGE_SEVERITY severity,
+                                              const Char* message,
+                                              const Char* function,
+                                              const Char* file, const int line)
+{
+    char text[256]{};
+    const char* messageText = message != nullptr ? message : "";
+    const char* functionText = function != nullptr ? function : "";
+    if (file != nullptr)
+        std::snprintf(text, sizeof(text), "%s(%d): %s: %s", file, line, functionText,
+                      messageText);
+    else
+        std::snprintf(text, sizeof(text), "%s: %s", functionText, messageText);
+    {
+        std::lock_guard<std::mutex> lock(g_debugMessageMutex);
+        RendererDebugMessage& slot =
+            g_debugMessages[g_debugMessageWritten % kDebugMessageCapacity];
+        slot.severity = static_cast<std::uint8_t>(severity);
+        std::memcpy(slot.text, text, sizeof(slot.text));
+        ++g_debugMessageWritten;
+    }
+    // Mirror to the startup log so a failure on another machine leaves a file.
+    const wchar_t* prefix =
+        severity == DEBUG_MESSAGE_SEVERITY_FATAL_ERROR ? L"Debug fatal: "
+        : severity == DEBUG_MESSAGE_SEVERITY_ERROR     ? L"Debug error: "
+        : severity == DEBUG_MESSAGE_SEVERITY_WARNING   ? L"Debug warning: "
+                                                      : L"Debug info: ";
+    std::wstring entry = prefix;
+    entry += WideFromUtf8(text);
+    eg::editor::WriteStartupLog(entry.c_str());
+}
+
+// One line per fact so a failure report from any machine is readable from
+// the startup log alone.
+void LogDeviceDiagnostics(IRenderDevice* device, const TEXTURE_FORMAT colorFormat,
+                          const DiligentBackend backend)
+{
+    if (device == nullptr)
+        return;
+    const GraphicsAdapterInfo& adapter = device->GetAdapterInfo();
+    char description[sizeof(adapter.Description) + 1]{};
+    std::memcpy(description, adapter.Description, sizeof(adapter.Description));
+    std::wstring line = L"Renderer: backend ";
+    line += backend == DiligentBackend::Direct3D12 ? L"Direct3D 12" : L"Direct3D 11";
+    line += L", adapter ";
+    line += WideFromUtf8(description);
+    line += L" (vendor ";
+    line += std::to_wstring(adapter.VendorId);
+    line += L", device ";
+    line += std::to_wstring(adapter.DeviceId);
+    line += L"), local VRAM ";
+    line += std::to_wstring(adapter.Memory.LocalMemory / (1024ULL * 1024ULL));
+    line += L" MB, host-visible ";
+    line += std::to_wstring(adapter.Memory.HostVisibleMemory / (1024ULL * 1024ULL));
+    line += L" MB.";
+    eg::editor::WriteStartupLog(line.c_str());
+
+    const TextureFormatInfo& formatInfo = device->GetTextureFormatInfo(colorFormat);
+    line = L"Renderer: swap chain format ";
+    line += std::to_wstring(static_cast<std::uint32_t>(colorFormat));
+    line += L", MSAA sample-count mask ";
+    line += std::to_wstring(static_cast<std::uint32_t>(formatInfo.SampleCounts));
+    line += L".";
+    eg::editor::WriteStartupLog(line.c_str());
+}
 
 // UTF-8 form for logs and cache keys. path.string()/generic_string() use
 // the system code page and throw under MSVC for characters it cannot
@@ -674,9 +767,11 @@ public:
         previousShadowViews.fill(dummyShadowView);
 
         SamplerDesc samplerDesc;
+        // SampleCmp requires a comparison filter in every slot: mixing in a
+        // plain filter trips the debug layer and silently changes the result.
         samplerDesc.MinFilter = FILTER_TYPE_COMPARISON_LINEAR;
         samplerDesc.MagFilter = FILTER_TYPE_COMPARISON_LINEAR;
-        samplerDesc.MipFilter = FILTER_TYPE_POINT;
+        samplerDesc.MipFilter = FILTER_TYPE_COMPARISON_POINT;
         samplerDesc.AddressU = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressV = TEXTURE_ADDRESS_CLAMP;
         samplerDesc.AddressW = TEXTURE_ADDRESS_CLAMP;
@@ -1885,6 +1980,9 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         return false;
     }
     m_impl->window = window;
+    // Route the graphics debug layer's messages to the editor console:
+    // debug builds then report the invalid call instead of only asserting.
+    Diligent::SetDebugMessageCallback(&OnDiligentDebugMessage);
 
     IDeviceContext* immediateContext = nullptr;
     if (m_impl->backend == DiligentBackend::Direct3D12) {
@@ -2542,6 +2640,25 @@ RendererStats DiligentRenderer::Stats() const
     stats.textureDecodes = m_impl->textureDecodes;
     stats.evictions = m_impl->evictions;
     return stats;
+}
+
+std::size_t DiligentRenderer::DrainDebugMessages(RendererDebugMessage* out,
+                                                 std::size_t capacity)
+{
+    if (out == nullptr)
+        capacity = 0;
+    std::lock_guard<std::mutex> lock(g_debugMessageMutex);
+    // Slots overwritten before a drain are gone: skip them instead of
+    // handing back stale entries.
+    if (g_debugMessageWritten - g_debugMessageRead > kDebugMessageCapacity)
+        g_debugMessageRead = g_debugMessageWritten - kDebugMessageCapacity;
+    const std::size_t available = g_debugMessageWritten - g_debugMessageRead;
+    const std::size_t count = (std::min)(available, capacity);
+    for (std::size_t i = 0; i < count; ++i) {
+        out[i] = g_debugMessages[(g_debugMessageRead + i) % kDebugMessageCapacity];
+    }
+    g_debugMessageRead += count;
+    return count;
 }
 
 } // namespace eg::render
