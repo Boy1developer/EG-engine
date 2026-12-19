@@ -3,6 +3,9 @@
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/MaterialBindingCache.hpp>
+#include <eg/engine/MaterialKey.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
@@ -42,11 +45,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <exception>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -445,7 +450,12 @@ bool SurfaceIsTransparent(const eg::SurfaceType surfaceType)
 
 class DiligentRenderer::Impl {
 public:
-    explicit Impl(const DiligentBackend selectedBackend) : backend(selectedBackend) {}
+    explicit Impl(const DiligentBackend selectedBackend) : backend(selectedBackend)
+    {
+        // Bindings are keyed by hash now; reserve so steady play does not
+        // rehash while creating them.
+        materialBindings.reserve(256);
+    }
     DiligentBackend backend;
     NativeWindowHandle window = nullptr;
     std::chrono::steady_clock::time_point nextDeviceCheck{};
@@ -495,7 +505,9 @@ public:
         RefCntAutoPtr<IShaderResourceBinding> resources;
         std::array<TextureHandle, 11> textures{};
     };
-    std::unordered_map<std::string, MaterialBinding> materialBindings;
+    std::unordered_map<eg::MaterialBindingKey, MaterialBinding, eg::MaterialBindingKeyHash>
+        materialBindings;
+    eg::MaterialBindingLru materialBindingLru;
     RefCntAutoPtr<ITexture> viewportColor;
     RefCntAutoPtr<ITextureView> viewportTarget;
     RefCntAutoPtr<ITextureView> viewportShaderView;
@@ -1056,6 +1068,11 @@ public:
     Uint32 windowWidth = 0;
     Uint32 windowHeight = 0;
     Uint32 drawCalls = 0;
+    std::uint32_t bindingCreations = 0;
+    std::uint32_t bindingHits = 0;
+    std::uint32_t constantUploadsSkipped = 0;
+    std::uint32_t textureDecodes = 0;
+    std::uint32_t evictions = 0;
     bool initialized = false;
     const wchar_t* initializationError = L"Renderer initialization did not complete.";
     std::filesystem::path shaderPath;
@@ -1285,14 +1302,15 @@ public:
                                 const bool srgb)
     {
         if (!initialized || cacheKey.empty()) return InvalidTextureHandle;
-        std::vector<eg::ImageMip> mips;
-        if (!eg::GenerateMipChain(image, srgb, mips)) return InvalidTextureHandle;
         std::string key(cacheKey);
         key += srgb ? "|srgb" : "|linear";
+        // Check the cache before doing any work: a hit only bumps the count.
         if (const auto found = textureKeys.find(key); found != textureKeys.end()) {
             ++textures.at(found->second).references;
             return found->second;
         }
+        std::vector<eg::ImageMip> mips;
+        if (!eg::GenerateMipChain(image, srgb, mips)) return InvalidTextureHandle;
 
         std::vector<TextureSubResData> subresources(mips.size());
         for (std::size_t index = 0; index < mips.size(); ++index) {
@@ -1399,29 +1417,6 @@ public:
         nextMeshHandle = 1;
     }
 
-    std::string MaterialKey(const eg::Material& material) const
-    {
-        const std::string_view paths[] = {material.sourceFile, material.albedoMap,
-            material.normalMap, material.ormMap, material.roughnessMap,
-            material.metallicMap, material.aoMap, material.emissiveMap,
-            material.heightMap, material.specularMap, material.detailMaskMap,
-            material.detailAlbedoMap, material.detailNormalMap,
-            material.clearCoatMaskMap, material.clearCoatRoughnessMap};
-        std::string key;
-        for (const std::string_view path : paths) {
-            key += std::to_string(path.size());
-            key.push_back(':');
-            key.append(path);
-            key.push_back('|');
-        }
-        key += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
-        key.push_back('|');
-        key += std::to_string(std::bit_cast<std::uint32_t>(material.metallic));
-        key.push_back('|');
-        key += std::to_string(std::bit_cast<std::uint32_t>(material.occlusionStrength));
-        return key;
-    }
-
     std::filesystem::path ResolveMaterialPath(const eg::Material& material,
                                               const std::string& texturePath) const
     {
@@ -1441,6 +1436,7 @@ public:
                 if (handle != InvalidTextureHandle) ReleaseTexture(handle);
         }
         materialBindings.clear();
+        materialBindingLru.Clear();
     }
 
     IShaderResourceBinding* MaterialResources(const eg::Material& material,
@@ -1449,9 +1445,12 @@ public:
         const PipelineVariant& variant =
             pipelineVariants[static_cast<std::size_t>((std::max)(variantIndex, 0)) % 9];
         if (!variant.pipeline) return nullptr;
-        const std::string key = MaterialKey(material) + "#" + std::to_string(variantIndex);
-        if (const auto found = materialBindings.find(key); found != materialBindings.end())
+        const eg::MaterialBindingKey key =
+            eg::ComputeMaterialBindingKey(material, variantIndex);
+        if (const auto found = materialBindings.find(key); found != materialBindings.end()) {
+            ++bindingHits;
             return found->second.resources;
+        }
 
         MaterialBinding binding;
         variant.pipeline->CreateShaderResourceBinding(&binding.resources, true);
@@ -1478,6 +1477,15 @@ public:
                                                              const std::size_t handleIndex) {
             if (texturePath.empty()) return static_cast<ITextureView*>(nullptr);
             const std::filesystem::path path = ResolveMaterialPath(material, texturePath);
+            // Cache first: the same resolved path in the same color space is
+            // shared, and decoding it again would be pure waste.
+            std::string key = PathToUtf8(path);
+            key += srgb ? "|srgb" : "|linear";
+            if (const auto found = textureKeys.find(key); found != textureKeys.end()) {
+                ++textures.at(found->second).references;
+                binding.textures[handleIndex] = found->second;
+                return static_cast<ITextureView*>(TextureView(found->second));
+            }
             eg::ImageData image;
             std::string error;
             if (!eg::LoadImage(path, image, &error)) {
@@ -1485,6 +1493,7 @@ public:
                                     PathToUtf8(path) + ": " + error + "\n").c_str());
                 return static_cast<ITextureView*>(nullptr);
             }
+            ++textureDecodes;
             binding.textures[handleIndex] = UploadTexture(PathToUtf8(path), image, srgb);
             return binding.textures[handleIndex] == InvalidTextureHandle
                 ? nullptr : static_cast<ITextureView*>(TextureView(binding.textures[handleIndex]));
@@ -1523,8 +1532,10 @@ public:
             packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
             packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.metallic));
             eg::ImageData packed;
-            if (eg::PackOrmImage(loaded[0], loaded[1], loaded[2], 1.0F,
-                                 material.roughness, material.metallic, packed)) {
+            // Missing channels are packed neutrally (1.0) and marked unused
+            // in OrmChannels (see applyMaterial), so the scalar is applied
+            // once by the shader instead of twice.
+            if (eg::PackOrmImage(loaded[0], loaded[1], loaded[2], 1.0F, 1.0F, 1.0F, packed)) {
                 binding.textures[2] = UploadTexture(packedKey, packed, false);
                 if (binding.textures[2] != InvalidTextureHandle)
                     views[2] = static_cast<ITextureView*>(TextureView(binding.textures[2]));
@@ -1557,6 +1568,20 @@ public:
         }
         const auto [iterator, inserted] = materialBindings.emplace(key, std::move(binding));
         (void)inserted;
+        ++bindingCreations;
+        // Bound the cache: the least recently used binding releases its
+        // textures and disappears.
+        if (const std::optional<eg::MaterialBindingKey> victim =
+                materialBindingLru.Touch(key)) {
+            if (const auto found = materialBindings.find(*victim);
+                found != materialBindings.end()) {
+                for (const TextureHandle handle : found->second.textures)
+                    if (handle != InvalidTextureHandle)
+                        ReleaseTexture(handle);
+                materialBindings.erase(found);
+                ++evictions;
+            }
+        }
         return iterator->second.resources;
     }
 
@@ -2021,6 +2046,11 @@ void DiligentRenderer::BeginFrame()
     }
     if (m_impl->initialized) {
         m_impl->drawCalls = 0;
+        m_impl->bindingCreations = 0;
+        m_impl->bindingHits = 0;
+        m_impl->constantUploadsSkipped = 0;
+        m_impl->textureDecodes = 0;
+        m_impl->evictions = 0;
         m_impl->ReloadShaderIfChanged();
     }
 }
@@ -2141,7 +2171,14 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
                                       RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     };
 
-    const auto applyMaterial = [this](const eg::Material& material, const int variantIndex) {
+    // Consecutive draws of the same binding with identical constants skip
+    // the constant buffer upload and the redundant resource commit.
+    IShaderResourceBinding* lastMaterialResources = nullptr;
+    MaterialConstants lastMaterialConstants{};
+    bool hasLastMaterial = false;
+    const auto applyMaterial = [this, &lastMaterialResources, &lastMaterialConstants,
+                                &hasLastMaterial](const eg::Material& material,
+                                                  const int variantIndex) {
             MaterialConstants materialConstants{};
             materialConstants.baseColorMetallic = {material.baseColor.x, material.baseColor.y,
                 material.baseColor.z, material.metallic};
@@ -2163,9 +2200,18 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
             materialConstants.specularOptions = {material.ior,
                 material.specularHighlights ? 1.0F : 0.0F,
                 material.environmentReflections ? 1.0F : 0.0F, material.heightScale};
-            materialConstants.ormChannels = {static_cast<float>(material.aoChannel),
-                static_cast<float>(material.roughnessChannel),
-                static_cast<float>(material.metallicChannel),
+            // With separate maps, a missing channel is packed neutrally and
+            // marked unused (-1): the shader then takes the scalar directly
+            // instead of multiplying it by the packed copy (double scalar).
+            const bool separateMaps = !material.roughnessMap.empty() ||
+                !material.metallicMap.empty() || !material.aoMap.empty();
+            materialConstants.ormChannels = {
+                separateMaps && material.aoMap.empty()
+                    ? -1.0F : static_cast<float>(material.aoChannel),
+                separateMaps && material.roughnessMap.empty()
+                    ? -1.0F : static_cast<float>(material.roughnessChannel),
+                separateMaps && material.metallicMap.empty()
+                    ? -1.0F : static_cast<float>(material.metallicChannel),
                 material.triplanar ? 1.0F : 0.0F};
             materialConstants.featureFlags = {
                 material.heightMap.empty() ? 0.0F : 1.0F,
@@ -2183,13 +2229,26 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
                 material.specularColor.y, material.specularColor.z, material.transmission};
             materialConstants.miscParams = {material.detailNormalScale, material.thickness,
                 material.emissionIntensity, material.emissionEnabled ? 1.0F : 0.0F};
-            m_impl->context->UpdateBuffer(m_impl->materialConstants, 0,
-                                          sizeof(materialConstants), &materialConstants,
-                                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-            if (IShaderResourceBinding* resources =
-                    m_impl->MaterialResources(material, variantIndex))
-                m_impl->context->CommitShaderResources(resources,
-                    RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            IShaderResourceBinding* resources =
+                m_impl->MaterialResources(material, variantIndex);
+            const bool sameConstants = hasLastMaterial &&
+                std::memcmp(&lastMaterialConstants, &materialConstants,
+                            sizeof(materialConstants)) == 0;
+            if (!sameConstants) {
+                m_impl->context->UpdateBuffer(
+                    m_impl->materialConstants, 0, sizeof(materialConstants),
+                    &materialConstants, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                lastMaterialConstants = materialConstants;
+            } else {
+                ++m_impl->constantUploadsSkipped;
+            }
+            if (resources != lastMaterialResources) {
+                if (resources != nullptr)
+                    m_impl->context->CommitShaderResources(
+                        resources, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                lastMaterialResources = resources;
+            }
+            hasLastMaterial = true;
         };
         const auto drawIndices = [this](const Uint32 firstIndex, const Uint32 indexCount) {
             DrawIndexedAttribs draw;
@@ -2337,6 +2396,24 @@ void DiligentRenderer::SetAssetBasePath(const std::filesystem::path& path)
     m_impl->assetBasePath = path;
 }
 
+void DiligentRenderer::PrewarmMaterial(const eg::Material& material,
+                                      const std::uint32_t variantMask)
+{
+    if (!m_impl->initialized)
+        return;
+    for (int variant = 0; variant < static_cast<int>(eg::kMaterialVariantCount); ++variant) {
+        if ((variantMask & (1U << static_cast<unsigned>(variant))) == 0)
+            continue;
+        m_impl->MaterialResources(material, variant);
+    }
+}
+
+void DiligentRenderer::ClearMaterialCache()
+{
+    if (m_impl)
+        m_impl->ClearMaterialBindings();
+}
+
 bool DiligentRenderer::HasMesh(const std::string_view cacheKey) const
 {
     return m_impl->HasMesh(cacheKey);
@@ -2457,7 +2534,14 @@ const wchar_t* DiligentRenderer::InitializationError() const
 
 RendererStats DiligentRenderer::Stats() const
 {
-    return {m_impl->drawCalls};
+    RendererStats stats;
+    stats.drawCalls = m_impl->drawCalls;
+    stats.bindingCreations = m_impl->bindingCreations;
+    stats.bindingHits = m_impl->bindingHits;
+    stats.constantUploadsSkipped = m_impl->constantUploadsSkipped;
+    stats.textureDecodes = m_impl->textureDecodes;
+    stats.evictions = m_impl->evictions;
+    return stats;
 }
 
 } // namespace eg::render

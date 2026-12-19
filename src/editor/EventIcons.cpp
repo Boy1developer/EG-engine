@@ -63,6 +63,16 @@ void DrawKeyboard(const Painter& painter)
     }
 }
 
+void DrawMouse(const Painter& painter)
+{
+    // A mouse from above: wide enough to read at text size, with the button
+    // split and the wheel dot.
+    painter.Rect(4.0F, 1.5F, 12.0F, 14.5F, 3.5F);
+    painter.Line(8.0F, 1.5F, 8.0F, 6.5F);
+    painter.Line(4.0F, 6.5F, 12.0F, 6.5F);
+    painter.Dot(8.0F, 9.8F, 1.3F);
+}
+
 void DrawPosition(const Painter& painter)
 {
     painter.Rect(2.5F, 2.5F, 13.5F, 13.5F, 1.5F);
@@ -204,6 +214,7 @@ void DrawEventIcon(ImDrawList* drawList, const EventIcon icon, const ImVec2 topL
     const Painter painter{drawList, topLeft, size / 16.0F, color};
     switch (icon) {
     case EventIcon::Keyboard: DrawKeyboard(painter); break;
+    case EventIcon::Mouse: DrawMouse(painter); break;
     case EventIcon::Position: DrawPosition(painter); break;
     case EventIcon::Cube3D: DrawCube(painter); break;
     case EventIcon::BoundingBox: DrawBoundingBox(painter); break;

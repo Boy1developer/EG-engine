@@ -5,6 +5,7 @@
 #include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
+#include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 
 #include <imgui.h>
@@ -13,9 +14,14 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace eg::editor {
 
@@ -172,6 +178,11 @@ std::vector<AutoCompleteSuggestion> SuggestionsFor(const Scene& scene,
             if (StartsWithIgnoreCase(value, prefix))
                 suggestions.push_back({value, EventIcon::Clock});
         }
+        for (const char* value : {"MouseX", "MouseY", "MouseNX", "MouseNY", "MouseDX",
+                                  "MouseDY", "MouseWheel", "MouseGroundX", "MouseGroundZ"}) {
+            if (StartsWithIgnoreCase(value, prefix))
+                suggestions.push_back({value, EventIcon::Mouse});
+        }
     }
     if (suggestions.size() > 8)
         suggestions.resize(8);
@@ -300,6 +311,13 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
     lineWidth = 0.0F;
     ImGui::TextDisabled("Context values");
     for (const char* item : {"TimeDelta", "TimeElapsed", "TickCount"}) {
+        if (wrappedButton(item)) {
+            insertion = item;
+            inserted = true;
+        }
+    }
+    for (const char* item : {"MouseX", "MouseY", "MouseNX", "MouseNY", "MouseDX", "MouseDY",
+                             "MouseWheel", "MouseGroundX", "MouseGroundZ"}) {
         if (wrappedButton(item)) {
             insertion = item;
             inserted = true;
@@ -589,6 +607,9 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     static constexpr const char* rotation[] = {"Pitch (X)", "Yaw (Y)", "Roll (Z)"};
     static constexpr const char* degrees[] = {"Degrees"};
     static constexpr const char* towardAngle[] = {"Target angle", "Max degrees per tick"};
+    static constexpr const char* color[] = {"Red", "Green", "Blue"};
+    static constexpr const char* targetSeconds[] = {"Target", "Seconds"};
+    static constexpr const char* colorSeconds[] = {"Red", "Green", "Blue", "Seconds"};
     switch (kind) {
     case ActionKind::ObjectNumber: return {value, 1};
     case ActionKind::SetPosition:
@@ -603,8 +624,196 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     case ActionKind::RotateWorld: return {degrees, 1};
     case ActionKind::LookAtPosition: return {position, 3};
     case ActionKind::RotateTowardAngle: return {towardAngle, 2};
+    case ActionKind::SetMaterialNumber: return {value, 1};
+    case ActionKind::SetMaterialColor: return {color, 3};
+    case ActionKind::TweenMaterialNumber: return {targetSeconds, 2};
+    case ActionKind::TweenMaterialColor: return {colorSeconds, 4};
+    case ActionKind::FadeOpacity: return {targetSeconds, 2};
     default: return {};
     }
+}
+
+// --- Material picker helpers ----------------------------------------------
+// The registry drives the lists; nothing here is per-property hand-written.
+
+enum class MaterialFieldFilter { Number, Color, Choice, Texture, Any };
+
+bool AcceptsField(const MaterialPropertyInfo& info, const MaterialFieldFilter filter)
+{
+    switch (filter) {
+    case MaterialFieldFilter::Number: return info.type == MaterialPropertyType::Number;
+    case MaterialFieldFilter::Color: return info.type == MaterialPropertyType::Color;
+    case MaterialFieldFilter::Choice: return MaterialChoiceProperty(info);
+    case MaterialFieldFilter::Texture: return info.type == MaterialPropertyType::Texture;
+    case MaterialFieldFilter::Any: return info.target == MaterialTarget::Material;
+    }
+    return false;
+}
+
+std::string ChoiceLabel(const MaterialPropertyInfo& info, const int value)
+{
+    const int index = value - static_cast<int>(info.minimum);
+    if (index >= 0 && static_cast<std::size_t>(index) < info.choices.size())
+        return std::string(info.choices[static_cast<std::size_t>(index)]);
+    return std::to_string(value);
+}
+
+void MaterialFieldCombo(const char* id, std::uint16_t& field, const MaterialFieldFilter filter)
+{
+    const MaterialPropertyInfo* current = MaterialPropertyAt(field);
+    const std::string preview = current != nullptr ? std::string(current->label)
+                                                   : "All properties";
+    ImGui::SetNextItemWidth(260.0F);
+    const bool open = ImGui::BeginCombo(id, preview.c_str());
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Numbers, colors and toggles are free. Texture swaps are prepared when Play "
+            "starts; avoid swapping many different textures on one material. Changing "
+            "Cast Shadow re-renders the light's shadow map.");
+    }
+    if (!open)
+        return;
+    if (filter == MaterialFieldFilter::Any && ImGui::Selectable("All properties", field == 0))
+        field = 0;
+    const std::span<const MaterialPropertyInfo> properties = MaterialProperties();
+    for (std::size_t index = 0; index < properties.size(); ++index) {
+        const MaterialPropertyInfo& info = properties[index];
+        if (!AcceptsField(info, filter))
+            continue;
+        const std::string label(info.label);
+        if (ImGui::Selectable(label.c_str(), field == index + 1))
+            field = static_cast<std::uint16_t>(index + 1);
+    }
+    ImGui::EndCombo();
+}
+
+void MaterialChoiceCombo(const char* id, const std::uint16_t field, std::uint8_t& mode)
+{
+    const MaterialPropertyInfo* info = MaterialPropertyAt(field);
+    if (info == nullptr || !MaterialChoiceProperty(*info))
+        return;
+    const int value = MaterialChoiceValue(*info, mode);
+    const std::string preview = ChoiceLabel(*info, value);
+    ImGui::SetNextItemWidth(220.0F);
+    if (!ImGui::BeginCombo(id, preview.c_str()))
+        return;
+    for (int candidate = static_cast<int>(info->minimum);
+         candidate <= static_cast<int>(info->maximum); ++candidate) {
+        const std::string label = ChoiceLabel(*info, candidate);
+        if (ImGui::Selectable(label.c_str(), value == candidate))
+            mode = MaterialChoiceMode(*info, candidate);
+    }
+    ImGui::EndCombo();
+}
+
+void MaterialSlotCombo(const char* id, const Scene& scene, const std::uint64_t objectId,
+                       std::uint8_t& slot)
+{
+    const SceneObject* object = scene.FindObject(objectId);
+    if (object == nullptr || object->type != ObjectType::Model ||
+        object->materialSlots.empty())
+        return; // a single material: slots 0/1 are the same, keep the default
+    const std::string preview = slot == 0 ? "All slots" : "Slot " + std::to_string(slot);
+    ImGui::SetNextItemWidth(220.0F);
+    if (!ImGui::BeginCombo(id, preview.c_str()))
+        return;
+    if (ImGui::Selectable("All slots", slot == 0))
+        slot = 0;
+    for (std::size_t index = 0; index < object->materialSlots.size() && index < 255; ++index) {
+        const std::string label = "Slot " + std::to_string(index + 1);
+        if (ImGui::Selectable(label.c_str(), slot == index + 1))
+            slot = static_cast<std::uint8_t>(index + 1);
+    }
+    ImGui::EndCombo();
+}
+
+void EasingCombo(const char* id, std::uint8_t& easing)
+{
+    static constexpr const char* names[] = {"Linear", "Smooth step", "Ease in", "Ease out"};
+    const std::uint8_t safe = easing < 4 ? easing : 0;
+    ImGui::SetNextItemWidth(220.0F);
+    if (!ImGui::BeginCombo(id, names[safe]))
+        return;
+    for (std::uint8_t index = 0; index < 4; ++index)
+        if (ImGui::Selectable(names[index], easing == index))
+            easing = index;
+    ImGui::EndCombo();
+}
+
+// Text field for a material text value (a texture path today). Returns true
+// when the Add button asked for a file dialog this frame.
+bool MaterialTextField(std::string& text)
+{
+    char buffer[EventSheet::MaxMaterialTextLength + 1] = {};
+    std::snprintf(buffer, sizeof(buffer), "%s", text.c_str());
+    ImGui::SetNextItemWidth(360.0F);
+    if (ImGui::InputText("##materialText", buffer, sizeof(buffer)))
+        text = buffer;
+    ImGui::SameLine();
+    // Unique ids: the dialog's own Add/Clear buttons are in the same window.
+    const bool browse = ImGui::SmallButton("Add##textureBrowse");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Choose an image file");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear##texturePath"))
+        text.clear();
+    return browse;
+}
+
+// Red note under a texture path the runtime would reject.
+void MaterialTexturePathHint(const std::string& text)
+{
+    if (text.empty() || IsValidMaterialTexturePath(text))
+        return;
+    ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F),
+        "The path must be relative to the project (forward slashes, png/jpg/jpeg/tga).");
+}
+
+// Texture paths already used by Set material texture actions in this sheet,
+// the ones for the selected property first. The condition can pick from them
+// instead of typing the path.
+void CollectSheetTexturePaths(const Scene& scene, const std::uint16_t property,
+                              std::vector<std::string>& sameProperty,
+                              std::vector<std::string>& others)
+{
+    const auto addUnique = [](std::vector<std::string>& list, const std::string& path) {
+        if (std::find(list.begin(), list.end(), path) == list.end())
+            list.push_back(path);
+    };
+    for (const Event& event : scene.Events().events) {
+        for (const Action& action : event.actions) {
+            if (action.kind != ActionKind::SetMaterialTexture || action.text.empty())
+                continue;
+            if (action.materialProperty == property)
+                addUnique(sameProperty, action.text);
+            else
+                addUnique(others, action.text);
+        }
+    }
+}
+
+// Compact range text, for example "0..1" or "0 and up".
+std::string MaterialRangeText(const float minimum, const float maximum)
+{
+    std::ostringstream stream;
+    stream.imbue(std::locale::classic());
+    stream << std::setprecision(6) << minimum;
+    if (maximum >= (std::numeric_limits<float>::max)())
+        return stream.str() + " and up";
+    stream << ".." << maximum;
+    return stream.str();
+}
+
+// One line under a material field: the highest and lowest value it accepts.
+void MaterialRangeHint(const float minimum, const float maximum)
+{
+    ImGui::TextDisabled("Allowed range: %s", MaterialRangeText(minimum, maximum).c_str());
+}
+
+void MaterialRangeHint(const std::uint16_t field)
+{
+    if (const MaterialPropertyInfo* info = MaterialPropertyAt(field))
+        MaterialRangeHint(info->minimum, info->maximum);
 }
 
 } // namespace
@@ -645,6 +854,8 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_search[0] = '\0';
     m_keySearch[0] = '\0';
     m_keyListening = false;
+    m_mouseListening = false;
+    m_textureBrowseRequested = false;
     m_needsDisplayConversion = true;
     m_parameterError.clear();
     m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
@@ -940,6 +1151,67 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             collisionConditionItem("Stopped colliding", ConditionKind::ObjectCollisionEnded);
             collisionConditionItem("Is inside another object", ConditionKind::ObjectInside);
         }
+        if (ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const auto materialItem = [this](const MaterialPropertyInfo& info,
+                                             const std::uint16_t field) {
+                ImGui::PushID(5000 + static_cast<int>(field));
+                const std::string label(info.label);
+                const bool clicked = IconSelectable(EventIcon::Opacity, label.c_str());
+                ImGui::PopID();
+                if (!clicked)
+                    return;
+                m_conditionDraft = Condition{};
+                m_conditionDraft.objectId = m_objectId;
+                m_conditionDraft.materialProperty = field;
+                switch (info.type) {
+                case MaterialPropertyType::Number:
+                    m_conditionDraft.kind = ConditionKind::MaterialNumber;
+                    break;
+                case MaterialPropertyType::Color:
+                    m_conditionDraft.kind = ConditionKind::MaterialColor;
+                    break;
+                case MaterialPropertyType::Choice:
+                case MaterialPropertyType::Bool:
+                case MaterialPropertyType::Channel:
+                    m_conditionDraft.kind = ConditionKind::MaterialChoice;
+                    break;
+                case MaterialPropertyType::Texture:
+                    m_conditionDraft.kind = ConditionKind::MaterialTexture;
+                    break;
+                }
+                OpenParameters(Page::ObjectItems);
+            };
+            // One tree per registry category, every property exactly once.
+            std::vector<std::string_view> categories;
+            for (const MaterialPropertyInfo& info : MaterialProperties())
+                if (std::find(categories.begin(), categories.end(), info.category) ==
+                    categories.end())
+                    categories.push_back(info.category);
+            for (const std::string_view category : categories) {
+                const std::string header(category);
+                if (!ImGui::TreeNodeEx(header.c_str()))
+                    continue;
+                const std::span<const MaterialPropertyInfo> properties = MaterialProperties();
+                for (std::size_t index = 0; index < properties.size(); ++index) {
+                    const MaterialPropertyInfo& info = properties[index];
+                    if (info.category != category)
+                        continue;
+                    if (pickedIsLight && info.target == MaterialTarget::Material)
+                        continue;
+                    materialItem(info, static_cast<std::uint16_t>(index + 1));
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PushID(5900);
+            const bool tweening = IconSelectable(EventIcon::Clock, "Is tweening");
+            ImGui::PopID();
+            if (tweening) {
+                m_conditionDraft = Condition{};
+                m_conditionDraft.objectId = m_objectId;
+                m_conditionDraft.kind = ConditionKind::MaterialTweening;
+                OpenParameters(Page::ObjectItems);
+            }
+        }
         return;
     }
 
@@ -1014,6 +1286,88 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
         actionItem("Rotate toward an angle", EventIcon::Rotation,
                    ObjectProperty::RotationX, ActionKind::RotateTowardAngle);
     }
+    if (ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto materialItem = [this](const char* label, const std::uint16_t field,
+                                         const ActionKind kind) {
+            ImGui::PushID(6000 + static_cast<int>(field) * 16 + static_cast<int>(kind));
+            const bool clicked = IconSelectable(EventIcon::Opacity, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.materialProperty = field;
+            m_actionDraft.kind = kind;
+            m_actionKind = kind;
+            m_actionDraft.args.assign(ActionArgumentCount(kind), std::string{});
+            OpenParameters(Page::ObjectItems);
+        };
+        ImGui::PushID(6900);
+        const bool fade = IconSelectable(EventIcon::Opacity, "Fade opacity");
+        ImGui::PopID();
+        if (fade) {
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.kind = ActionKind::FadeOpacity;
+            m_actionKind = ActionKind::FadeOpacity;
+            m_actionDraft.args.assign(ActionArgumentCount(ActionKind::FadeOpacity), std::string{});
+            OpenParameters(Page::ObjectItems);
+        }
+        ImGui::PushID(6901);
+        const bool reset = IconSelectable(EventIcon::Opacity, "Reset material property");
+        ImGui::PopID();
+        if (reset) {
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.kind = ActionKind::ResetMaterialProperty;
+            OpenParameters(Page::ObjectItems);
+        }
+        std::vector<std::string_view> categories;
+        for (const MaterialPropertyInfo& info : MaterialProperties())
+            if (std::find(categories.begin(), categories.end(), info.category) ==
+                categories.end())
+                categories.push_back(info.category);
+        for (const std::string_view category : categories) {
+            const std::string header(category);
+            if (!ImGui::TreeNodeEx(header.c_str()))
+                continue;
+            const std::span<const MaterialPropertyInfo> properties = MaterialProperties();
+            for (std::size_t index = 0; index < properties.size(); ++index) {
+                const MaterialPropertyInfo& info = properties[index];
+                if (info.category != category)
+                    continue;
+                if (pickedIsLight && info.target == MaterialTarget::Material)
+                    continue;
+                const std::uint16_t field = static_cast<std::uint16_t>(index + 1);
+                const std::string label(info.label);
+                switch (info.type) {
+                case MaterialPropertyType::Number:
+                    materialItem(("Set " + label).c_str(), field,
+                                 ActionKind::SetMaterialNumber);
+                    materialItem(("Tween " + label).c_str(), field,
+                                 ActionKind::TweenMaterialNumber);
+                    break;
+                case MaterialPropertyType::Color:
+                    materialItem(("Set " + label).c_str(), field,
+                                 ActionKind::SetMaterialColor);
+                    materialItem(("Tween " + label).c_str(), field,
+                                 ActionKind::TweenMaterialColor);
+                    break;
+                case MaterialPropertyType::Texture:
+                    materialItem(("Set " + label).c_str(), field,
+                                 ActionKind::SetMaterialTexture);
+                    break;
+                case MaterialPropertyType::Choice:
+                case MaterialPropertyType::Bool:
+                case MaterialPropertyType::Channel:
+                    materialItem(("Set " + label).c_str(), field,
+                                 ActionKind::SetMaterialChoice);
+                    break;
+                }
+            }
+            ImGui::TreePop();
+        }
+    }
 }
 
 void EventPickerDialog::StartKeyCondition(const ConditionKind kind)
@@ -1027,9 +1381,21 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
 {
     ImGui::InputTextWithHint("##globalSearch", "Search", m_search, sizeof(m_search));
     if (!m_condition) {
-        // Global actions are empty for now; keyboard items are conditions
-        // only and must never show on this page.
-        ImGui::TextDisabled("No global actions yet");
+        // Global actions: cursor mode (the rest are object actions).
+        IconItem(EventIcon::Mouse);
+        if (ImGui::TreeNodeEx("Mouse", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (MatchesSearch("Set cursor mode", m_search)) {
+                ImGui::PushID(9000);
+                const bool clicked = IconSelectable(EventIcon::Mouse, "Set cursor mode");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::SetCursorMode;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
+            ImGui::TreePop();
+        }
         return std::nullopt;
     }
     IconItem(EventIcon::Keyboard);
@@ -1060,6 +1426,62 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
         }
         ImGui::TreePop();
     }
+    IconItem(EventIcon::Mouse);
+    std::optional<EventPickerResult> confirmed;
+    if (ImGui::TreeNodeEx("Mouse", ImGuiTreeNodeFlags_DefaultOpen)) {
+        constexpr struct {
+            const char* label;
+            ConditionKind kind;
+        } items[] = {
+            {"Any mouse button pressed", ConditionKind::AnyMouseButtonPressed},
+            {"Any mouse button released", ConditionKind::AnyMouseButtonReleased},
+            {"Mouse button just pressed", ConditionKind::MouseButtonJustPressed},
+            {"Mouse button pressed", ConditionKind::MouseButtonPressed},
+            {"Mouse button released", ConditionKind::MouseButtonReleased},
+            {"Mouse wheel", ConditionKind::MouseWheel},
+            {"Mouse moved", ConditionKind::MouseMoved},
+            {"Mouse in viewport", ConditionKind::MouseInViewport},
+            {"Mouse on ground", ConditionKind::MouseOnGround},
+            {"Cursor is locked", ConditionKind::CursorLocked},
+        };
+        constexpr struct {
+            const char* label;
+            ConditionKind kind;
+        } objectItems[] = {
+            {"Over object", ConditionKind::MouseOverObject},
+            {"Over started", ConditionKind::MouseOverStarted},
+            {"Over ended", ConditionKind::MouseOverEnded},
+            {"Clicked", ConditionKind::ObjectClicked},
+            {"Dragging", ConditionKind::ObjectDragging},
+        };
+        const auto mouseItem = [&](const char* label, const ConditionKind kind) {
+            if (!MatchesSearch(label, m_search))
+                return;
+            ImGui::PushID(static_cast<int>(kind));
+            const bool clicked = IconSelectable(EventIcon::Mouse, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_conditionDraft = Condition{};
+            m_conditionDraft.kind = kind;
+            if (kind == ConditionKind::AnyMouseButtonPressed ||
+                kind == ConditionKind::AnyMouseButtonReleased) {
+                confirmed = Confirm(scene);
+                return;
+            }
+            OpenParameters(Page::GlobalItems);
+        };
+        for (const auto& item : items)
+            mouseItem(item.label, item.kind);
+        if (ImGui::TreeNodeEx("Objects", ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (const auto& item : objectItems)
+                mouseItem(item.label, item.kind);
+            ImGui::TreePop();
+        }
+        ImGui::TreePop();
+    }
+    if (confirmed)
+        return confirmed;
     return std::nullopt;
 }
 
@@ -1098,6 +1520,56 @@ void EventPickerDialog::DrawKeyPicker()
     }
 }
 
+void EventPickerDialog::DrawMouseButtonPicker()
+{
+    ImGui::SetNextItemWidth(220.0F);
+    if (ImGui::BeginCombo("##mouseButtonCombo", ToString(m_conditionDraft.button).data())) {
+        for (std::size_t index = 1; index < static_cast<std::size_t>(MouseButton::Count);
+             ++index) {
+            const auto button = static_cast<MouseButton>(index);
+            if (ImGui::Selectable(ToString(button).data(), m_conditionDraft.button == button))
+                m_conditionDraft.button = button;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (m_mouseListening) {
+        ImGui::Button("Press any mouse button (Esc cancels)");
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            m_mouseListening = false;
+        } else if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
+            for (std::size_t index = 1; index < static_cast<std::size_t>(MouseButton::Count);
+                 ++index) {
+                // ImGui button ids match MouseButton - 1 (Left = 0).
+                if (ImGui::IsMouseClicked(static_cast<int>(index) - 1, false)) {
+                    m_conditionDraft.button = static_cast<MouseButton>(index);
+                    m_mouseListening = false;
+                    break;
+                }
+            }
+        }
+    } else if (ImGui::Button("Listen")) {
+        m_mouseListening = true;
+    }
+}
+
+bool EventPickerDialog::TakeTextureBrowseRequest()
+{
+    const bool requested = m_textureBrowseRequested;
+    m_textureBrowseRequested = false;
+    return requested;
+}
+
+void EventPickerDialog::SetBrowsedTexture(const std::string& path)
+{
+    if (!m_open)
+        return;
+    if (m_condition && m_conditionDraft.kind == ConditionKind::MaterialTexture)
+        m_conditionDraft.text = path;
+    else if (!m_condition && m_actionDraft.kind == ActionKind::SetMaterialTexture)
+        m_actionDraft.text = path;
+}
+
 bool EventPickerDialog::DraftValid(const Scene& scene) const
 {
     if (m_condition) {
@@ -1125,12 +1597,54 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::ObjectInside:
             return m_conditionDraft.objectId != 0 && m_conditionDraft.otherObjectId != 0 &&
                 m_conditionDraft.objectId != m_conditionDraft.otherObjectId;
+        case ConditionKind::MaterialNumber:
+        case ConditionKind::MaterialColor:
+            return m_conditionDraft.materialProperty != 0 &&
+                ExpressionCheck(m_conditionDraft.value, scene).error.empty();
+        case ConditionKind::MaterialChoice:
+            return m_conditionDraft.materialProperty != 0;
+        case ConditionKind::MaterialTexture:
+            return m_conditionDraft.materialProperty != 0 &&
+                (m_conditionDraft.text.empty() ||
+                 IsValidMaterialTexturePath(m_conditionDraft.text));
+        case ConditionKind::MaterialTweening:
+            return true;
+        case ConditionKind::AnyMouseButtonPressed:
+        case ConditionKind::AnyMouseButtonReleased:
+        case ConditionKind::MouseWheel:
+        case ConditionKind::MouseMoved:
+        case ConditionKind::MouseInViewport:
+        case ConditionKind::MouseOnGround:
+        case ConditionKind::CursorLocked: return true;
+        case ConditionKind::MouseButtonJustPressed:
+        case ConditionKind::MouseButtonPressed:
+        case ConditionKind::MouseButtonReleased:
+            return m_conditionDraft.button != MouseButton::None;
+        case ConditionKind::MouseOverObject:
+        case ConditionKind::MouseOverStarted:
+        case ConditionKind::MouseOverEnded: return m_conditionDraft.objectId != 0;
+        case ConditionKind::ObjectClicked:
+        case ConditionKind::ObjectDragging:
+            return m_conditionDraft.objectId != 0 &&
+                m_conditionDraft.button != MouseButton::None;
         default: return false;
         }
     }
-    if (m_actionDraft.objectId == 0)
+    if (m_actionDraft.kind != ActionKind::SetCursorMode && m_actionDraft.objectId == 0)
         return false;
     if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
+        return false;
+    if (m_actionDraft.kind == ActionKind::SetMaterialNumber ||
+        m_actionDraft.kind == ActionKind::SetMaterialColor ||
+        m_actionDraft.kind == ActionKind::SetMaterialChoice ||
+        m_actionDraft.kind == ActionKind::SetMaterialTexture ||
+        m_actionDraft.kind == ActionKind::TweenMaterialNumber ||
+        m_actionDraft.kind == ActionKind::TweenMaterialColor) {
+        if (m_actionDraft.materialProperty == 0)
+            return false;
+    }
+    if (m_actionDraft.kind == ActionKind::SetMaterialTexture &&
+        !m_actionDraft.text.empty() && !IsValidMaterialTexturePath(m_actionDraft.text))
         return false;
     for (const std::string& argument : m_actionDraft.args) {
         if (!ExpressionCheck(argument, scene).error.empty())
@@ -1210,6 +1724,20 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
                 ImGui::EndCombo();
             }
+            if (draft.kind == ConditionKind::MaterialNumber ||
+                draft.kind == ConditionKind::MaterialColor) {
+                MaterialRangeHint(draft.materialProperty);
+            } else if (draft.kind == ConditionKind::ObjectNumber) {
+                const std::string_view id = draft.property == ObjectProperty::Opacity
+                    ? std::string_view("opacity")
+                    : draft.property == ObjectProperty::AlphaCutoff
+                    ? std::string_view("alphaCutoff")
+                    : draft.property == ObjectProperty::Transmission
+                    ? std::string_view("transmission")
+                    : std::string_view();
+                if (!id.empty())
+                    MaterialRangeHint(MaterialPropertyIndex(id));
+            }
             ExpressionField(scene, "Value to compare", draft.value, overlay);
         };
         if (draft.kind == ConditionKind::KeyJustPressed ||
@@ -1217,6 +1745,50 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             draft.kind == ConditionKind::KeyReleased) {
             ImGui::TextUnformatted("Key");
             DrawKeyPicker();
+        } else if (draft.kind == ConditionKind::MouseButtonJustPressed ||
+                   draft.kind == ConditionKind::MouseButtonPressed ||
+                   draft.kind == ConditionKind::MouseButtonReleased ||
+                   draft.kind == ConditionKind::ObjectClicked ||
+                   draft.kind == ConditionKind::ObjectDragging) {
+            if (draft.kind == ConditionKind::ObjectClicked ||
+                draft.kind == ConditionKind::ObjectDragging) {
+                ImGui::TextUnformatted("Object");
+                ObjectCombo("##mouseObject", scene, draft.objectId);
+            }
+            ImGui::TextUnformatted("Mouse button");
+            DrawMouseButtonPicker();
+        } else if (draft.kind == ConditionKind::MouseWheel) {
+            ImGui::TextUnformatted("Direction");
+            static constexpr const char* directions[] = {"Up", "Down"};
+            const std::uint8_t safe = draft.mode < 2 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##wheelDirection", directions[safe])) {
+                for (std::uint8_t index = 0; index < 2; ++index) {
+                    if (ImGui::Selectable(directions[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+        } else if (draft.kind == ConditionKind::MouseOverObject ||
+                   draft.kind == ConditionKind::MouseOverStarted ||
+                   draft.kind == ConditionKind::MouseOverEnded) {
+            ImGui::TextUnformatted("Object");
+            ObjectCombo("##mouseObject", scene, draft.objectId);
+            ImGui::TextUnformatted("Test");
+            static constexpr const char* hoverModes[] = {"Topmost object",
+                                                         "Ignore occlusion"};
+            const std::uint8_t safe = draft.mode < 2 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##hoverMode", hoverModes[safe])) {
+                for (std::uint8_t index = 0; index < 2; ++index) {
+                    if (ImGui::Selectable(hoverModes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Topmost hits only the nearest object under the cursor.\n"
+                                  "Ignore occlusion hits any object under the ray (cheaper).");
         } else if (draft.kind == ConditionKind::ObjectNumber ||
                    draft.kind == ConditionKind::ObjectDistance ||
                    draft.kind == ConditionKind::ObjectAngle ||
@@ -1284,10 +1856,97 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                     "you need triangle accuracy, and put cheap conditions (keys, distance) "
                     "before mesh collisions in the same event.");
             }
+        } else if (draft.kind == ConditionKind::MaterialNumber ||
+                   draft.kind == ConditionKind::MaterialColor ||
+                   draft.kind == ConditionKind::MaterialChoice ||
+                   draft.kind == ConditionKind::MaterialTexture ||
+                   draft.kind == ConditionKind::MaterialTweening) {
+            ImGui::TextUnformatted("Material property");
+            MaterialFieldCombo("##materialProperty", draft.materialProperty,
+                               draft.kind == ConditionKind::MaterialNumber
+                                   ? MaterialFieldFilter::Number
+                               : draft.kind == ConditionKind::MaterialColor
+                                   ? MaterialFieldFilter::Color
+                               : draft.kind == ConditionKind::MaterialChoice
+                                   ? MaterialFieldFilter::Choice
+                               : draft.kind == ConditionKind::MaterialTexture
+                                   ? MaterialFieldFilter::Texture
+                                   : MaterialFieldFilter::Any);
+            MaterialSlotCombo("##materialSlot", scene, m_objectId, draft.slot);
+            if (draft.kind == ConditionKind::MaterialNumber ||
+                draft.kind == ConditionKind::MaterialColor) {
+                if (draft.kind == ConditionKind::MaterialColor) {
+                    ImGui::TextUnformatted("Color channel");
+                    AxisCombo(draft.axis);
+                }
+                compareAndValue();
+            } else if (draft.kind == ConditionKind::MaterialChoice) {
+                ImGui::TextUnformatted("Value");
+                MaterialChoiceCombo("##materialChoice", draft.materialProperty, draft.mode);
+            } else if (draft.kind == ConditionKind::MaterialTexture) {
+                ImGui::TextUnformatted("Texture test");
+                static constexpr const char* tests[] = {"Has a texture", "Is exactly"};
+                const std::uint8_t safe = draft.mode == 1 ? 1 : 0;
+                ImGui::SetNextItemWidth(220.0F);
+                if (ImGui::BeginCombo("##textureMode", tests[safe])) {
+                    for (std::uint8_t index = 0; index < 2; ++index) {
+                        if (ImGui::Selectable(tests[index], draft.mode == index))
+                            draft.mode = index;
+                    }
+                    ImGui::EndCombo();
+                }
+                if (draft.mode == 1) {
+                    ImGui::TextUnformatted("Texture path");
+                    if (MaterialTextField(draft.text))
+                        m_textureBrowseRequested = true;
+                    MaterialTexturePathHint(draft.text);
+                    // The sheet's texture actions already name the images:
+                    // offer the ones for this property first, then the rest.
+                    std::vector<std::string> sameProperty;
+                    std::vector<std::string> others;
+                    CollectSheetTexturePaths(scene, draft.materialProperty, sameProperty,
+                                             others);
+                    if (!sameProperty.empty() || !others.empty()) {
+                        ImGui::SetNextItemWidth(360.0F);
+                        if (ImGui::BeginCombo("##textureOptions",
+                                             "Use a texture from this sheet")) {
+                            for (const std::string& path : sameProperty)
+                                if (ImGui::Selectable(path.c_str()))
+                                    draft.text = path;
+                            if (!others.empty()) {
+                                ImGui::SeparatorText("Other textures");
+                                for (const std::string& path : others)
+                                    if (ImGui::Selectable(path.c_str()))
+                                        draft.text = path;
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
+                }
+            }
         }
     } else {
         Action& draft = m_actionDraft;
-        if (draft.kind == ActionKind::ObjectNumber) {
+        if (draft.kind == ActionKind::SetCursorMode) {
+            ImGui::TextUnformatted("Cursor mode");
+            static constexpr const char* modes[] = {"Normal", "Hidden", "Locked"};
+            const std::uint8_t safe =
+                draft.mode < static_cast<std::uint8_t>(CursorMode::Count) ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##cursorMode", modes[safe])) {
+                for (std::uint8_t index = 0;
+                     index < static_cast<std::uint8_t>(CursorMode::Count); ++index) {
+                    if (ImGui::Selectable(modes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::TextDisabled(
+                "Alt, Pause, Stop and focus loss always release the cursor.");
+        }
+        if (draft.kind == ActionKind::ObjectNumber ||
+            draft.kind == ActionKind::SetMaterialNumber ||
+            draft.kind == ActionKind::SetMaterialColor) {
             ImGui::TextUnformatted("Modification's sign");
             ImGui::SetNextItemWidth(220.0F);
             if (ImGui::BeginCombo("##modify", ModifyLabel(draft.modify).c_str())) {
@@ -1312,6 +1971,53 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         if (draft.kind == ActionKind::RotateTowardAngle) {
             ImGui::TextUnformatted("Rotation axis");
             RotationAxisCombo(draft.localAxis);
+        }
+        if (draft.kind == ActionKind::SetMaterialNumber ||
+            draft.kind == ActionKind::SetMaterialColor ||
+            draft.kind == ActionKind::SetMaterialChoice ||
+            draft.kind == ActionKind::SetMaterialTexture ||
+            draft.kind == ActionKind::TweenMaterialNumber ||
+            draft.kind == ActionKind::TweenMaterialColor ||
+            draft.kind == ActionKind::ResetMaterialProperty ||
+            draft.kind == ActionKind::FadeOpacity) {
+            if (draft.kind != ActionKind::FadeOpacity) {
+                ImGui::TextUnformatted("Material property");
+                MaterialFieldCombo("##materialProperty", draft.materialProperty,
+                                   draft.kind == ActionKind::SetMaterialNumber ||
+                                           draft.kind == ActionKind::TweenMaterialNumber
+                                       ? MaterialFieldFilter::Number
+                                   : draft.kind == ActionKind::SetMaterialColor ||
+                                           draft.kind == ActionKind::TweenMaterialColor
+                                       ? MaterialFieldFilter::Color
+                                   : draft.kind == ActionKind::SetMaterialChoice
+                                       ? MaterialFieldFilter::Choice
+                                   : draft.kind == ActionKind::SetMaterialTexture
+                                       ? MaterialFieldFilter::Texture
+                                       : MaterialFieldFilter::Any);
+            }
+            MaterialSlotCombo("##materialSlot", scene, m_objectId, draft.slot);
+            if (draft.kind == ActionKind::SetMaterialChoice) {
+                ImGui::TextUnformatted("Value");
+                MaterialChoiceCombo("##materialChoice", draft.materialProperty, draft.mode);
+            } else if (draft.kind == ActionKind::SetMaterialTexture) {
+                ImGui::TextUnformatted("Texture path");
+                if (MaterialTextField(draft.text))
+                    m_textureBrowseRequested = true;
+                MaterialTexturePathHint(draft.text);
+            } else if (draft.kind == ActionKind::TweenMaterialNumber ||
+                       draft.kind == ActionKind::TweenMaterialColor ||
+                       draft.kind == ActionKind::FadeOpacity) {
+                ImGui::TextUnformatted("Easing");
+                EasingCombo("##easing", draft.mode);
+            }
+            if (draft.kind == ActionKind::SetMaterialNumber ||
+                draft.kind == ActionKind::SetMaterialColor ||
+                draft.kind == ActionKind::TweenMaterialNumber ||
+                draft.kind == ActionKind::TweenMaterialColor) {
+                MaterialRangeHint(draft.materialProperty);
+            } else if (draft.kind == ActionKind::FadeOpacity) {
+                MaterialRangeHint(MaterialPropertyIndex("opacity"));
+            }
         }
         const ArgumentLabelSet labels = LabelsFor(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {

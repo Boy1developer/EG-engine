@@ -2,6 +2,7 @@
 #include <eg/editor/SceneTransform.hpp>
 
 #include <eg/engine/AngleMath.hpp>
+#include <eg/engine/RayMath.hpp>
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -13,109 +14,6 @@
 namespace eg::editor {
 namespace {
 using namespace DirectX;
-
-bool RayBox(XMFLOAT3 origin, XMFLOAT3 direction, XMFLOAT3 minimum, XMFLOAT3 maximum,
-            float& hit)
-{
-    float nearT = 0.0F;
-    float farT = FLT_MAX;
-    const float origins[] = {origin.x, origin.y, origin.z};
-    const float directions[] = {direction.x, direction.y, direction.z};
-    const float minimums[] = {minimum.x, minimum.y, minimum.z};
-    const float maximums[] = {maximum.x, maximum.y, maximum.z};
-    for (int axis = 0; axis < 3; ++axis) {
-        if (std::abs(directions[axis]) < 1.0e-6F) {
-            if (origins[axis] < minimums[axis] || origins[axis] > maximums[axis])
-                return false;
-            continue;
-        }
-        float first = (minimums[axis] - origins[axis]) / directions[axis];
-        float second = (maximums[axis] - origins[axis]) / directions[axis];
-        if (first > second)
-            std::swap(first, second);
-        nearT = (std::max)(nearT, first);
-        farT = (std::min)(farT, second);
-        if (nearT > farT)
-            return false;
-    }
-    hit = nearT;
-    return farT >= 0.0F;
-}
-
-bool RaySphere(XMFLOAT3 origin, XMFLOAT3 direction, XMFLOAT3 center, float radius,
-               float& hit)
-{
-    const float x = origin.x - center.x;
-    const float y = origin.y - center.y;
-    const float z = origin.z - center.z;
-    const float b = x * direction.x + y * direction.y + z * direction.z;
-    const float c = x * x + y * y + z * z - radius * radius;
-    const float discriminant = b * b - c;
-    if (discriminant < 0.0F)
-        return false;
-    const float nearHit = -b - std::sqrt(discriminant);
-    hit = nearHit >= 0.0F ? nearHit : -b + std::sqrt(discriminant);
-    return hit >= 0.0F;
-}
-
-bool RayCylinder(XMFLOAT3 origin, XMFLOAT3 direction, float& hit)
-{
-    float nearest = FLT_MAX;
-    const float a = direction.x * direction.x + direction.z * direction.z;
-    if (a > 1.0e-6F) {
-        const float b = origin.x * direction.x + origin.z * direction.z;
-        const float c = origin.x * origin.x + origin.z * origin.z - 0.25F;
-        const float discriminant = b * b - a * c;
-        if (discriminant >= 0.0F) {
-            const float root = std::sqrt(discriminant);
-            const float candidates[] = {(-b - root) / a, (-b + root) / a};
-            for (const float candidate : candidates) {
-                const float y = origin.y + candidate * direction.y;
-                if (candidate >= 0.0F && y >= -0.5F && y <= 0.5F)
-                    nearest = (std::min)(nearest, candidate);
-            }
-        }
-    }
-    if (std::abs(direction.y) > 1.0e-6F) {
-        for (const float capY : {-0.5F, 0.5F}) {
-            const float candidate = (capY - origin.y) / direction.y;
-            const float x = origin.x + candidate * direction.x;
-            const float z = origin.z + candidate * direction.z;
-            if (candidate >= 0.0F && x * x + z * z <= 0.25F)
-                nearest = (std::min)(nearest, candidate);
-        }
-    }
-    hit = nearest;
-    return nearest < FLT_MAX;
-}
-
-bool RayCapsule(XMFLOAT3 origin, XMFLOAT3 direction, float& hit)
-{
-    float nearest = FLT_MAX;
-    const float a = direction.x * direction.x + direction.z * direction.z;
-    if (a > 1.0e-6F) {
-        const float b = origin.x * direction.x + origin.z * direction.z;
-        const float c = origin.x * origin.x + origin.z * origin.z - 0.25F;
-        const float discriminant = b * b - a * c;
-        if (discriminant >= 0.0F) {
-            const float first = (-b - std::sqrt(discriminant)) / a;
-            const float second = (-b + std::sqrt(discriminant)) / a;
-            const float firstY = origin.y + first * direction.y;
-            const float secondY = origin.y + second * direction.y;
-            if (first >= 0.0F && firstY >= -0.5F && firstY <= 0.5F)
-                nearest = first;
-            else if (second >= 0.0F && secondY >= -0.5F && secondY <= 0.5F)
-                nearest = second;
-        }
-    }
-    float capHit = 0.0F;
-    if (RaySphere(origin, direction, {0.0F, -0.5F, 0.0F}, 0.5F, capHit))
-        nearest = (std::min)(nearest, capHit);
-    if (RaySphere(origin, direction, {0.0F, 0.5F, 0.0F}, 0.5F, capHit))
-        nearest = (std::min)(nearest, capHit);
-    hit = nearest;
-    return nearest < FLT_MAX;
-}
 
 } // namespace
 
@@ -237,12 +135,13 @@ bool SceneViewportRenderer::ProjectToScreen(const Vec3 world, const float viewpo
     return true;
 }
 
-bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const float screenY,
-                                                  const float viewportX, const float viewportY,
-                                                  const float width, const float height,
-                                                  Vec3& position) const
+bool SceneViewportRenderer::MakeRay(const float screenX, const float screenY,
+                                    const float viewportX, const float viewportY,
+                                    const float width, const float height,
+                                    Vec3& origin, Vec3& direction) const
 {
-    if (width <= 0.0F || height <= 0.0F) return false;
+    if (width <= 0.0F || height <= 0.0F)
+        return false;
     const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
     const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
     const XMMATRIX view = XMLoadFloat4x4(&m_view);
@@ -257,10 +156,26 @@ bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const floa
         : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
     const XMVECTOR worldDirection = XMVector3Normalize(
         XMVector3TransformNormal(viewDirection, inverseView));
-    XMFLOAT3 origin{};
-    XMFLOAT3 direction{};
-    XMStoreFloat3(&origin, worldOrigin);
-    XMStoreFloat3(&direction, worldDirection);
+    XMFLOAT3 originFloat{};
+    XMFLOAT3 directionFloat{};
+    XMStoreFloat3(&originFloat, worldOrigin);
+    XMStoreFloat3(&directionFloat, worldDirection);
+    origin = {originFloat.x, originFloat.y, originFloat.z};
+    direction = {directionFloat.x, directionFloat.y, directionFloat.z};
+    return std::isfinite(origin.x) && std::isfinite(origin.y) &&
+        std::isfinite(origin.z) && std::isfinite(direction.x) &&
+        std::isfinite(direction.y) && std::isfinite(direction.z);
+}
+
+bool SceneViewportRenderer::IntersectGroundPlane(const float screenX, const float screenY,
+                                                  const float viewportX, const float viewportY,
+                                                  const float width, const float height,
+                                                  Vec3& position) const
+{
+    Vec3 origin{};
+    Vec3 direction{};
+    if (!MakeRay(screenX, screenY, viewportX, viewportY, width, height, origin, direction))
+        return false;
     if (std::abs(direction.y) < 1.0e-6F) return false;
     const float distance = -origin.y / direction.y;
     if (!std::isfinite(distance) || distance < 0.0F) return false;
@@ -274,22 +189,14 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
                                           float height,
                                           const ModelBoundsProvider& boundsProvider) const
 {
-    if (width <= 0.0F || height <= 0.0F)
+    Vec3 rayOrigin{};
+    Vec3 rayDirection{};
+    if (!MakeRay(screenX, screenY, viewportX, viewportY, width, height, rayOrigin,
+                 rayDirection))
         return 0;
-    const float ndcX = ((screenX - viewportX) / width) * 2.0F - 1.0F;
-    const float ndcY = 1.0F - ((screenY - viewportY) / height) * 2.0F;
-    const XMMATRIX view = XMLoadFloat4x4(&m_view);
-    const XMMATRIX inverseView = XMMatrixInverse(nullptr, view);
-    const XMVECTOR viewDirection = XMVector3Normalize(
-        XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 1.0F, 0.0F));
-    const XMVECTOR viewOrigin = m_orthographic
-        ? XMVectorSet(ndcX / m_projection._11, ndcY / m_projection._22, 0.0F, 1.0F)
-        : XMVectorZero();
-    const XMVECTOR worldOrigin = m_orthographic
-        ? XMVector3TransformCoord(viewOrigin, inverseView)
-        : XMVectorSet(m_cameraPosition.x, m_cameraPosition.y, m_cameraPosition.z, 1.0F);
-    const XMVECTOR worldDirection = XMVector3Normalize(
-        XMVector3TransformNormal(viewDirection, inverseView));
+    const XMVECTOR worldOrigin = XMVectorSet(rayOrigin.x, rayOrigin.y, rayOrigin.z, 1.0F);
+    const XMVECTOR worldDirection =
+        XMVectorSet(rayDirection.x, rayDirection.y, rayDirection.z, 0.0F);
     float nearestWorld = FLT_MAX;
     std::uint64_t selected = 0;
     for (const SceneObject& object : scene.Objects()) {
@@ -305,6 +212,8 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         XMStoreFloat3(&localOrigin, XMVector3TransformCoord(worldOrigin, inverseWorld));
         XMStoreFloat3(&localDirection,
                       XMVector3Normalize(XMVector3TransformNormal(worldDirection, inverseWorld)));
+        const Vec3 rayOrigin{localOrigin.x, localOrigin.y, localOrigin.z};
+        const Vec3 rayDirection{localDirection.x, localDirection.y, localDirection.z};
         float localHit = 0.0F;
         Vec3 boundsMin{};
         Vec3 boundsMax{};
@@ -314,20 +223,17 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
         case ObjectType::Cube:
         case ObjectType::Plane:
         case ObjectType::Model:
-            hit = haveBounds &&
-                  RayBox(localOrigin, localDirection,
-                         {boundsMin.x, boundsMin.y, boundsMin.z},
-                         {boundsMax.x, boundsMax.y, boundsMax.z}, localHit);
+            hit = haveBounds && RayBox(rayOrigin, rayDirection, boundsMin, boundsMax, localHit);
             break;
         case ObjectType::Cylinder:
-            hit = RayCylinder(localOrigin, localDirection, localHit);
+            hit = RayCylinder(rayOrigin, rayDirection, localHit);
             break;
         case ObjectType::Sphere:
-            hit = RaySphere(localOrigin, localDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
+            hit = RaySphere(rayOrigin, rayDirection, {0.0F, 0.0F, 0.0F}, 0.5F,
                             localHit);
             break;
         case ObjectType::Capsule:
-            hit = RayCapsule(localOrigin, localDirection, localHit);
+            hit = RayCapsule(rayOrigin, rayDirection, localHit);
             break;
         case ObjectType::DirectionalLight:
             hit = false; // picked via its screen-space icon instead

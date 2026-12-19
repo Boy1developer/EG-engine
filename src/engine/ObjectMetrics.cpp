@@ -14,22 +14,6 @@ namespace {
 
 constexpr float kMinimumExtent = 1.0e-6F;
 
-float ApplyModify(const float current, const ModifyOp modify, const float value)
-{
-    switch (modify) {
-    case ModifyOp::Set: return value;
-    case ModifyOp::Add: return current + value;
-    case ModifyOp::Subtract: return current - value;
-    case ModifyOp::Multiply: return current * value;
-    case ModifyOp::Divide: {
-        float result = 0.0F;
-        return SafeDivide(current, value, result) ? result
-                                                  : std::numeric_limits<float>::quiet_NaN();
-    }
-    default: return current;
-    }
-}
-
 } // namespace
 
 Mat3 RotationMatrix(const Vec3& eulerDegrees)

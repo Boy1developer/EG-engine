@@ -1,5 +1,7 @@
 #pragma once
 
+#include <eg/engine/MouseCode.hpp>
+
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -113,7 +115,7 @@ enum class KeyCode : std::uint8_t {
 
 inline constexpr std::size_t kKeyCodeCount = static_cast<std::size_t>(KeyCode::Count);
 
-// One tick's view of the keyboard. Plain data, trivially copyable.
+// One tick's view of the keyboard and mouse. Plain data, trivially copyable.
 struct InputSnapshot {
     using KeyStates = std::bitset<kKeyCodeCount>;
     KeyStates down;
@@ -122,33 +124,42 @@ struct InputSnapshot {
     bool anyDown = false;
     bool anyPressedEdge = false;
     bool anyReleasedEdge = false;
+    MouseSnapshot mouse;
 };
 
-// Turns per-frame key samples into per-tick snapshots for the fixed-step
-// runtime. A frame runs 0 to 8 ticks: the first tick of a frame consumes the
-// pending edges (including a tap that went down and up inside one frame),
-// later ticks see the level state with no edges, and frames with no ticks
-// keep their edges for the next one.
+// Turns per-frame key and mouse samples into per-tick snapshots for the
+// fixed-step runtime. A frame runs 0 to 8 ticks: the first tick of a frame
+// consumes the pending edges (including a tap that went down and up inside one
+// frame) and the mouse motion/wheel, later ticks see the level state with no
+// edges, and frames with no ticks keep them for the next one.
 class InputLatch {
 public:
     // sampled.down is the level state at the end of the frame;
     // sampled.pressedEdge/releasedEdge carry edges observed during the frame
     // (for example from the windowing library). Edges are derived from the
     // previous frame's down state as well and ORed into the pending sets.
+    // Mouse motion and wheel accumulate until a tick consumes them; values
+    // are clamped and non-finite ones become zero.
     //
     // Keys released by ReleaseAll stay ignored while the backend still
     // reports them held: after focus returns a physically held key does not
     // produce a fabricated press edge, it must be released and pressed again.
     void BeginFrame(const InputSnapshot& sampled);
     InputSnapshot ConsumeForTick();
-    // Drops held keys (focus loss, Stop, modal dialogs, text input) and
-    // reports their release edges so nothing stays stuck.
+    // Drops held keys and buttons (focus loss, Stop, modal dialogs, text
+    // input), drops uncollected motion, and reports their release edges so
+    // nothing stays stuck.
     void ReleaseAll();
+    // The mouse half of ReleaseAll (Alt hands the mouse back to the editor
+    // while Play captures it); the keyboard keeps its state.
+    void ReleaseMouse();
 
 private:
     InputSnapshot m_sampled;
     InputSnapshot m_pending;
     InputSnapshot::KeyStates m_suppressed;
+    std::uint8_t m_suppressedMouse = 0;
+    std::uint32_t m_mouseFrame = 0;
 };
 
 } // namespace eg

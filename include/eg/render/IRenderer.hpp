@@ -10,6 +10,7 @@
 
 namespace eg {
 class Scene;
+struct Material;
 }
 
 namespace eg::editor {
@@ -40,6 +41,14 @@ inline std::string ModelMeshKey(const std::string_view modelPath,
 
 struct RendererStats {
     std::uint32_t drawCalls = 0;
+    // Material binding cache: created bindings, reuses, and constant buffer
+    // uploads skipped because the previous draw had identical data.
+    std::uint32_t bindingCreations = 0;
+    std::uint32_t bindingHits = 0;
+    std::uint32_t constantUploadsSkipped = 0;
+    // Texture cache: real image decodes and binding evictions.
+    std::uint32_t textureDecodes = 0;
+    std::uint32_t evictions = 0;
 };
 
 // Graphics abstraction consumed by the editor. Backend API headers stay inside
@@ -83,6 +92,14 @@ public:
     // Directory that relative texture paths without a material source file
     // resolve against (the scene file's directory). Empty clears it.
     virtual void SetAssetBasePath(const std::filesystem::path& path) = 0;
+    // Prepares the shader resource bindings for the variants in the mask
+    // (bit i = variant i, blend * 3 + cull): decodes and uploads textures and
+    // creates the bindings, so Play start does not hitch on first use.
+    virtual void PrewarmMaterial(const eg::Material& material,
+                                 std::uint32_t variantMask) = 0;
+    // Releases every cached material binding and its texture references
+    // (Play stop, device recovery).
+    virtual void ClearMaterialCache() = 0;
 
     virtual ViewportTextureHandle ViewportTexture() const = 0;
     virtual const char* ActiveBackend() const = 0;

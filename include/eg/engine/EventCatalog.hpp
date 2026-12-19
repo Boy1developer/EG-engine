@@ -25,6 +25,8 @@ std::string_view ToString(ObjectProperty property);
 std::string_view ToString(ConditionKind kind);
 std::string_view ToString(ActionKind kind);
 std::string_view ToString(KeyCode key);
+std::string_view ToString(MouseButton button);
+std::string_view ToString(CursorMode mode);
 
 std::optional<CompareOp> CompareOpFromString(std::string_view name);
 std::optional<ModifyOp> ModifyOpFromString(std::string_view name);
@@ -32,6 +34,8 @@ std::optional<ObjectProperty> ObjectPropertyFromString(std::string_view name);
 std::optional<ConditionKind> ConditionKindFromString(std::string_view name);
 std::optional<ActionKind> ActionKindFromString(std::string_view name);
 std::optional<KeyCode> KeyCodeFromString(std::string_view name);
+std::optional<MouseButton> MouseButtonFromString(std::string_view name);
+std::optional<CursorMode> CursorModeFromString(std::string_view name);
 
 // Number of expression arguments an action kind takes. Single source of
 // truth for the runtime compiler and the editor picker.
