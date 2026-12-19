@@ -400,7 +400,7 @@ ctest --test-dir build --output-on-failure
 
 ### Picking a renderer
 
-The startup picker, the `--renderer` flag, and the
+The startup picker, the `--renderer` flag (also spelled `--backend`), and the
 `EG_ENGINE_RENDERER_BACKEND` environment variable all select which Diligent
 backend to use (Direct3D 11 or Direct3D 12 underneath); every rendering path
 goes through Diligent.
