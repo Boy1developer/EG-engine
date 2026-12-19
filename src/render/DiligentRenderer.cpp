@@ -149,7 +149,7 @@ void LogDeviceDiagnostics(IRenderDevice* device, const TEXTURE_FORMAT colorForma
     line += L" MB.";
     eg::editor::WriteStartupLog(line.c_str());
 
-    const TextureFormatInfo& formatInfo = device->GetTextureFormatInfo(colorFormat);
+    const TextureFormatInfoExt& formatInfo = device->GetTextureFormatInfoExt(colorFormat);
     line = L"Renderer: swap chain format ";
     line += std::to_wstring(static_cast<std::uint32_t>(colorFormat));
     line += L", MSAA sample-count mask ";
