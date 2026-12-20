@@ -1,7 +1,6 @@
 #include <eg/render/BgfxRenderer.hpp>
 
 #include <bgfx/bgfx.h>
-#include <bgfx/platform.h>
 
 #include <array>
 #include <cstdint>
