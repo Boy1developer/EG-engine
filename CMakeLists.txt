@@ -302,10 +302,20 @@ set(BGFX_BUILD_TOOLS_TEXTURE OFF CACHE BOOL "Do not build texturec" FORCE)
 set(BGFX_WITH_WAYLAND OFF CACHE BOOL "X11 only for now" FORCE)
 FetchContent_MakeAvailable(bgfx_cmake)
 
-# The BgfxRenderer sources land in D2; the target exists now so the build of
-# bgfx/bx/bimg is exercised on both platforms.
-add_library(eg_renderer_bgfx INTERFACE)
-target_link_libraries(eg_renderer_bgfx INTERFACE eg_renderer_interface bgfx bx bimg)
+# The BgfxRenderer starts in D2 with init, resize, clear and shutdown.
+add_library(eg_renderer_bgfx STATIC
+    src/render/bgfx/BgfxRenderer.cpp
+)
+target_include_directories(eg_renderer_bgfx PUBLIC include)
+# bgfx.cmake does not propagate the source include dirs on every generator;
+# the renderer includes <bgfx/bgfx.h> and <bgfx/platform.h> directly.
+target_include_directories(eg_renderer_bgfx PRIVATE
+    "${FETCHCONTENT_BASE_DIR}/bgfx-src/include"
+    "${FETCHCONTENT_BASE_DIR}/bx-src/include"
+    "${FETCHCONTENT_BASE_DIR}/bimg-src/include"
+)
+target_link_libraries(eg_renderer_bgfx PUBLIC eg_renderer_interface PRIVATE bgfx bx bimg)
+eg_engine_enable_strict_warnings(eg_renderer_bgfx)
 
 # Platform abstraction: GLFW behind IPlatform. X11 only on Linux for now
 # (it also runs under XWayland); native Wayland is a separate later step.
@@ -379,6 +389,7 @@ if(NOT WIN32)
         eg_editor_panels
         eg_ui_glfw
         eg_renderer_null
+        eg_renderer_bgfx
     )
     eg_engine_enable_strict_warnings(eg_engine_editor)
     set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
