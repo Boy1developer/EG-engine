@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 namespace eg::editor {
 
@@ -27,7 +28,7 @@ enum class BenchParseResult {
 // Parses --bench <project.egproj> [--path <camera.json>] [--frames N]
 // [--warmup N] [--vsync 0|1] [--out <file.json>]. Quoted values are
 // supported so paths may contain spaces.
-BenchParseResult ParseBenchOptions(const wchar_t* commandLine, BenchOptions& options,
+BenchParseResult ParseBenchOptions(std::string_view commandLine, BenchOptions& options,
                                    std::string& error);
 
 // Runs the benchmark: loads the project's active scene, moves the camera

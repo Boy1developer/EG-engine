@@ -296,6 +296,11 @@ FetchContent_MakeAvailable(glfw)
 add_library(eg_platform STATIC
     src/platform/GlfwPlatform.cpp
 )
+if(WIN32)
+    target_sources(eg_platform PRIVATE src/platform/win32/ExecutablePath.cpp)
+else()
+    target_sources(eg_platform PRIVATE src/platform/ExecutablePath_linux.cpp)
+endif()
 target_include_directories(eg_platform PUBLIC include)
 target_link_libraries(eg_platform PUBLIC eg_engine_core glfw)
 eg_engine_enable_strict_warnings(eg_platform)
@@ -378,6 +383,7 @@ target_include_directories(eg_diligent_renderer
 target_link_libraries(eg_diligent_renderer
     PUBLIC eg_renderer_interface
     PRIVATE
+        eg_platform
         Diligent-GraphicsEngineD3D11-static
         Diligent-GraphicsEngineD3D12-static
         Diligent-Imgui
@@ -386,7 +392,7 @@ target_link_libraries(eg_diligent_renderer
 eg_engine_enable_strict_warnings(eg_diligent_renderer)
 
 add_executable(eg_engine_editor WIN32
-    src/editor/WinMain.cpp
+    src/platform/win32/WinMain.cpp
     src/editor/NativeFileDialog_win32.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
 )

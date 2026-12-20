@@ -2447,7 +2447,7 @@ void EditorPanels::EnsureModelsUploaded(const Scene& scene,
 
 void EditorPanels::ApplyModelImport(Scene& scene)
 {
-    WriteStartupLog(L"Model import apply: started.");
+    WriteStartupLog("Model import apply: started.");
     ModelImportDialog& dialog = m_importDialog;
     if (m_runtimeSession.IsPlaying()) {
         SetStatus("Cannot apply model changes while Play is active.");
@@ -2489,7 +2489,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         scene.SyncTemplateMaterialFromObject(object->id);
         const std::string editedName = object->name;
         dialog.Close();
-        WriteStartupLog(L"Model edit apply: finished.");
+        WriteStartupLog("Model edit apply: finished.");
         SetStatus("Updated model '" + editedName + "'");
         return;
     }
@@ -2503,7 +2503,7 @@ void EditorPanels::ApplyModelImport(Scene& scene)
         SetStatus("Could not import model: " + error);
         return;
     }
-    WriteStartupLog(L"Model import apply: assets copied.");
+    WriteStartupLog("Model import apply: assets copied.");
 
     SceneObject prototype;
     prototype.type = ObjectType::Model;
@@ -2535,9 +2535,9 @@ void EditorPanels::ApplyModelImport(Scene& scene)
     m_selectedObjectId = instanceId;
     m_selectedObjectIds = {instanceId};
     const std::string importedName = instance->name;
-    WriteStartupLog(L"Model import apply: instance created.");
+    WriteStartupLog("Model import apply: instance created.");
     dialog.Close();
-    WriteStartupLog(L"Model import apply: finished.");
+    WriteStartupLog("Model import apply: finished.");
     SetStatus("Imported model '" + importedName + "'");
 }
 

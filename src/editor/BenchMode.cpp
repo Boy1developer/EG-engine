@@ -2,6 +2,7 @@
 
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/FrameTimeProfiler.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
@@ -18,24 +19,17 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 namespace eg::editor {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846F;
 
-// Bench output goes to the Windows debugger when running under one, and to
-// stderr on the other platforms so the file stays portable for B1/B4.
+// Bench output goes to stderr and to the startup log: the editor is a GUI
+// app on Windows without a console, and CI runs on Linux.
 void BenchLog(const std::string& message)
 {
-#ifdef _WIN32
-    OutputDebugStringA(message.c_str());
-#else
     std::fputs(message.c_str(), stderr);
-#endif
+    WriteStartupLog(message);
 }
 
 struct CameraPathSample {
@@ -53,20 +47,17 @@ eg::Vec3 NormalizeOr(const eg::Vec3& value, const eg::Vec3& fallback)
     return {value.x / length, value.y / length, value.z / length};
 }
 
-std::vector<std::wstring> SplitCommandLine(const wchar_t* commandLine)
+std::vector<std::string> SplitCommandLine(const std::string_view commandLine)
 {
-    std::vector<std::wstring> tokens;
-    if (commandLine == nullptr)
-        return tokens;
-    std::wstring current;
+    std::vector<std::string> tokens;
+    std::string current;
     bool inQuotes = false;
-    for (const wchar_t* cursor = commandLine; *cursor != L'\0'; ++cursor) {
-        const wchar_t character = *cursor;
-        if (character == L'"') {
+    for (const char character : commandLine) {
+        if (character == '"') {
             inQuotes = !inQuotes;
             continue;
         }
-        if (!inQuotes && (character == L' ' || character == L'\t')) {
+        if (!inQuotes && (character == ' ' || character == '\t')) {
             if (!current.empty()) {
                 tokens.push_back(current);
                 current.clear();
@@ -80,23 +71,10 @@ std::vector<std::wstring> SplitCommandLine(const wchar_t* commandLine)
     return tokens;
 }
 
-std::string Narrow(const std::wstring& value)
+bool ParseUnsigned(const std::string& text, std::uint32_t& value)
 {
-    std::string result;
-    result.reserve(value.size());
-    for (const wchar_t character : value) {
-        result.push_back(character >= 0 && character < 128
-                             ? static_cast<char>(character)
-                             : '?');
-    }
-    return result;
-}
-
-bool ParseUnsigned(const std::wstring& text, std::uint32_t& value)
-{
-    const std::string narrow = Narrow(text);
-    const char* begin = narrow.data();
-    const char* end = begin + narrow.size();
+    const char* begin = text.data();
+    const char* end = begin + text.size();
     const auto result = std::from_chars(begin, end, value);
     return result.ec == std::errc{} && result.ptr == end;
 }
@@ -372,14 +350,14 @@ std::string FormatNumber(const double value, const int decimals)
 
 } // namespace
 
-BenchParseResult ParseBenchOptions(const wchar_t* commandLine, BenchOptions& options,
+BenchParseResult ParseBenchOptions(const std::string_view commandLine, BenchOptions& options,
                                    std::string& error)
 {
     error.clear();
-    const std::vector<std::wstring> tokens = SplitCommandLine(commandLine);
+    const std::vector<std::string> tokens = SplitCommandLine(commandLine);
     std::size_t index = 0;
     for (; index < tokens.size(); ++index) {
-        if (tokens[index] == L"--bench")
+        if (tokens[index] == "--bench")
             break;
     }
     if (index == tokens.size())
@@ -387,9 +365,9 @@ BenchParseResult ParseBenchOptions(const wchar_t* commandLine, BenchOptions& opt
     ++index;
     bool haveProject = false;
     for (; index < tokens.size(); ++index) {
-        const std::wstring& token = tokens[index];
+        const std::string& token = tokens[index];
         const auto takeValue = [&tokens, &index, &error](const char* name,
-                                                        std::wstring& value) {
+                                                        std::string& value) {
             if (index + 1 >= tokens.size()) {
                 error = std::string("missing value for ") + name;
                 return false;
@@ -397,26 +375,26 @@ BenchParseResult ParseBenchOptions(const wchar_t* commandLine, BenchOptions& opt
             value = tokens[++index];
             return true;
         };
-        std::wstring value;
-        if (token == L"--path") {
+        std::string value;
+        if (token == "--path") {
             if (!takeValue("--path", value)) return BenchParseResult::Invalid;
             options.cameraPath = std::filesystem::path(value);
-        } else if (token == L"--out") {
+        } else if (token == "--out") {
             if (!takeValue("--out", value)) return BenchParseResult::Invalid;
             options.outputPath = std::filesystem::path(value);
-        } else if (token == L"--frames") {
+        } else if (token == "--frames") {
             if (!takeValue("--frames", value)) return BenchParseResult::Invalid;
             if (!ParseUnsigned(value, options.frames)) {
                 error = "--frames needs a non-negative integer";
                 return BenchParseResult::Invalid;
             }
-        } else if (token == L"--warmup") {
+        } else if (token == "--warmup") {
             if (!takeValue("--warmup", value)) return BenchParseResult::Invalid;
             if (!ParseUnsigned(value, options.warmupFrames)) {
                 error = "--warmup needs a non-negative integer";
                 return BenchParseResult::Invalid;
             }
-        } else if (token == L"--vsync") {
+        } else if (token == "--vsync") {
             if (!takeValue("--vsync", value)) return BenchParseResult::Invalid;
             std::uint32_t enabled = 0;
             if (!ParseUnsigned(value, enabled) || enabled > 1) {
@@ -424,17 +402,17 @@ BenchParseResult ParseBenchOptions(const wchar_t* commandLine, BenchOptions& opt
                 return BenchParseResult::Invalid;
             }
             options.vsync = enabled == 1;
-        } else if (token == L"--bench") {
+        } else if (token == "--bench") {
             error = "--bench was given twice";
             return BenchParseResult::Invalid;
-        } else if (token.rfind(L"--", 0) == 0) {
+        } else if (token.rfind("--", 0) == 0) {
             // Other editor flags (--renderer=, --backend=) are not ours.
             continue;
         } else if (!haveProject) {
             options.projectPath = std::filesystem::path(token);
             haveProject = true;
         } else {
-            error = "unexpected extra argument '" + Narrow(token) + "'";
+            error = "unexpected extra argument '" + token + "'";
             return BenchParseResult::Invalid;
         }
     }

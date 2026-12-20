@@ -142,7 +142,7 @@ void ModelImportDialog::FlushPendingPreviewTargets(eg::render::IRenderer& render
     for (const eg::render::RenderTargetHandle target : m_pendingDestroyTargets)
         renderer.DestroyRenderTarget(target);
     m_pendingDestroyTargets.clear();
-    WriteStartupLog(L"Model import dialog: deferred preview render target destroyed.");
+    WriteStartupLog("Model import dialog: deferred preview render target destroyed.");
 }
 
 void ModelImportDialog::Close()

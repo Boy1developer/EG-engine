@@ -49,6 +49,22 @@ std::wstring WidenUtf8(const std::string_view text)
     return wide;
 }
 
+// The portable code (bench parsing, panels) works on UTF-8.
+std::string NarrowUtf8(const std::wstring_view text)
+{
+    if (text.empty())
+        return {};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+                                          static_cast<int>(text.size()), nullptr, 0,
+                                          nullptr, nullptr);
+    if (length <= 0)
+        return {};
+    std::string narrow(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        narrow.data(), length, nullptr, nullptr);
+    return narrow;
+}
+
 bool TrySelectRendererBackend(const wchar_t* commandLine,
                               eg::render::BackendKind& backend)
 {
@@ -392,10 +408,10 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCommand)
 {
-    eg::editor::WriteStartupLog(L"Starting EG Engine.");
+    eg::editor::WriteStartupLog("Starting EG Engine.");
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(comResult)) {
-        eg::editor::WriteStartupLog(L"Could not initialize the COM apartment required by file dialogs.");
+        eg::editor::WriteStartupLog("Could not initialize the COM apartment required by file dialogs.");
         MessageBoxW(nullptr, L"Windows could not initialize file-dialog services.",
                     L"EG Engine", MB_ICONERROR | MB_OK);
         return 1;
@@ -408,29 +424,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     eg::editor::BenchOptions benchOptions;
     std::string benchError;
     const eg::editor::BenchParseResult benchResult =
-        eg::editor::ParseBenchOptions(commandLine, benchOptions, benchError);
+        eg::editor::ParseBenchOptions(NarrowUtf8(commandLine), benchOptions, benchError);
     if (benchResult == eg::editor::BenchParseResult::Invalid) {
         OutputDebugStringA(("EG Engine bench: " + benchError + "\n").c_str());
         return 1;
     }
     const bool benchMode = benchResult == eg::editor::BenchParseResult::Valid;
     eg::render::BackendKind selectedBackend = eg::render::BackendKind::DiligentD3D11;
-    eg::editor::WriteStartupLog(L"Opening the renderer picker.");
+    eg::editor::WriteStartupLog("Opening the renderer picker.");
     if (benchMode) {
         // A benchmark run is scripted: never block on the picker dialog.
         (void)TrySelectRendererBackend(commandLine, selectedBackend);
     } else if (!ChooseRendererBackend(commandLine, selectedBackend)) {
-        eg::editor::WriteStartupLog(L"Renderer selection was cancelled or the picker could not open.");
+        eg::editor::WriteStartupLog("Renderer selection was cancelled or the picker could not open.");
         return 0;
     }
     if (!eg::render::IsDiligentBackend(selectedBackend)) {
         // The bgfx renderer arrives in D2; until then the editor keeps Diligent.
-        eg::editor::WriteStartupLog(L"The requested backend is not wired yet; using Diligent Direct3D 11.");
+        eg::editor::WriteStartupLog("The requested backend is not wired yet; using Diligent Direct3D 11.");
         selectedBackend = eg::render::BackendKind::DiligentD3D11;
     }
     eg::editor::WriteStartupLog(selectedBackend == eg::render::BackendKind::DiligentD3D11
-        ? L"Selected Diligent Direct3D 11."
-        : L"Selected Diligent Direct3D 12.");
+        ? "Selected Diligent Direct3D 11."
+        : "Selected Diligent Direct3D 12.");
 
     const wchar_t* className = L"EGEngineEditorWindow";
     WNDCLASSEXW windowClass{};
@@ -443,7 +459,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     windowClass.lpszClassName = className;
     windowClass.hIconSm = windowClass.hIcon;
     if (RegisterClassExW(&windowClass) == 0) {
-        eg::editor::WriteStartupLog(L"Windows could not register the editor window class.");
+        eg::editor::WriteStartupLog("Windows could not register the editor window class.");
         return 1;
     }
 
@@ -454,11 +470,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         windowRect.right - windowRect.left, windowRect.bottom - windowRect.top,
         nullptr, nullptr, instance, nullptr);
     if (window == nullptr) {
-        eg::editor::WriteStartupLog(L"Windows could not create the editor window.");
+        eg::editor::WriteStartupLog("Windows could not create the editor window.");
         UnregisterClassW(className, instance);
         return 1;
     }
-    eg::editor::WriteStartupLog(L"Editor window created.");
+    eg::editor::WriteStartupLog("Editor window created.");
 
     RECT client{};
     GetClientRect(window, &client);
@@ -467,12 +483,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             ? eg::render::DiligentBackend::Direct3D12
             : eg::render::DiligentBackend::Direct3D11);
     g_renderer = &renderer;
-    eg::editor::WriteStartupLog(L"Initializing the Diligent renderer.");
+    eg::editor::WriteStartupLog("Initializing the Diligent renderer.");
     if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
                              static_cast<std::uint32_t>(client.bottom - client.top))) {
         eg::editor::WriteStartupLog(renderer.InitializationError());
-        MessageBoxW(window, renderer.InitializationError(),
-                    L"EG Engine", MB_ICONERROR);
+        const std::wstring initializationError = WidenUtf8(renderer.InitializationError());
+        MessageBoxW(window, initializationError.c_str(), L"EG Engine", MB_ICONERROR);
         g_renderer = nullptr;
         renderer.Shutdown();
         DestroyWindow(window);
@@ -481,7 +497,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     }
     OutputDebugStringA(renderer.ActiveBackend());
     OutputDebugStringA(" initialized successfully.\n");
-    eg::editor::WriteStartupLog(L"Diligent renderer initialized successfully; starting the editor loop.");
+    eg::editor::WriteStartupLog("Diligent renderer initialized successfully; starting the editor loop.");
 
     if (benchMode) {
         // Scripted measurement: render the project scene for the requested

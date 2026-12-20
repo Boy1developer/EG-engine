@@ -8,6 +8,7 @@
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
+#include <eg/platform/ExecutablePath.hpp>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1076,7 +1077,7 @@ public:
     std::uint32_t textureDecodes = 0;
     std::uint32_t evictions = 0;
     bool initialized = false;
-    const wchar_t* initializationError = L"Renderer initialization did not complete.";
+    const char* initializationError = "Renderer initialization did not complete.";
     std::filesystem::path shaderPath;
     std::filesystem::path assetBasePath;
     std::filesystem::file_time_type shaderWriteTime{};
@@ -1101,9 +1102,9 @@ public:
         // working pipeline instead, through the existing caller path).
         if (source.find("EG_SCENE_SHADER_STAMP_V4") == std::string_view::npos) {
             initializationError =
-                L"assets\\shaders\\scene.hlsl does not match this build "
-                L"(stale shader file). Re-extract the full artifact folder, "
-                L"exe and assets together.";
+                "assets\\shaders\\scene.hlsl does not match this build "
+                "(stale shader file). Re-extract the full artifact folder, "
+                "exe and assets together.";
             return false;
         }
         ShaderCreateInfo shaderInfo;
@@ -1114,19 +1115,19 @@ public:
 
         shaderInfo.Desc = ShaderDesc{"EG scene vertex shader", SHADER_TYPE_VERTEX};
         shaderInfo.EntryPoint = "VSMain";
-        eg::editor::WriteStartupLog(L"Renderer: compiling the scene vertex shader.");
+        eg::editor::WriteStartupLog("Renderer: compiling the scene vertex shader.");
         device->CreateShader(shaderInfo, &newVertexShader);
         if (!newVertexShader) {
-            initializationError = L"Diligent could not compile the scene vertex shader.";
+            initializationError = "Diligent could not compile the scene vertex shader.";
             return false;
         }
 
         shaderInfo.Desc = ShaderDesc{"EG scene pixel shader", SHADER_TYPE_PIXEL};
         shaderInfo.EntryPoint = "PSMain";
-        eg::editor::WriteStartupLog(L"Renderer: compiling the scene pixel shader.");
+        eg::editor::WriteStartupLog("Renderer: compiling the scene pixel shader.");
         device->CreateShader(shaderInfo, &newPixelShader);
         if (!newPixelShader) {
-            initializationError = L"Diligent could not compile the scene pixel shader.";
+            initializationError = "Diligent could not compile the scene pixel shader.";
             return false;
         }
 
@@ -1175,7 +1176,7 @@ public:
             defaultNormalTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE),
             defaultWhiteTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE)};
-        eg::editor::WriteStartupLog(L"Renderer: creating the scene pipeline states.");
+        eg::editor::WriteStartupLog("Renderer: creating the scene pipeline states.");
         // One pipeline per (blend mode x cull mode) combination so surface
         // modes switch by swapping pipeline state instead of recompiling.
         constexpr CULL_MODE cullModes[] = {CULL_MODE_BACK, CULL_MODE_FRONT, CULL_MODE_NONE};
@@ -1218,7 +1219,7 @@ public:
                 pipelineInfo.PSODesc.ResourceLayout.Variables = textureVariables;
                 device->CreateGraphicsPipelineState(pipelineInfo, &variant.pipeline);
                 if (!variant.pipeline) {
-                    initializationError = L"Diligent could not create the scene graphics pipeline.";
+                    initializationError = "Diligent could not create the scene graphics pipeline.";
                     return false;
                 }
 
@@ -1229,7 +1230,7 @@ public:
                 IShaderResourceVariable* pixelConstantsVariable =
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "PerObject");
                 if (constantsVariable == nullptr || pixelConstantsVariable == nullptr) {
-                    initializationError = L"The scene pipeline is missing its PerObject binding.";
+                    initializationError = "The scene pipeline is missing its PerObject binding.";
                     return false;
                 }
                 constantsVariable->Set(constants);
@@ -1244,7 +1245,7 @@ public:
                     variant.pipeline->GetStaticVariableByName(SHADER_TYPE_PIXEL, "ShadowSampler");
                 if (materialConstantsVariable == nullptr || frameConstantsVariable == nullptr ||
                     samplerVariable == nullptr) {
-                    initializationError = L"The scene pipeline is missing a PBR constant or sampler binding.";
+                    initializationError = "The scene pipeline is missing a PBR constant or sampler binding.";
                     return false;
                 }
                 materialConstantsVariable->Set(materialConstants);
@@ -1256,7 +1257,7 @@ public:
                     shadowSamplerVariable->Set(shadowSampler);
                 variant.pipeline->CreateShaderResourceBinding(&variant.defaultResources, true);
                 if (!variant.defaultResources) {
-                    initializationError = L"Diligent could not bind the PBR scene resources.";
+                    initializationError = "Diligent could not bind the PBR scene resources.";
                     return false;
                 }
                 for (std::size_t index = 0; index < std::size(textureNames); ++index) {
@@ -1264,13 +1265,13 @@ public:
                         variant.defaultResources->GetVariableByName(
                             SHADER_TYPE_PIXEL, textureNames[index]);
                     if (textureVariable == nullptr || defaultViews[index] == nullptr) {
-                        initializationError = L"The scene pipeline is missing a default PBR texture binding.";
+                        initializationError = "The scene pipeline is missing a default PBR texture binding.";
                         return false;
                     }
                     textureVariable->Set(defaultViews[index]);
                 }
                 if (!BindShadowViews(variant.defaultResources)) {
-                    initializationError = L"The scene pipeline is missing a shadow map binding.";
+                    initializationError = "The scene pipeline is missing a shadow map binding.";
                     return false;
                 }
             }
@@ -1599,11 +1600,11 @@ public:
             device->CreateBuffer(desc, nullptr, &buffer);
             return static_cast<bool>(buffer);
         };
-        eg::editor::WriteStartupLog(L"Renderer: creating PBR constant buffers and default textures.");
+        eg::editor::WriteStartupLog("Renderer: creating PBR constant buffers and default textures.");
         if (!createConstantBuffer("EG per-object constants", sizeof(SceneConstants), constants) ||
             !createConstantBuffer("EG per-material constants", sizeof(MaterialConstants), materialConstants) ||
             !createConstantBuffer("EG per-frame constants", sizeof(FrameConstants), frameConstants)) {
-            initializationError = L"Diligent could not create the PBR constant buffers.";
+            initializationError = "Diligent could not create the PBR constant buffers.";
             return false;
         }
 
@@ -1628,28 +1629,20 @@ public:
                                   TEX_FORMAT_RGBA8_UNORM, defaultWhiteTexture) ||
             !CreateDefaultTexture("EG default black", {0, 0, 0, 255},
                                   TEX_FORMAT_RGBA8_UNORM, defaultBlackTexture)) {
-            initializationError = L"Diligent could not create default PBR material resources.";
+            initializationError = "Diligent could not create default PBR material resources.";
             return false;
         }
         if (!CreateShadowResources()) {
-            initializationError = L"Diligent could not create the shadow resources.";
+            initializationError = "Diligent could not create the shadow resources.";
             return false;
         }
 
-        std::wstring executablePath(32768, L'\0');
-        const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath.data(),
-                                                    static_cast<DWORD>(executablePath.size()));
-        if (pathLength == 0 || pathLength >= executablePath.size()) {
-            initializationError = L"Windows could not locate the editor executable path.";
-            return false;
-        }
-        executablePath.resize(pathLength);
-        shaderPath = std::filesystem::path(executablePath).parent_path() /
-            L"assets" / L"shaders" / L"scene.hlsl";
+        shaderPath = eg::platform::ExecutablePath().parent_path() /
+            "assets" / "shaders" / "scene.hlsl";
         std::string source;
-        eg::editor::WriteStartupLog(L"Renderer: reading assets\\shaders\\scene.hlsl.");
+        eg::editor::WriteStartupLog("Renderer: reading assets\\shaders\\scene.hlsl.");
         if (!ReadShaderSource(source)) {
-            initializationError = L"The scene shader is missing. Keep assets\\shaders\\scene.hlsl beside EGEngine.exe.";
+            initializationError = "The scene shader is missing. Keep assets\\shaders\\scene.hlsl beside EGEngine.exe.";
             return false;
         }
         RefCntAutoPtr<IShader> newVertexShader;
@@ -1666,38 +1659,38 @@ public:
 
         std::vector<Vertex> vertices;
         std::vector<Uint32> indices;
-        eg::editor::WriteStartupLog(L"Renderer: uploading primitive meshes.");
+        eg::editor::WriteStartupLog("Renderer: uploading primitive meshes.");
         BuildCube(vertices, indices);
         if (!CreateMesh(device, vertices, indices, cube)) {
-            initializationError = L"Diligent could not upload the cube mesh.";
+            initializationError = "Diligent could not upload the cube mesh.";
             return false;
         }
         vertices.clear();
         indices.clear();
         BuildCapsule(vertices, indices);
         if (!CreateMesh(device, vertices, indices, capsule)) {
-            initializationError = L"Diligent could not upload the capsule mesh.";
+            initializationError = "Diligent could not upload the capsule mesh.";
             return false;
         }
         vertices.clear();
         indices.clear();
         BuildSphere(vertices, indices);
         if (!CreateMesh(device, vertices, indices, sphere)) {
-            initializationError = L"Diligent could not upload the sphere mesh.";
+            initializationError = "Diligent could not upload the sphere mesh.";
             return false;
         }
         vertices.clear();
         indices.clear();
         BuildPlane(vertices, indices);
         if (!CreateMesh(device, vertices, indices, plane)) {
-            initializationError = L"Diligent could not upload the plane mesh.";
+            initializationError = "Diligent could not upload the plane mesh.";
             return false;
         }
         vertices.clear();
         indices.clear();
         BuildCylinder(vertices, indices);
         if (!CreateMesh(device, vertices, indices, cylinder)) {
-            initializationError = L"Diligent could not upload the cylinder mesh.";
+            initializationError = "Diligent could not upload the cylinder mesh.";
             return false;
         }
         return true;
@@ -1880,49 +1873,49 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
                                   std::uint32_t height)
 {
     Shutdown();
-    m_impl->initializationError = L"Renderer initialization failed before a stage was reported.";
+    m_impl->initializationError = "Renderer initialization failed before a stage was reported.";
     if (window == nullptr || width == 0 || height == 0)
     {
-        m_impl->initializationError = L"The editor window has an invalid size or handle.";
+        m_impl->initializationError = "The editor window has an invalid size or handle.";
         return false;
     }
     m_impl->window = window;
 
     IDeviceContext* immediateContext = nullptr;
     if (m_impl->backend == DiligentBackend::Direct3D12) {
-        eg::editor::WriteStartupLog(L"Renderer: resolving D3D12 device factory.");
+        eg::editor::WriteStartupLog("Renderer: resolving D3D12 device factory.");
         m_impl->factoryD3D12 = GetEngineFactoryD3D12();
         if (m_impl->factoryD3D12 == nullptr) {
-            m_impl->initializationError = L"The Diligent Direct3D 12 factory is unavailable.";
+            m_impl->initializationError = "The Diligent Direct3D 12 factory is unavailable.";
             return false;
         }
         EngineD3D12CreateInfo engineInfo;
-        eg::editor::WriteStartupLog(L"Renderer: creating D3D12 device and context.");
+        eg::editor::WriteStartupLog("Renderer: creating D3D12 device and context.");
         m_impl->factoryD3D12->CreateDeviceAndContextsD3D12(engineInfo, &m_impl->device,
                                                             &immediateContext);
     } else {
-        eg::editor::WriteStartupLog(L"Renderer: resolving D3D11 device factory.");
+        eg::editor::WriteStartupLog("Renderer: resolving D3D11 device factory.");
         m_impl->factoryD3D11 = GetEngineFactoryD3D11();
         if (m_impl->factoryD3D11 == nullptr) {
-            m_impl->initializationError = L"The Diligent Direct3D 11 factory is unavailable.";
+            m_impl->initializationError = "The Diligent Direct3D 11 factory is unavailable.";
             return false;
         }
         EngineD3D11CreateInfo engineInfo;
         engineInfo.GraphicsAPIVersion = {11, 0};
-        eg::editor::WriteStartupLog(L"Renderer: creating D3D11 device and context.");
+        eg::editor::WriteStartupLog("Renderer: creating D3D11 device and context.");
         m_impl->factoryD3D11->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device,
                                                             &immediateContext);
     }
-    eg::editor::WriteStartupLog(L"Renderer: device/context call returned.");
+    eg::editor::WriteStartupLog("Renderer: device/context call returned.");
     m_impl->context.Attach(immediateContext);
     if (!m_impl->device || !m_impl->context) {
-        m_impl->initializationError = L"Diligent could not create the Direct3D device or immediate context. Update the graphics driver and confirm Direct3D 11 is available.";
+        m_impl->initializationError = "Diligent could not create the Direct3D device or immediate context. Update the graphics driver and confirm Direct3D 11 is available.";
         Shutdown();
         return false;
     }
 
     SwapChainDesc swapChainDesc;
-    eg::editor::WriteStartupLog(L"Renderer: creating the swap chain.");
+    eg::editor::WriteStartupLog("Renderer: creating the swap chain.");
     swapChainDesc.Width = width;
     swapChainDesc.Height = height;
     swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
@@ -1936,40 +1929,40 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
             swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
     }
     if (!m_impl->swapChain) {
-        m_impl->initializationError = L"Diligent could not attach a Direct3D swap chain to the editor window.";
+        m_impl->initializationError = "Diligent could not attach a Direct3D swap chain to the editor window.";
         Shutdown();
         return false;
     }
-    eg::editor::WriteStartupLog(L"Renderer: swap chain created.");
+    eg::editor::WriteStartupLog("Renderer: swap chain created.");
     if (!m_impl->CreatePipeline()) {
         Shutdown();
         return false;
     }
-    eg::editor::WriteStartupLog(L"Renderer: scene pipeline and meshes created.");
-    eg::editor::WriteStartupLog(L"Renderer: creating viewport targets.");
+    eg::editor::WriteStartupLog("Renderer: scene pipeline and meshes created.");
+    eg::editor::WriteStartupLog("Renderer: creating viewport targets.");
     if (!m_impl->CreateViewportTargets(width, height)) {
-        m_impl->initializationError = L"Diligent could not create the 3D viewport render targets.";
+        m_impl->initializationError = "Diligent could not create the 3D viewport render targets.";
         Shutdown();
         return false;
     }
-    eg::editor::WriteStartupLog(L"Renderer: viewport targets created.");
+    eg::editor::WriteStartupLog("Renderer: viewport targets created.");
 
     try {
-        eg::editor::WriteStartupLog(L"Renderer: creating Dear ImGui renderer.");
+        eg::editor::WriteStartupLog("Renderer: creating Dear ImGui renderer.");
         m_impl->imgui = Diligent::ImGuiImplWin32::Create(
             Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
             static_cast<HWND>(window));
     } catch (const std::exception&) {
-        m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization threw an exception.";
+        m_impl->initializationError = "Diligent's Dear ImGui renderer initialization threw an exception.";
         Shutdown();
         return false;
     } catch (...) {
-        m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization failed unexpectedly.";
+        m_impl->initializationError = "Diligent's Dear ImGui renderer initialization failed unexpectedly.";
         Shutdown();
         return false;
     }
     if (!m_impl->imgui) {
-        m_impl->initializationError = L"Diligent could not create the Dear ImGui renderer.";
+        m_impl->initializationError = "Diligent could not create the Dear ImGui renderer.";
         Shutdown();
         return false;
     }
@@ -2534,7 +2527,7 @@ const char* DiligentRenderer::ActiveBackend() const
     return DiligentBackendName(m_impl->backend);
 }
 
-const wchar_t* DiligentRenderer::InitializationError() const
+std::string DiligentRenderer::InitializationError() const
 {
     return m_impl->initializationError;
 }

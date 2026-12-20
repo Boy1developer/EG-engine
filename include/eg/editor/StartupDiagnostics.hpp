@@ -1,51 +1,25 @@
 #pragma once
 
-#ifdef _WIN32
-#include <windows.h>
-
-// windows.h maps LoadImage to LoadImageA/W, which collides with eg::LoadImage
-// in translation units that include this header.
-#ifdef LoadImage
-#undef LoadImage
-#endif
-
-#include <cwchar>
-#include <iterator>
-#include <string>
-#endif
+#include <filesystem>
+#include <fstream>
+#include <string_view>
 
 namespace eg::editor {
 
-#ifdef _WIN32
-inline void WriteStartupLog(const wchar_t* message)
+// Appends one UTF-8 line to EGEngine-startup.log in the system temp
+// directory. Diagnostics must keep working when the editor dies early, so
+// every failure to open or write the log is silently ignored.
+inline void WriteStartupLog(const std::string_view message)
 {
-    wchar_t tempPath[32768]{};
-    const DWORD length = GetTempPathW(static_cast<DWORD>(std::size(tempPath)), tempPath);
-    if (length == 0 || length >= std::size(tempPath))
+    std::error_code error;
+    const std::filesystem::path logPath =
+        std::filesystem::temp_directory_path(error) / "EGEngine-startup.log";
+    if (error)
         return;
-    std::wstring logPath(tempPath, length);
-    logPath += L"EGEngine-startup.log";
-    HANDLE file = CreateFileW(logPath.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
-                              FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
+    std::ofstream stream(logPath, std::ios::binary | std::ios::app);
+    if (!stream)
         return;
-
-    LARGE_INTEGER size{};
-    if (GetFileSizeEx(file, &size) && size.QuadPart == 0) {
-        constexpr wchar_t byteOrderMark = 0xFEFF;
-        DWORD written = 0;
-        WriteFile(file, &byteOrderMark, sizeof(byteOrderMark), &written, nullptr);
-    }
-    DWORD written = 0;
-    WriteFile(file, message, static_cast<DWORD>(std::wcslen(message) * sizeof(wchar_t)),
-              &written, nullptr);
-    constexpr wchar_t newline[] = L"\r\n";
-    WriteFile(file, newline, sizeof(newline) - sizeof(wchar_t), &written, nullptr);
-    CloseHandle(file);
+    stream << message << '\n';
 }
-#else
-// B1 shim: the portable std::filesystem diagnostics replace this in B5.
-inline void WriteStartupLog(const wchar_t*) {}
-#endif
 
 } // namespace eg::editor
