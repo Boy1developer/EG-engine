@@ -85,7 +85,8 @@ bool EditorApp::HasPendingFileDialog() const
 }
 
 int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& renderer,
-                  const EditorRunOptions& options)
+                  const EditorRunOptions& options,
+                  const std::function<void()>& platformUiFrame)
 {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -97,6 +98,7 @@ int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& rend
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     EditorApp app;
+    int renderedFrames = 0;
     while (!platform.ShouldClose()) {
         platform.PumpEvents();
         const eg::platform::PlatformEvents& events = platform.Events();
@@ -105,6 +107,8 @@ int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& rend
             continue;
         }
 
+        if (platformUiFrame)
+            platformUiFrame();
         EditorFrameInput input;
         input.rawMouseDeltaX = static_cast<float>(events.rawDeltaX);
         input.rawMouseDeltaY = static_cast<float>(events.rawDeltaY);
@@ -126,6 +130,9 @@ int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& rend
         platform.SetCursorMode(events.focused ? app.WantedCursorMode()
                                               : eg::CursorMode::Normal);
         renderer.EndFrame();
+        ++renderedFrames;
+        if (options.maxFrames > 0 && renderedFrames >= options.maxFrames)
+            platform.RequestClose();
     }
     platform.SetCursorMode(eg::CursorMode::Normal);
     return 0;

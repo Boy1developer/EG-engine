@@ -8,6 +8,7 @@
 #include <eg/render/IRenderer.hpp>
 
 #include <cstdint>
+#include <functional>
 
 namespace eg::editor {
 
@@ -47,12 +48,18 @@ void ApplyEditorTheme();
 struct EditorRunOptions {
     bool benchMode = false;
     BenchOptions benchOptions;
+    // Exits after this many rendered frames (0 = run until the window
+    // closes). The CI smoke run uses a small number.
+    int maxFrames = 0;
 };
 
 // Portable editor loop over a platform window and a renderer. Used by the
 // bgfx editor path once it exists; the Windows/Diligent entry keeps its
-// Win32 message loop until the swap. Returns the process exit code.
+// Win32 message loop until the swap. platformUiFrame runs the ImGui
+// platform backend's frame (the backend belongs to the caller); it may be
+// empty. Returns the process exit code.
 int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& renderer,
-                  const EditorRunOptions& options);
+                  const EditorRunOptions& options,
+                  const std::function<void()>& platformUiFrame = {});
 
 } // namespace eg::editor

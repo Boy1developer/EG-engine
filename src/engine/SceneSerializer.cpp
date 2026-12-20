@@ -1974,17 +1974,9 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
             return false;
         }
     }
-#ifdef _WIN32
-    if (MoveFileExW(temporary.c_str(), path.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-        const DWORD code = GetLastError();
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        SetError(error, "Could not replace the scene file (Windows error " +
-                            std::to_string(code) + ").");
-        return false;
-    }
-#else
+    // std::filesystem::rename replaces an existing destination on both
+    // platforms (MSVC maps it to MoveFileExW with MOVEFILE_REPLACE_EXISTING),
+    // so the scene is swapped in atomically without Win32 calls here.
     std::error_code renameError;
     std::filesystem::rename(temporary, path, renameError);
     if (renameError) {
@@ -1993,7 +1985,6 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
         SetError(error, "Could not replace the scene file: " + renameError.message());
         return false;
     }
-#endif
     if (error != nullptr) error->clear();
     return true;
 }

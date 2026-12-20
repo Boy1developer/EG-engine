@@ -314,7 +314,31 @@ target_link_libraries(eg_ui_glfw PUBLIC eg_imgui eg_platform)
 # The ImGui backend must not pull in the OpenGL headers: the platform runs
 # GLFW_NO_API and the renderer owns the graphics API.
 target_compile_definitions(eg_ui_glfw PRIVATE GLFW_INCLUDE_NONE)
+target_include_directories(eg_ui_glfw PUBLIC ${imgui_SOURCE_DIR}/backends)
 eg_engine_enable_strict_warnings(eg_ui_glfw)
+
+# Renderer that draws nothing, for GPU-less CI runs and the Linux smoke test.
+add_library(eg_renderer_null STATIC
+    src/render/NullRenderer.cpp
+)
+target_include_directories(eg_renderer_null PUBLIC include)
+target_link_libraries(eg_renderer_null PUBLIC eg_renderer_interface eg_imgui)
+eg_engine_enable_strict_warnings(eg_renderer_null)
+
+if(NOT WIN32)
+    # Linux editor: GLFW + ImGui + NullRenderer. The bgfx renderer replaces
+    # the null one in D2/D12.
+    add_executable(eg_engine_editor
+        src/platform/linux/EditorMain.cpp
+    )
+    target_link_libraries(eg_engine_editor PRIVATE
+        eg_editor_panels
+        eg_ui_glfw
+        eg_renderer_null
+    )
+    eg_engine_enable_strict_warnings(eg_engine_editor)
+    set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+endif()
 
 if(BUILD_TESTING)
     add_executable(eg_engine_platform_tests tests/PlatformTests.cpp)
