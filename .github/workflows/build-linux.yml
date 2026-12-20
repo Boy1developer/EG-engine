@@ -36,7 +36,7 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
 
       - name: Build engine and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests eg_engine_bench_scene_tests --parallel
 
       - name: Run smoke tests
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
@@ -70,4 +70,14 @@ jobs:
 
       - name: Run under UndefinedBehaviorSanitizer
         run: ctest --test-dir build-ubsan --output-on-failure -R "eg_engine_(event|math_safety|material_property)_tests"
+
+  bench-script-check:
+    name: Bench comparison self-test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Run bench_compare self-test
+        run: python3 scripts/bench_compare.py --self-test
 

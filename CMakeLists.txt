@@ -155,6 +155,16 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_material_property_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_material_property_tests)
     add_test(NAME eg_engine_material_property_tests COMMAND eg_engine_material_property_tests)
+
+    add_executable(eg_engine_bench_scene_tests
+        tests/BenchSceneTests.cpp
+    )
+    target_link_libraries(eg_engine_bench_scene_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_bench_scene_tests PRIVATE include)
+    target_compile_definitions(eg_engine_bench_scene_tests PRIVATE
+        EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
+    eg_engine_enable_strict_warnings(eg_engine_bench_scene_tests)
+    add_test(NAME eg_engine_bench_scene_tests COMMAND eg_engine_bench_scene_tests)
 endif()
 
 include(FetchContent)

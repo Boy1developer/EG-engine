@@ -1,0 +1,12 @@
+{
+  "format": "egproject",
+  "formatVersion": 2,
+  "name": "S1",
+  "activeScene": 0,
+  "scenes": [
+    {
+      "name": "Scene 1",
+      "document": "{\"format\":\"eg-engine-scene\",\"version\":11,\"objects\":[],\"templates\":[],\"hemisphereLights\":[]}"
+    }
+  ]
+}
