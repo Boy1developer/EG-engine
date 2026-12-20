@@ -137,6 +137,7 @@ AGPL-3.0.
 ### scripts
 
 - `scripts/build.ps1` - the local Windows build helper (configure + build + test).
+- `scripts/bench_compare.py` - compares a `--bench` measurement JSON against the baseline and the hard frame-time targets (PASS/FAIL); `--self-test` runs on synthetic data for CI.
 
 ### tests
 
@@ -342,12 +343,15 @@ The baseline is produced by the owner with `--bench` on the reference machine
 | 5 | X11 forced on Linux first (XWayland) | native Wayland needs `wl_egl_window`; separate later stage | planned B2 |
 | 6 | bgfx runs single-threaded (`renderFrame()` before `init`) | the editor owns one render thread; simpler lifetime | planned D2 |
 | 7 | No new third-party GitHub action in A1 | keep the action pinning surface small | A1 |
+| 8 | Nothing merges into `main` until the renderer swap is complete (owner, 2026-12-20) | the owner wants one final merge when Diligent is gone; branches stack instead | A2 |
+| 9 | Bench measurement JSON: `scene`, `backend`, `vsync`, `frames`, `warmupFrames`, `frameTimeMs{p50,p95,p99,max}`, `framesOverDoubleMedian`, `drawCalls` | one schema shared by `--bench` and `bench_compare.py` | A2 |
 
 ## Step Log
 
 | Step | Branch | Commit | Date | CI |
 | --- | --- | --- | --- | --- |
-| A1 | `chore/app-structure` | this commit | 2026-12-20 | dispatched on push |
+| A1 | `chore/app-structure` | 2b10950 | 2026-12-20 | green: Linux Release/Debug/UBSan + structure check (run 50664172737), Windows Release/Debug + structure check (run 50664172727) |
+| A2 | `feat/bgfx` | in progress | 2026-12-20 | - |
 
 A step's row is completed with its final hash and gate result by the next
 step's commit (or an amend while the step is still unmerged).

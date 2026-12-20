@@ -62,6 +62,9 @@ public:
     virtual void Resize(std::uint32_t width, std::uint32_t height) = 0;
     virtual void ResizeViewport(std::uint32_t width, std::uint32_t height) = 0;
     virtual void BeginFrame() = 0;
+    // Swap chain sync interval: true presents with vsync (the editor), false
+    // runs unthrottled for frame-time measurements.
+    virtual void SetVSync(bool enabled) = 0;
     virtual void RenderScene(const eg::Scene& scene,
                              const eg::editor::EditorCamera& camera) = 0;
     // Renders to an offscreen target created with CreateRenderTarget (or to

@@ -10,7 +10,13 @@ namespace eg::editor {
 
 struct FrameTimeSummary {
     double averageMilliseconds = 0.0;
+    double p50Milliseconds = 0.0;
     double p95Milliseconds = 0.0;
+    double p99Milliseconds = 0.0;
+    double maxMilliseconds = 0.0;
+    // Frames slower than twice the median: the hitch count the frame budget
+    // forbids after the warm-up.
+    std::size_t framesOverDoubleMedian = 0;
     std::size_t sampleCount = 0;
 };
 
@@ -37,9 +43,19 @@ public:
         double sum = 0.0;
         for (double sample : sorted) sum += sample;
         std::sort(sorted.begin(), sorted.end());
-        const std::size_t percentile = (sorted.size() * 95 + 99) / 100 - 1;
+        // Same ceiling percentile as the original p95 formula.
+        const auto percentileAt = [&sorted](const std::size_t percent) {
+            return sorted[(sorted.size() * percent + 99) / 100 - 1];
+        };
+        const double median = percentileAt(50);
         result.averageMilliseconds = sum / static_cast<double>(sorted.size());
-        result.p95Milliseconds = sorted[percentile];
+        result.p50Milliseconds = median;
+        result.p95Milliseconds = percentileAt(95);
+        result.p99Milliseconds = percentileAt(99);
+        result.maxMilliseconds = sorted.back();
+        for (double sample : sorted) {
+            if (sample > median * 2.0) ++result.framesOverDoubleMedian;
+        }
         return result;
     }
 

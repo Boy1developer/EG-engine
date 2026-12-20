@@ -1067,6 +1067,8 @@ public:
     Uint32 height = 0;
     Uint32 windowWidth = 0;
     Uint32 windowHeight = 0;
+    // Swap chain sync interval: 1 presents with vsync, 0 measures throughput.
+    bool vsync = true;
     Uint32 drawCalls = 0;
     std::uint32_t bindingCreations = 0;
     std::uint32_t bindingHits = 0;
@@ -2424,6 +2426,11 @@ NativeTextureViewHandle DiligentRenderer::TextureView(const TextureHandle textur
     return m_impl->TextureView(texture);
 }
 
+void DiligentRenderer::SetVSync(const bool enabled)
+{
+    m_impl->vsync = enabled;
+}
+
 void DiligentRenderer::BeginUiFrame()
 {
     if (!m_impl->initialized || !m_impl->imgui)
@@ -2461,7 +2468,7 @@ void DiligentRenderer::EndFrame()
                                        RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     if (m_impl->imgui)
         m_impl->imgui->Render(m_impl->context);
-    m_impl->swapChain->Present(1);
+    m_impl->swapChain->Present(m_impl->vsync ? 1 : 0);
 }
 
 void DiligentRenderer::Shutdown()
