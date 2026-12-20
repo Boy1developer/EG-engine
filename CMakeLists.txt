@@ -275,10 +275,49 @@ if(BUILD_TESTING)
         target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
     endif()
 endif()
-# Platform abstraction: the GLFW implementation lands in B2.
-add_library(eg_platform INTERFACE)
-target_include_directories(eg_platform INTERFACE include)
-target_link_libraries(eg_platform INTERFACE eg_engine_core)
+# Platform abstraction: GLFW behind IPlatform. X11 only on Linux for now
+# (it also runs under XWayland); native Wayland is a separate later step.
+FetchContent_Declare(
+    glfw
+    GIT_REPOSITORY https://github.com/glfw/glfw.git
+    GIT_TAG 3.4
+    GIT_SHALLOW TRUE
+)
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "Do not build GLFW docs" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "Do not build GLFW tests" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "Do not build GLFW examples" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "Do not install GLFW" FORCE)
+if(NOT WIN32)
+    set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "X11 only for now" FORCE)
+    set(GLFW_BUILD_X11 ON CACHE BOOL "X11 only for now" FORCE)
+endif()
+FetchContent_MakeAvailable(glfw)
+
+add_library(eg_platform STATIC
+    src/platform/GlfwPlatform.cpp
+)
+target_include_directories(eg_platform PUBLIC include)
+target_link_libraries(eg_platform PUBLIC eg_engine_core glfw)
+eg_engine_enable_strict_warnings(eg_platform)
+
+# ImGui's GLFW backend lives in its own target so eg_platform stays free of
+# UI dependencies.
+add_library(eg_ui_glfw STATIC
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+)
+target_link_libraries(eg_ui_glfw PUBLIC eg_imgui eg_platform)
+# The ImGui backend must not pull in the OpenGL headers: the platform runs
+# GLFW_NO_API and the renderer owns the graphics API.
+target_compile_definitions(eg_ui_glfw PRIVATE GLFW_INCLUDE_NONE)
+eg_engine_enable_strict_warnings(eg_ui_glfw)
+
+if(BUILD_TESTING)
+    add_executable(eg_engine_platform_tests tests/PlatformTests.cpp)
+    target_link_libraries(eg_engine_platform_tests PRIVATE eg_platform)
+    target_include_directories(eg_engine_platform_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_platform_tests)
+    add_test(NAME eg_engine_platform_tests COMMAND eg_engine_platform_tests)
+endif()
 
 # The editor panels are portable UI code: they build on every platform, and
 # the Win32 pieces are behind _WIN32 shims until B4/B5 port them.

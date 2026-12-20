@@ -32,14 +32,17 @@ jobs:
           path: build/_deps
           key: ${{ runner.os }}-cmake-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
 
+      - name: Install X11 and Xvfb packages
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev xvfb xauth
+
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
 
       - name: Build engine and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_editor_panels eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests eg_engine_bench_scene_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests eg_engine_bench_scene_tests --parallel
 
       - name: Run smoke tests
-        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
+        run: xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
 
       - name: Upload test binary artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -61,6 +64,9 @@ jobs:
         with:
           path: build-ubsan/_deps
           key: ${{ runner.os }}-cmake-fetchcontent-ubsan-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Install X11 packages
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 
       - name: Configure CMake
         run: cmake -S . -B build-ubsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=undefined,float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all -O1"
