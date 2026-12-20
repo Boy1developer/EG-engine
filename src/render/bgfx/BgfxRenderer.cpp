@@ -62,11 +62,15 @@ bool BgfxRenderer::Initialize(const eg::platform::NativeWindow& window,
     init.type = ToRendererType(m_backend);
     if (init.type == bgfx::RendererType::Count)
         init.type = DefaultRendererType();
-    init.resolution.width = width;
-    init.resolution.height = height;
-    init.resolution.reset = ResetFlags();
-    init.platformData.nwh = window.window;
-    init.platformData.ndt = window.display;
+    // The renderer creates its own device/context.
+    init.platformData.context = nullptr;
+    init.platformData.queue = nullptr;
+    init.platformData.type = bgfx::NativeWindowHandleType::Default;
+    init.swapChain.nwh = window.window;
+    init.swapChain.ndt = window.display;
+    init.swapChain.width = width;
+    init.swapChain.height = height;
+    init.reset = ResetFlags();
     if (!bgfx::init(init)) {
         m_error = "bgfx could not initialize the requested graphics backend.";
         return false;
@@ -88,7 +92,10 @@ void BgfxRenderer::Resize(const std::uint32_t width, const std::uint32_t height)
         return;
     m_width = width;
     m_height = height;
-    bgfx::reset(width, height, ResetFlags());
+    bgfx::SwapChain chain;
+    chain.width = width;
+    chain.height = height;
+    bgfx::reset(ResetFlags(), &chain);
     bgfx::setViewRect(kMainView, 0, 0, static_cast<std::uint16_t>(width),
                       static_cast<std::uint16_t>(height));
 }
@@ -109,7 +116,7 @@ void BgfxRenderer::SetVSync(const bool enabled)
 {
     m_vsync = enabled;
     if (m_initialized)
-        bgfx::reset(m_width, m_height, ResetFlags());
+        bgfx::reset(ResetFlags());
 }
 
 void BgfxRenderer::RenderScene(const eg::Scene& scene,
