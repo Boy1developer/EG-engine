@@ -1,0 +1,45 @@
+name: bgfx feasibility spike
+
+# Manual only: builds bgfx's shader compiler and compiles the probe shaders
+# for every profile the runner can build. Not part of the regular checks.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shaders:
+    name: Probe shaders (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Install OpenGL headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl-dev libx11-dev
+
+      - name: Cache bgfx sources
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: spikes/bgfx_feasibility/build/_deps/*-src
+          key: ${{ runner.os }}-bgfx-spike-bde764c
+
+      - name: Configure
+        run: cmake -S spikes/bgfx_feasibility -B spikes/bgfx_feasibility/build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile probe shaders
+        run: cmake --build spikes/bgfx_feasibility/build --config Release --target verify_shaders --parallel
+
+      - name: Upload compiled shaders
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: bgfx-spike-shaders-${{ runner.os }}
+          path: spikes/bgfx_feasibility/build/shader_out/
+          if-no-files-found: error
+          retention-days: 14
