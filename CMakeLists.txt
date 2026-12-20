@@ -269,6 +269,7 @@ if(WIN32)
 FetchContent_MakeAvailable(DiligentEngine)
 
 add_library(eg_editor_panels STATIC
+    src/editor/BenchMode.cpp
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp

@@ -3,6 +3,7 @@
 
 #include <imgui.h>
 
+#include <eg/editor/BenchMode.hpp>
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/MouseCode.hpp>
@@ -404,9 +405,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     };
     [[maybe_unused]] const ComApartmentGuard comApartmentGuard{};
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    eg::editor::BenchOptions benchOptions;
+    std::string benchError;
+    const eg::editor::BenchParseResult benchResult =
+        eg::editor::ParseBenchOptions(commandLine, benchOptions, benchError);
+    if (benchResult == eg::editor::BenchParseResult::Invalid) {
+        OutputDebugStringA(("EG Engine bench: " + benchError + "\n").c_str());
+        return 1;
+    }
+    const bool benchMode = benchResult == eg::editor::BenchParseResult::Valid;
     eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
     eg::editor::WriteStartupLog(L"Opening the renderer picker.");
-    if (!ChooseRendererBackend(commandLine, selectedBackend)) {
+    if (benchMode) {
+        // A benchmark run is scripted: never block on the picker dialog.
+        (void)TrySelectRendererBackend(commandLine, selectedBackend);
+    } else if (!ChooseRendererBackend(commandLine, selectedBackend)) {
         eg::editor::WriteStartupLog(L"Renderer selection was cancelled or the picker could not open.");
         return 0;
     }
@@ -461,6 +474,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     OutputDebugStringA(renderer.ActiveBackend());
     OutputDebugStringA(" initialized successfully.\n");
     eg::editor::WriteStartupLog(L"Diligent renderer initialized successfully; starting the editor loop.");
+
+    if (benchMode) {
+        // Scripted measurement: render the project scene for the requested
+        // frames and exit with the bench result. No UI, no interactive loop.
+        const int benchExitCode =
+            client.right > client.left && client.bottom > client.top
+            ? eg::editor::RunBench(benchOptions, renderer,
+                                   static_cast<std::uint32_t>(client.right - client.left),
+                                   static_cast<std::uint32_t>(client.bottom - client.top))
+            : 1;
+        g_renderer = nullptr;
+        renderer.Shutdown();
+        DestroyWindow(window);
+        UnregisterClass(className, instance);
+        return benchExitCode;
+    }
 
     ApplyEditorTheme();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
