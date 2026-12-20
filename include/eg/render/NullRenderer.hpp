@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/render/IRenderer.hpp>
+#include <eg/render/IUiBackend.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -13,14 +14,19 @@ namespace eg::render {
 // Renderer that draws nothing: it validates the editor on platforms and CI
 // jobs without a GPU (the ImGui frame protocol is still driven, the draw
 // data is discarded) and returns placeholder handles.
-class NullRenderer final : public IRenderer {
+class NullRenderer final : public IRenderer, public IUiBackend {
 public:
-    bool Initialize(NativeWindowHandle window, std::uint32_t width,
+    bool Initialize(const eg::platform::NativeWindow& window, std::uint32_t width,
                     std::uint32_t height) override;
     void Resize(std::uint32_t width, std::uint32_t height) override;
     void ResizeViewport(std::uint32_t width, std::uint32_t height) override;
     void BeginFrame() override;
-    void BeginUiFrame() override;
+    void NewUiFrame(std::uint32_t width, std::uint32_t height) override;
+    void RenderUi() override;
+    void* TextureIdFor(TextureHandle texture) override;
+    bool HandleWindowMessage(const eg::platform::NativeWindow& window,
+                             std::uint32_t message, std::uintptr_t wParam,
+                             std::intptr_t lParam, std::intptr_t& result) override;
     void SetVSync(bool enabled) override;
     void RenderScene(const eg::Scene& scene,
                      const eg::editor::EditorCamera& camera) override;
@@ -50,6 +56,7 @@ public:
     ViewportTextureHandle ViewportTexture() const override;
     const char* ActiveBackend() const override;
     RendererStats Stats() const override;
+    std::string InitializationError() const override;
 
 private:
     std::uint32_t m_width = 0;

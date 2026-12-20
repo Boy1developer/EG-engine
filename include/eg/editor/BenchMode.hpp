@@ -1,10 +1,12 @@
 #pragma once
 
 #include <eg/render/IRenderer.hpp>
+#include <eg/render/IUiBackend.hpp>
 
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <string_view>
 
 namespace eg::editor {
@@ -33,8 +35,10 @@ BenchParseResult ParseBenchOptions(std::string_view commandLine, BenchOptions& o
 
 // Runs the benchmark: loads the project's active scene, moves the camera
 // along the path (or a default orbit), renders `warmupFrames + frames`
-// frames and writes the measurement JSON. Returns the process exit code.
+// frames and writes the measurement JSON. ui (optional) keeps the ImGui
+// frame protocol valid while the renderer presents. Returns the process
+// exit code.
 int RunBench(const BenchOptions& options, eg::render::IRenderer& renderer,
-             std::uint32_t width, std::uint32_t height);
+             eg::render::IUiBackend* ui, std::uint32_t width, std::uint32_t height);
 
 } // namespace eg::editor

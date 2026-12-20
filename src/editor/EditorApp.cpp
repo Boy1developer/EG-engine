@@ -85,14 +85,14 @@ bool EditorApp::HasPendingFileDialog() const
 }
 
 int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& renderer,
-                  const EditorRunOptions& options,
+                  eg::render::IUiBackend& ui, const EditorRunOptions& options,
                   const std::function<void()>& platformUiFrame)
 {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     platform.GetFramebufferSize(width, height);
     if (options.benchMode)
-        return RunBench(options.benchOptions, renderer, width, height);
+        return RunBench(options.benchOptions, renderer, &ui, width, height);
 
     ApplyEditorTheme();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -123,8 +123,9 @@ int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& rend
         app.ProcessActions(reinterpret_cast<std::uintptr_t>(platform.Handle().window),
                            renderer);
         renderer.BeginFrame();
-        renderer.BeginUiFrame();
+        ui.NewUiFrame(events.framebufferWidth, events.framebufferHeight);
         app.DrawUi(renderer);
+        ui.RenderUi();
         if (app.Panels().ConsumeWindowTitleChanged())
             platform.SetWindowTitle(app.Panels().WindowTitle());
         platform.SetCursorMode(events.focused ? app.WantedCursorMode()

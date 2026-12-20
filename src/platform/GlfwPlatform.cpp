@@ -50,7 +50,6 @@ public:
             Shutdown();
             return false;
         }
-        glfwSetWindowUserPointer(m_window, this);
         glfwSetKeyCallback(m_window, &GlfwPlatform::KeyCallback);
         glfwSetCharCallback(m_window, &GlfwPlatform::CharCallback);
         glfwSetMouseButtonCallback(m_window, &GlfwPlatform::MouseButtonCallback);
@@ -118,6 +117,8 @@ public:
     }
 
     float ContentScale() const override { return m_events.contentScale; }
+
+    void* BackendWindow() const override { return m_window; }
 
     NativeWindow Handle() const override
     {
@@ -221,7 +222,7 @@ private:
     {
         (void)scancode;
         (void)mods;
-        auto* self = static_cast<GlfwPlatform*>(glfwGetWindowUserPointer(window));
+        GlfwPlatform* self = g_current;
         if (self == nullptr)
             return;
         ++self->m_events.keyEvents;
@@ -232,7 +233,7 @@ private:
     static void CharCallback(GLFWwindow* window, unsigned int codepoint)
     {
         (void)codepoint;
-        auto* self = static_cast<GlfwPlatform*>(glfwGetWindowUserPointer(window));
+        GlfwPlatform* self = g_current;
         if (self != nullptr)
             ++self->m_events.charEvents;
     }
@@ -240,7 +241,7 @@ private:
     static void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods)
     {
         (void)mods;
-        auto* self = static_cast<GlfwPlatform*>(glfwGetWindowUserPointer(window));
+        GlfwPlatform* self = g_current;
         if (self == nullptr)
             return;
         ++self->m_events.mouseButtonEvents;
@@ -250,7 +251,7 @@ private:
 
     static void CursorPosCallback(GLFWwindow* window, double x, double y)
     {
-        auto* self = static_cast<GlfwPlatform*>(glfwGetWindowUserPointer(window));
+        GlfwPlatform* self = g_current;
         if (self == nullptr)
             return;
         if (self->m_cursorMode == eg::CursorMode::Locked) {
@@ -262,7 +263,7 @@ private:
 
     static void ScrollCallback(GLFWwindow* window, double x, double y)
     {
-        auto* self = static_cast<GlfwPlatform*>(glfwGetWindowUserPointer(window));
+        GlfwPlatform* self = g_current;
         if (self == nullptr)
             return;
         self->m_pendingScrollX += x;

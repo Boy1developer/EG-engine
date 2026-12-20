@@ -6,6 +6,7 @@
 #include <eg/engine/Scene.hpp>
 #include <eg/platform/IPlatform.hpp>
 #include <eg/render/IRenderer.hpp>
+#include <eg/render/IUiBackend.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -59,7 +60,7 @@ struct EditorRunOptions {
 // platform backend's frame (the backend belongs to the caller); it may be
 // empty. Returns the process exit code.
 int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& renderer,
-                  const EditorRunOptions& options,
+                  eg::render::IUiBackend& ui, const EditorRunOptions& options,
                   const std::function<void()>& platformUiFrame = {});
 
 } // namespace eg::editor

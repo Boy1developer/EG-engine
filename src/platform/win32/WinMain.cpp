@@ -323,7 +323,9 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
 
     if (g_renderer != nullptr) {
         std::intptr_t result = 0;
-        if (g_renderer->HandleWindowMessage(window, message, wParam, lParam, result))
+        const eg::platform::NativeWindow nativeWindow{
+            eg::platform::NativeWindowType::Win32, nullptr, window};
+        if (g_renderer->HandleWindowMessage(nativeWindow, message, wParam, lParam, result))
             return static_cast<LRESULT>(result);
     }
 
@@ -484,8 +486,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
             : eg::render::DiligentBackend::Direct3D11);
     g_renderer = &renderer;
     eg::editor::WriteStartupLog("Initializing the Diligent renderer.");
-    if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
-                             static_cast<std::uint32_t>(client.bottom - client.top))) {
+    if (!renderer.Initialize(
+            eg::platform::NativeWindow{eg::platform::NativeWindowType::Win32, nullptr, window},
+            static_cast<std::uint32_t>(client.right - client.left),
+            static_cast<std::uint32_t>(client.bottom - client.top))) {
         eg::editor::WriteStartupLog(renderer.InitializationError());
         const std::wstring initializationError = WidenUtf8(renderer.InitializationError());
         MessageBoxW(window, initializationError.c_str(), L"EG Engine", MB_ICONERROR);
@@ -504,7 +508,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         // frames and exit with the bench result. No UI, no interactive loop.
         const int benchExitCode =
             client.right > client.left && client.bottom > client.top
-            ? eg::editor::RunBench(benchOptions, renderer,
+            ? eg::editor::RunBench(benchOptions, renderer, &renderer,
                                    static_cast<std::uint32_t>(client.right - client.left),
                                    static_cast<std::uint32_t>(client.bottom - client.top))
             : 1;
@@ -560,9 +564,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         if (app.HasPendingFileDialog())
             ApplyCursorMode(window, eg::CursorMode::Normal);
         app.ProcessActions(reinterpret_cast<std::uintptr_t>(window), renderer);
+        RECT frameClient{};
+        GetClientRect(window, &frameClient);
         renderer.BeginFrame();
-        renderer.BeginUiFrame();
+        renderer.NewUiFrame(static_cast<std::uint32_t>(frameClient.right - frameClient.left),
+                            static_cast<std::uint32_t>(frameClient.bottom - frameClient.top));
         app.DrawUi(renderer);
+        renderer.RenderUi();
         if (app.Panels().ConsumeWindowTitleChanged())
             SetWindowTextW(window, WidenUtf8(app.Panels().WindowTitle()).c_str());
         ApplyCursorMode(window, g_windowFocused ? app.WantedCursorMode()

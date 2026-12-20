@@ -165,6 +165,12 @@ if(BUILD_TESTING)
         EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_bench_scene_tests)
     add_test(NAME eg_engine_bench_scene_tests COMMAND eg_engine_bench_scene_tests)
+
+    add_executable(eg_engine_renderer_guard_tests tests/RendererGuardTests.cpp)
+    target_link_libraries(eg_engine_renderer_guard_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_renderer_guard_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
+    add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
 endif()
 
 include(FetchContent)
@@ -325,6 +331,18 @@ target_include_directories(eg_renderer_null PUBLIC include)
 target_link_libraries(eg_renderer_null PUBLIC eg_renderer_interface eg_imgui)
 eg_engine_enable_strict_warnings(eg_renderer_null)
 
+add_library(eg_renderer_factory STATIC
+    src/render/RendererFactory.cpp
+)
+target_include_directories(eg_renderer_factory PUBLIC include)
+target_link_libraries(eg_renderer_factory PUBLIC eg_renderer_interface)
+target_link_libraries(eg_renderer_factory PRIVATE eg_renderer_null)
+if(WIN32)
+    target_compile_definitions(eg_renderer_factory PRIVATE EG_ENGINE_HAS_DILIGENT=1)
+    target_link_libraries(eg_renderer_factory PRIVATE eg_diligent_renderer)
+endif()
+eg_engine_enable_strict_warnings(eg_renderer_factory)
+
 if(NOT WIN32)
     # Linux editor: GLFW + ImGui + NullRenderer. The bgfx renderer replaces
     # the null one in D2/D12.
@@ -370,11 +388,13 @@ target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_platform eg_imgu
 eg_engine_enable_strict_warnings(eg_editor_panels)
 if(NOT WIN32)
     # DirectXMath includes <sal.h>, which only the Windows SDK provides.
-    target_include_directories(eg_editor_panels PRIVATE
+    # PUBLIC: the panels' public headers include DirectXMath, so every
+    # consumer (the editor executable) needs the same setup.
+    target_include_directories(eg_editor_panels PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
     # Its SSE intrinsics path produces wrong matrix results under GCC,
     # so the portable build uses the scalar reference path.
-    target_compile_definitions(eg_editor_panels PRIVATE _XM_NO_INTRINSICS_)
+    target_compile_definitions(eg_editor_panels PUBLIC _XM_NO_INTRINSICS_)
 endif()
 
 if(NOT WIN32)
@@ -408,6 +428,7 @@ target_link_libraries(eg_diligent_renderer
     PUBLIC eg_renderer_interface
     PRIVATE
         eg_platform
+        eg_imgui
         Diligent-GraphicsEngineD3D11-static
         Diligent-GraphicsEngineD3D12-static
         Diligent-Imgui
@@ -471,18 +492,6 @@ foreach(required_link IN ITEMS
         message(FATAL_ERROR "The Diligent renderer is missing required link '${required_link}'.")
     endif()
 endforeach()
-
-get_target_property(editor_links eg_engine_editor LINK_LIBRARIES)
-if(NOT "eg_diligent_renderer" IN_LIST editor_links)
-    message(FATAL_ERROR "The Windows editor must link the sole Diligent renderer.")
-endif()
-
-if(BUILD_TESTING)
-    add_executable(eg_engine_renderer_guard_tests tests/RendererGuardTests.cpp)
-    target_include_directories(eg_engine_renderer_guard_tests PRIVATE include)
-    eg_engine_enable_strict_warnings(eg_engine_renderer_guard_tests)
-    add_test(NAME eg_engine_renderer_guard_tests COMMAND eg_engine_renderer_guard_tests)
-endif()
 
 if(NOT EG_ENGINE_SHADER_FILES)
     message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")

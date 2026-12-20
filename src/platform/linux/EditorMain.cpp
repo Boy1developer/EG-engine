@@ -8,6 +8,9 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -37,6 +40,7 @@ int main(const int argc, char** argv)
         std::fprintf(stderr, "editor: platform: %s\n", error.c_str());
         return 1;
     }
+    std::fputs("editor: platform ready\n", stderr);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -48,18 +52,20 @@ int main(const int argc, char** argv)
     int fontWidth = 0;
     int fontHeight = 0;
     io.Fonts->GetTexDataAsRGBA32(&pixels, &fontWidth, &fontHeight);
-    if (!ImGui_ImplGlfw_InitForOther(platform->Handle().window, true)) {
+    if (!ImGui_ImplGlfw_InitForOther(static_cast<GLFWwindow*>(platform->BackendWindow()),
+                                    true)) {
         std::fprintf(stderr, "editor: ImGui GLFW backend failed to initialize\n");
         ImGui::DestroyContext();
         platform->Shutdown();
         return 1;
     }
+    std::fputs("editor: imgui backend ready\n", stderr);
 
     eg::render::NullRenderer renderer;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     platform->GetFramebufferSize(width, height);
-    if (!renderer.Initialize(platform->Handle().window, width, height)) {
+    if (!renderer.Initialize(platform->Handle(), width, height)) {
         std::fprintf(stderr, "editor: null renderer failed to initialize\n");
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
@@ -69,8 +75,9 @@ int main(const int argc, char** argv)
 
     eg::editor::EditorRunOptions options;
     options.maxFrames = frames;
+    std::fputs("editor: entering the loop\n", stderr);
     const int exitCode = eg::editor::RunEditorLoop(
-        *platform, renderer, options, [] { ImGui_ImplGlfw_NewFrame(); });
+        *platform, renderer, renderer, options, [] { ImGui_ImplGlfw_NewFrame(); });
 
     renderer.Shutdown();
     ImGui_ImplGlfw_Shutdown();

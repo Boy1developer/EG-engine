@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/engine/CursorLockPolicy.hpp>
+#include <eg/platform/NativeWindow.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -8,18 +9,6 @@
 #include <string_view>
 
 namespace eg::platform {
-
-// Which native window system produced the handles below.
-enum class NativeWindowType : std::uint8_t { Win32, X11, Wayland, Cocoa };
-
-// The native handles the renderers consume (bgfx PlatformData, Diligent
-// Win32). display is the X11 Display or the Wayland wl_display; it stays
-// null on Win32.
-struct NativeWindow {
-    NativeWindowType type = NativeWindowType::Win32;
-    void* display = nullptr;
-    void* window = nullptr;
-};
 
 struct WindowDesc {
     std::string title = "EG Engine";
@@ -77,6 +66,10 @@ public:
     virtual void GetFramebufferSize(std::uint32_t& width, std::uint32_t& height) const = 0;
     virtual float ContentScale() const = 0;
     virtual NativeWindow Handle() const = 0;
+    // The windowing library's own window object (GLFWwindow* today), for its
+    // backends (imgui_impl_glfw). Not a native OS handle - use Handle() for
+    // the renderers.
+    virtual void* BackendWindow() const = 0;
 
     // Cursor lock and raw mouse motion (see CursorLockPolicy).
     virtual void SetCursorMode(eg::CursorMode mode) = 0;

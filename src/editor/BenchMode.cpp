@@ -428,7 +428,7 @@ BenchParseResult ParseBenchOptions(const std::string_view commandLine, BenchOpti
 }
 
 int RunBench(const BenchOptions& options, eg::render::IRenderer& renderer,
-             const std::uint32_t width, const std::uint32_t height)
+             eg::render::IUiBackend* ui, const std::uint32_t width, const std::uint32_t height)
 {
     eg::Project project;
     std::string error;
@@ -471,8 +471,11 @@ int RunBench(const BenchOptions& options, eg::render::IRenderer& renderer,
             ApplyCameraPath(path, progress, camera);
         const auto start = std::chrono::steady_clock::now();
         renderer.BeginFrame();
-        renderer.BeginUiFrame();
+        if (ui != nullptr)
+            ui->NewUiFrame(width, height);
         renderer.RenderScene(scene, camera);
+        if (ui != nullptr)
+            ui->RenderUi();
         renderer.EndFrame();
         const auto end = std::chrono::steady_clock::now();
         if (frame >= options.warmupFrames) {

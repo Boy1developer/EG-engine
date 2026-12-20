@@ -37,6 +37,8 @@
 #include <RefCntAutoPtr.hpp>
 #include <ImGuiImplWin32.hpp>
 
+#include <imgui.h>
+
 #include <DirectXMath.h>
 
 #include <chrono>
@@ -458,7 +460,7 @@ public:
         materialBindings.reserve(256);
     }
     DiligentBackend backend;
-    NativeWindowHandle window = nullptr;
+    void* window = nullptr;
     std::chrono::steady_clock::time_point nextDeviceCheck{};
     std::chrono::steady_clock::time_point nextRecoveryAttempt{};
     IEngineFactoryD3D11* factoryD3D11 = nullptr;
@@ -1869,17 +1871,17 @@ DiligentRenderer::DiligentRenderer(const DiligentBackend backend)
     : m_impl(std::make_unique<Impl>(backend)) {}
 DiligentRenderer::~DiligentRenderer() { Shutdown(); }
 
-bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width,
-                                  std::uint32_t height)
+bool DiligentRenderer::Initialize(const eg::platform::NativeWindow& window,
+                                  const std::uint32_t width, const std::uint32_t height)
 {
     Shutdown();
     m_impl->initializationError = "Renderer initialization failed before a stage was reported.";
-    if (window == nullptr || width == 0 || height == 0)
+    if (window.window == nullptr || width == 0 || height == 0)
     {
         m_impl->initializationError = "The editor window has an invalid size or handle.";
         return false;
     }
-    m_impl->window = window;
+    m_impl->window = window.window;
 
     IDeviceContext* immediateContext = nullptr;
     if (m_impl->backend == DiligentBackend::Direct3D12) {
@@ -1920,7 +1922,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     swapChainDesc.Height = height;
     swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
     swapChainDesc.DepthBufferFormat = TEX_FORMAT_D32_FLOAT;
-    Win32NativeWindow nativeWindow{window};
+    Win32NativeWindow nativeWindow{static_cast<HWND>(window.window)};
     if (m_impl->backend == DiligentBackend::Direct3D12) {
         m_impl->factoryD3D12->CreateSwapChainD3D12(m_impl->device, m_impl->context,
             swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
@@ -1951,7 +1953,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
         eg::editor::WriteStartupLog("Renderer: creating Dear ImGui renderer.");
         m_impl->imgui = Diligent::ImGuiImplWin32::Create(
             Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
-            static_cast<HWND>(window));
+            static_cast<HWND>(window.window));
     } catch (const std::exception&) {
         m_impl->initializationError = "Diligent's Dear ImGui renderer initialization threw an exception.";
         Shutdown();
@@ -2032,7 +2034,9 @@ void DiligentRenderer::BeginFrame()
         RECT client{};
         if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top) {
             m_impl->nextRecoveryAttempt = now + std::chrono::seconds(2);
-            if (Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
+            if (Initialize(eg::platform::NativeWindow{
+                               eg::platform::NativeWindowType::Win32, nullptr, window},
+                           static_cast<std::uint32_t>(client.right - client.left),
                            static_cast<std::uint32_t>(client.bottom - client.top)))
                 OutputDebugStringW(L"EG Engine: Diligent device recovery succeeded.\n");
             else
@@ -2424,22 +2428,35 @@ void DiligentRenderer::SetVSync(const bool enabled)
     m_impl->vsync = enabled;
 }
 
-void DiligentRenderer::BeginUiFrame()
+void DiligentRenderer::NewUiFrame(const std::uint32_t width, const std::uint32_t height)
 {
     if (!m_impl->initialized || !m_impl->imgui)
         return;
     const SwapChainDesc& desc = m_impl->swapChain->GetDesc();
-    m_impl->imgui->NewFrame(desc.Width, desc.Height, desc.PreTransform);
+    m_impl->imgui->NewFrame(width, height, desc.PreTransform);
 }
 
-bool DiligentRenderer::HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
-                                           std::uintptr_t wParam, std::intptr_t lParam,
+void DiligentRenderer::RenderUi()
+{
+    // Finalizes the ImGui frame; EndFrame submits the draw data.
+    ImGui::Render();
+}
+
+void* DiligentRenderer::TextureIdFor(const TextureHandle texture)
+{
+    return TextureView(texture);
+}
+
+bool DiligentRenderer::HandleWindowMessage(const eg::platform::NativeWindow& window,
+                                           const std::uint32_t message,
+                                           const std::uintptr_t wParam,
+                                           const std::intptr_t lParam,
                                            std::intptr_t& result)
 {
-    if (!m_impl->imgui || window == nullptr)
+    if (!m_impl->imgui || window.window == nullptr)
         return false;
     const LRESULT handled = m_impl->imgui->Win32_ProcHandler(
-        static_cast<HWND>(window), message, static_cast<WPARAM>(wParam), static_cast<LPARAM>(lParam));
+        static_cast<HWND>(window.window), message, static_cast<WPARAM>(wParam), static_cast<LPARAM>(lParam));
     if (handled == 0)
         return false;
     result = static_cast<std::intptr_t>(handled);

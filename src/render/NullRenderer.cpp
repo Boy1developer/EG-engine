@@ -4,8 +4,8 @@
 
 namespace eg::render {
 
-bool NullRenderer::Initialize(NativeWindowHandle window, const std::uint32_t width,
-                              const std::uint32_t height)
+bool NullRenderer::Initialize(const eg::platform::NativeWindow& window,
+                              const std::uint32_t width, const std::uint32_t height)
 {
     (void)window;
     m_width = width;
@@ -28,12 +28,40 @@ void NullRenderer::ResizeViewport(const std::uint32_t width, const std::uint32_t
 
 void NullRenderer::BeginFrame() {}
 
-void NullRenderer::BeginUiFrame()
+void NullRenderer::NewUiFrame(const std::uint32_t width, const std::uint32_t height)
 {
+    (void)width;
+    (void)height;
     // Keep the ImGui frame protocol valid for the editor even though the
     // draw data is thrown away.
     if (ImGui::GetCurrentContext() != nullptr)
         ImGui::NewFrame();
+}
+
+void NullRenderer::RenderUi()
+{
+    if (ImGui::GetCurrentContext() != nullptr)
+        ImGui::Render();
+}
+
+void* NullRenderer::TextureIdFor(const TextureHandle texture)
+{
+    (void)texture;
+    return nullptr;
+}
+
+bool NullRenderer::HandleWindowMessage(const eg::platform::NativeWindow& window,
+                                       const std::uint32_t message,
+                                       const std::uintptr_t wParam,
+                                       const std::intptr_t lParam,
+                                       std::intptr_t& result)
+{
+    (void)window;
+    (void)message;
+    (void)wParam;
+    (void)lParam;
+    (void)result;
+    return false;
 }
 
 void NullRenderer::SetVSync(const bool enabled) { (void)enabled; }
@@ -125,12 +153,7 @@ bool NullRenderer::HasMesh(const std::string_view cacheKey) const
     return m_meshes.find(std::string(cacheKey)) != m_meshes.end();
 }
 
-void NullRenderer::EndFrame()
-{
-    // Finish the ImGui frame and discard the resulting draw data.
-    if (ImGui::GetCurrentContext() != nullptr)
-        ImGui::Render();
-}
+void NullRenderer::EndFrame() {}
 
 void NullRenderer::Shutdown()
 {
@@ -154,5 +177,7 @@ ViewportTextureHandle NullRenderer::ViewportTexture() const { return nullptr; }
 const char* NullRenderer::ActiveBackend() const { return "Null"; }
 
 RendererStats NullRenderer::Stats() const { return {}; }
+
+std::string NullRenderer::InitializationError() const { return {}; }
 
 } // namespace eg::render

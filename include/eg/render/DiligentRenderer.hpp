@@ -1,6 +1,7 @@
 #pragma once
 
 #include <eg/render/IRenderer.hpp>
+#include <eg/render/IUiBackend.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -20,7 +21,7 @@ constexpr const char* DiligentBackendName(DiligentBackend backend)
         : "Diligent Engine / Direct3D 11";
 }
 
-class DiligentRenderer final : public IRenderer {
+class DiligentRenderer final : public IRenderer, public IUiBackend {
 public:
     explicit DiligentRenderer(DiligentBackend backend = DiligentBackend::Direct3D11);
     ~DiligentRenderer() override;
@@ -28,7 +29,7 @@ public:
     DiligentRenderer(const DiligentRenderer&) = delete;
     DiligentRenderer& operator=(const DiligentRenderer&) = delete;
 
-    bool Initialize(NativeWindowHandle window, std::uint32_t width,
+    bool Initialize(const eg::platform::NativeWindow& window, std::uint32_t width,
                     std::uint32_t height) override;
     void Resize(std::uint32_t width, std::uint32_t height) override;
     void ResizeViewport(std::uint32_t width, std::uint32_t height) override;
@@ -59,13 +60,15 @@ public:
                          std::uint32_t variantMask) override;
     void ClearMaterialCache() override;
 
-    void BeginUiFrame() override;
-    bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
-                             std::uintptr_t wParam, std::intptr_t lParam,
-                             std::intptr_t& result);
+    void NewUiFrame(std::uint32_t width, std::uint32_t height) override;
+    void RenderUi() override;
+    void* TextureIdFor(TextureHandle texture) override;
+    bool HandleWindowMessage(const eg::platform::NativeWindow& window,
+                             std::uint32_t message, std::uintptr_t wParam,
+                             std::intptr_t lParam, std::intptr_t& result) override;
     ViewportTextureHandle ViewportTexture() const override;
     const char* ActiveBackend() const override;
-    std::string InitializationError() const;
+    std::string InitializationError() const override;
     RendererStats Stats() const override;
 
 private:

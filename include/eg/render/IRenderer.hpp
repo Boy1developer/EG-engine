@@ -2,6 +2,7 @@
 
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/ModelData.hpp>
+#include <eg/platform/NativeWindow.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -19,7 +20,6 @@ class EditorCamera;
 
 namespace eg::render {
 
-using NativeWindowHandle = void*;
 using ViewportTextureHandle = void*;
 using TextureHandle = std::uint64_t;
 constexpr TextureHandle InvalidTextureHandle = 0;
@@ -57,15 +57,11 @@ class IRenderer {
 public:
     virtual ~IRenderer() = default;
 
-    virtual bool Initialize(NativeWindowHandle window, std::uint32_t width,
+    virtual bool Initialize(const eg::platform::NativeWindow& window, std::uint32_t width,
                             std::uint32_t height) = 0;
     virtual void Resize(std::uint32_t width, std::uint32_t height) = 0;
     virtual void ResizeViewport(std::uint32_t width, std::uint32_t height) = 0;
     virtual void BeginFrame() = 0;
-    // Starts the UI pass for this frame; EndFrame renders it. The backend
-    // owns the UI implementation (ImGui today), so callers only see this
-    // lifecycle hook.
-    virtual void BeginUiFrame() = 0;
     // Swap chain sync interval: true presents with vsync (the editor), false
     // runs unthrottled for frame-time measurements.
     virtual void SetVSync(bool enabled) = 0;
@@ -111,6 +107,8 @@ public:
     virtual ViewportTextureHandle ViewportTexture() const = 0;
     virtual const char* ActiveBackend() const = 0;
     virtual RendererStats Stats() const = 0;
+    // Reason the last Initialize failed (empty after a success).
+    virtual std::string InitializationError() const = 0;
 };
 
 } // namespace eg::render
