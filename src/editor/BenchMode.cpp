@@ -18,10 +18,25 @@
 #include <system_error>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace eg::editor {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846F;
+
+// Bench output goes to the Windows debugger when running under one, and to
+// stderr on the other platforms so the file stays portable for B1/B4.
+void BenchLog(const std::string& message)
+{
+#ifdef _WIN32
+    OutputDebugStringA(message.c_str());
+#else
+    std::fputs(message.c_str(), stderr);
+#endif
+}
 
 struct CameraPathSample {
     float time = 0.0F;
@@ -440,24 +455,24 @@ int RunBench(const BenchOptions& options, eg::render::IRenderer& renderer,
     eg::Project project;
     std::string error;
     if (!eg::LoadProject(options.projectPath, project, &error)) {
-        OutputDebugStringA(("bench: could not load the project: " + error + "\n").c_str());
+        BenchLog("bench: could not load the project: " + error + "\n");
         return 1;
     }
     if (project.scenes.empty()) {
-        OutputDebugStringA("bench: the project has no scenes\n");
+        BenchLog("bench: the project has no scenes\n");
         return 1;
     }
     const std::size_t activeScene =
         project.activeScene < project.scenes.size() ? project.activeScene : 0;
     eg::Scene scene;
     if (!eg::DeserializeScene(project.scenes[activeScene].document, scene, &error)) {
-        OutputDebugStringA(("bench: could not load the scene: " + error + "\n").c_str());
+        BenchLog("bench: could not load the scene: " + error + "\n");
         return 1;
     }
 
     std::vector<CameraPathSample> path;
     if (!options.cameraPath.empty() && !LoadCameraPath(options.cameraPath, path, error)) {
-        OutputDebugStringA(("bench: camera path: " + error + "\n").c_str());
+        BenchLog("bench: camera path: " + error + "\n");
         return 1;
     }
 
@@ -489,7 +504,7 @@ int RunBench(const BenchOptions& options, eg::render::IRenderer& renderer,
     }
     const FrameTimeSummary summary = profiler.Summary();
     if (summary.sampleCount == 0) {
-        OutputDebugStringA("bench: no frame was measured\n");
+        BenchLog("bench: no frame was measured\n");
         return 1;
     }
     drawCalls /= static_cast<double>(summary.sampleCount);
@@ -511,17 +526,17 @@ int RunBench(const BenchOptions& options, eg::render::IRenderer& renderer,
     output += "}\n";
 
     if (options.outputPath.empty()) {
-        OutputDebugStringA(output.c_str());
+        BenchLog(output);
         return 0;
     }
     std::ofstream stream(options.outputPath, std::ios::binary | std::ios::trunc);
     if (!stream) {
-        OutputDebugStringA("bench: could not open the output file\n");
+        BenchLog("bench: could not open the output file\n");
         return 1;
     }
     stream << output;
     if (!stream) {
-        OutputDebugStringA("bench: could not write the output file\n");
+        BenchLog("bench: could not write the output file\n");
         return 1;
     }
     return 0;
