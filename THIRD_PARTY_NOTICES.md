@@ -17,6 +17,14 @@ for or modification of the EG Engine license. Diligent Engine includes additiona
 third-party components with their own licenses; consult the corresponding notices in
 the pinned upstream source before redistributing those components.
 
+## bgfx, bx and bimg
+
+- Project: bgfx (cross-platform rendering library), bx (base library) and bimg (image library).
+- Upstream: <https://github.com/bkaradzic/bgfx> (fetched through bgfx.cmake).
+- Version: bgfx.cmake `bde764cb5c705241fb9cb1bab22cc9e7327e61cb` (v1.178.9699-627), which pins the bgfx, bx and bimg revisions.
+- License: BSD 2-Clause License.
+- Full license text: `LICENSE` in the pinned upstream sources.
+
 ## Dear ImGui
 
 - Project: Dear ImGui.

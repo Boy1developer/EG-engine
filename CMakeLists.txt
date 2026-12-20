@@ -281,6 +281,32 @@ if(BUILD_TESTING)
         target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
     endif()
 endif()
+# bgfx: the cross-platform renderer that replaces Diligent. Only the shader
+# tool is built; the renderer itself comes from the bgfx target.
+FetchContent_Declare(
+    bgfx_cmake
+    GIT_REPOSITORY https://github.com/bkaradzic/bgfx.cmake.git
+    # v1.178.9699-627; pinned by commit so caches stay valid.
+    GIT_TAG bde764cb5c705241fb9cb1bab22cc9e7327e61cb
+    GIT_SHALLOW FALSE
+)
+set(BGFX_BUILD_EXAMPLES OFF CACHE BOOL "Do not build bgfx examples" FORCE)
+set(BGFX_BUILD_TESTS OFF CACHE BOOL "Do not build bgfx tests" FORCE)
+set(BGFX_INSTALL OFF CACHE BOOL "Do not install bgfx" FORCE)
+set(BGFX_CUSTOM_TARGETS OFF CACHE BOOL "Do not add bgfx custom targets" FORCE)
+set(BGFX_BUILD_TOOLS ON CACHE BOOL "Build the bgfx shader tools" FORCE)
+set(BGFX_BUILD_TOOLS_SHADER ON CACHE BOOL "Build shaderc" FORCE)
+set(BGFX_BUILD_TOOLS_BIN2C OFF CACHE BOOL "Do not build bin2c" FORCE)
+set(BGFX_BUILD_TOOLS_GEOMETRY OFF CACHE BOOL "Do not build geometryc" FORCE)
+set(BGFX_BUILD_TOOLS_TEXTURE OFF CACHE BOOL "Do not build texturec" FORCE)
+set(BGFX_WITH_WAYLAND OFF CACHE BOOL "X11 only for now" FORCE)
+FetchContent_MakeAvailable(bgfx_cmake)
+
+# The BgfxRenderer sources land in D2; the target exists now so the build of
+# bgfx/bx/bimg is exercised on both platforms.
+add_library(eg_renderer_bgfx INTERFACE)
+target_link_libraries(eg_renderer_bgfx INTERFACE eg_renderer_interface bgfx bx bimg)
+
 # Platform abstraction: GLFW behind IPlatform. X11 only on Linux for now
 # (it also runs under XWayland); native Wayland is a separate later step.
 FetchContent_Declare(
