@@ -4,9 +4,11 @@
 #include <imgui.h>
 
 #include <eg/editor/BenchMode.hpp>
+#include <eg/editor/EditorApp.hpp>
 #include <eg/editor/EditorPanels.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/MouseCode.hpp>
+#include <eg/render/BackendKind.hpp>
 #include <eg/render/DiligentRenderer.hpp>
 
 #include <algorithm>
@@ -30,59 +32,29 @@ std::uint64_t g_rawEventsThisFrame = 0;
 std::uint64_t g_rawBatchCalls = 0;
 std::uint64_t g_win32CursorCalls = 0;
 
-void ApplyEditorTheme()
-{
-    ImGui::StyleColorsDark();
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 0.0F;
-    style.ChildRounding = 12.0F;
-    style.FrameRounding = 7.0F;
-    style.PopupRounding = 8.0F;
-    style.ScrollbarRounding = 8.0F;
-    style.GrabRounding = 6.0F;
-    style.WindowBorderSize = 0.0F;
-    style.ChildBorderSize = 2.0F;
-    style.FrameBorderSize = 0.0F;
-    style.WindowPadding = ImVec2(9.0F, 8.0F);
-    style.FramePadding = ImVec2(9.0F, 6.0F);
-    style.ItemSpacing = ImVec2(7.0F, 6.0F);
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.018F, 0.045F, 0.085F, 1.0F);
-    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.025F, 0.075F, 0.135F, 1.0F);
-    style.Colors[ImGuiCol_PopupBg] = ImVec4(0.035F, 0.085F, 0.15F, 0.98F);
-    style.Colors[ImGuiCol_Border] = ImVec4(0.02F, 0.43F, 0.88F, 0.95F);
-    style.Colors[ImGuiCol_FrameBg] = ImVec4(0.055F, 0.14F, 0.24F, 1.0F);
-    style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.07F, 0.28F, 0.48F, 1.0F);
-    style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.02F, 0.38F, 0.68F, 1.0F);
-    style.Colors[ImGuiCol_TitleBg] = ImVec4(0.018F, 0.045F, 0.085F, 1.0F);
-    style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.025F, 0.09F, 0.17F, 1.0F);
-    style.Colors[ImGuiCol_Button] = ImVec4(0.035F, 0.24F, 0.42F, 1.0F);
-    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.02F, 0.48F, 0.82F, 1.0F);
-    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.0F, 0.34F, 0.64F, 1.0F);
-    style.Colors[ImGuiCol_Header] = ImVec4(0.025F, 0.26F, 0.46F, 0.8F);
-    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.02F, 0.43F, 0.72F, 0.9F);
-    style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.02F, 0.36F, 0.64F, 1.0F);
-    style.Colors[ImGuiCol_CheckMark] = ImVec4(0.10F, 0.68F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.05F, 0.52F, 0.9F, 1.0F);
-    style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.2F, 0.72F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_Separator] = ImVec4(0.08F, 0.27F, 0.43F, 0.8F);
-    style.Colors[ImGuiCol_SeparatorHovered] = ImVec4(0.04F, 0.54F, 0.88F, 1.0F);
-    style.Colors[ImGuiCol_ResizeGrip] = ImVec4(0.04F, 0.43F, 0.76F, 0.4F);
-    style.Colors[ImGuiCol_ResizeGripHovered] = ImVec4(0.04F, 0.58F, 0.95F, 0.8F);
-    style.Colors[ImGuiCol_ResizeGripActive] = ImVec4(0.1F, 0.68F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_Text] = ImVec4(0.9F, 0.95F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.48F, 0.61F, 0.72F, 1.0F);
-}
-
 bool TrySelectRendererBackend(const wchar_t* commandLine,
-                             eg::render::DiligentBackend& backend)
+                              eg::render::BackendKind& backend)
 {
-    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d11") != nullptr) {
-        backend = eg::render::DiligentBackend::Direct3D11;
-        return true;
-    }
-    if (commandLine != nullptr && std::wcsstr(commandLine, L"--renderer=d3d12") != nullptr) {
-        backend = eg::render::DiligentBackend::Direct3D12;
-        return true;
+    struct CommandLineOption {
+        const wchar_t* flag;
+        eg::render::BackendKind kind;
+    };
+    constexpr CommandLineOption kCommandLineOptions[] = {
+        {L"--renderer=d3d11", eg::render::BackendKind::DiligentD3D11},
+        {L"--renderer=d3d12", eg::render::BackendKind::DiligentD3D12},
+        {L"--renderer=bgfx-auto", eg::render::BackendKind::BgfxAuto},
+        {L"--renderer=bgfx-d3d11", eg::render::BackendKind::BgfxD3D11},
+        {L"--renderer=bgfx-vulkan", eg::render::BackendKind::BgfxVulkan},
+        {L"--renderer=bgfx-gl", eg::render::BackendKind::BgfxGl},
+        {L"--renderer=null", eg::render::BackendKind::Null},
+    };
+    if (commandLine != nullptr) {
+        for (const CommandLineOption& option : kCommandLineOptions) {
+            if (std::wcsstr(commandLine, option.flag) != nullptr) {
+                backend = option.kind;
+                return true;
+            }
+        }
     }
 
     constexpr DWORD kBackendBufferCapacity = 32;
@@ -92,19 +64,30 @@ bool TrySelectRendererBackend(const wchar_t* commandLine,
                                                   kBackendBufferCapacity);
     if (length == 0 || length >= kBackendBufferCapacity)
         return false;
-    if (_wcsicmp(configuredBackend, L"D3D11") == 0) {
-        backend = eg::render::DiligentBackend::Direct3D11;
-        return true;
-    }
-    if (_wcsicmp(configuredBackend, L"D3D12") == 0) {
-        backend = eg::render::DiligentBackend::Direct3D12;
-        return true;
+    struct EnvironmentOption {
+        const wchar_t* name;
+        eg::render::BackendKind kind;
+    };
+    constexpr EnvironmentOption kEnvironmentOptions[] = {
+        {L"D3D11", eg::render::BackendKind::DiligentD3D11},
+        {L"D3D12", eg::render::BackendKind::DiligentD3D12},
+        {L"BGFX-AUTO", eg::render::BackendKind::BgfxAuto},
+        {L"BGFX-D3D11", eg::render::BackendKind::BgfxD3D11},
+        {L"BGFX-VULKAN", eg::render::BackendKind::BgfxVulkan},
+        {L"BGFX-GL", eg::render::BackendKind::BgfxGl},
+        {L"NULL", eg::render::BackendKind::Null},
+    };
+    for (const EnvironmentOption& option : kEnvironmentOptions) {
+        if (_wcsicmp(configuredBackend, option.name) == 0) {
+            backend = option.kind;
+            return true;
+        }
     }
     return false;
 }
 
 struct BackendPickerState {
-    eg::render::DiligentBackend backend = eg::render::DiligentBackend::Direct3D11;
+    eg::render::BackendKind backend = eg::render::BackendKind::DiligentD3D11;
     bool accepted = false;
     bool done = false;
 };
@@ -143,8 +126,8 @@ LRESULT CALLBACK BackendPickerProcedure(HWND window, UINT message, WPARAM wParam
     case WM_COMMAND:
         if (state != nullptr && (LOWORD(wParam) == kChooseD3D11 || LOWORD(wParam) == kChooseD3D12)) {
             state->backend = LOWORD(wParam) == kChooseD3D12
-                ? eg::render::DiligentBackend::Direct3D12
-                : eg::render::DiligentBackend::Direct3D11;
+                ? eg::render::BackendKind::DiligentD3D12
+                : eg::render::BackendKind::DiligentD3D11;
             state->accepted = true;
             state->done = true;
             DestroyWindow(window);
@@ -165,7 +148,7 @@ LRESULT CALLBACK BackendPickerProcedure(HWND window, UINT message, WPARAM wParam
 }
 
 bool ChooseRendererBackend(const wchar_t* commandLine,
-                           eg::render::DiligentBackend& backend)
+                           eg::render::BackendKind& backend)
 {
     if (TrySelectRendererBackend(commandLine, backend))
         return true;
@@ -414,7 +397,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         return 1;
     }
     const bool benchMode = benchResult == eg::editor::BenchParseResult::Valid;
-    eg::render::DiligentBackend selectedBackend = eg::render::DiligentBackend::Direct3D11;
+    eg::render::BackendKind selectedBackend = eg::render::BackendKind::DiligentD3D11;
     eg::editor::WriteStartupLog(L"Opening the renderer picker.");
     if (benchMode) {
         // A benchmark run is scripted: never block on the picker dialog.
@@ -423,7 +406,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         eg::editor::WriteStartupLog(L"Renderer selection was cancelled or the picker could not open.");
         return 0;
     }
-    eg::editor::WriteStartupLog(selectedBackend == eg::render::DiligentBackend::Direct3D11
+    if (!eg::render::IsDiligentBackend(selectedBackend)) {
+        // The bgfx renderer arrives in D2; until then the editor keeps Diligent.
+        eg::editor::WriteStartupLog(L"The requested backend is not wired yet; using Diligent Direct3D 11.");
+        selectedBackend = eg::render::BackendKind::DiligentD3D11;
+    }
+    eg::editor::WriteStartupLog(selectedBackend == eg::render::BackendKind::DiligentD3D11
         ? L"Selected Diligent Direct3D 11."
         : L"Selected Diligent Direct3D 12.");
 
@@ -457,7 +445,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 
     RECT client{};
     GetClientRect(window, &client);
-    eg::render::DiligentRenderer renderer(selectedBackend);
+    eg::render::DiligentRenderer renderer(
+        selectedBackend == eg::render::BackendKind::DiligentD3D12
+            ? eg::render::DiligentBackend::Direct3D12
+            : eg::render::DiligentBackend::Direct3D11);
     g_renderer = &renderer;
     eg::editor::WriteStartupLog(L"Initializing the Diligent renderer.");
     if (!renderer.Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
@@ -491,15 +482,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         return benchExitCode;
     }
 
-    ApplyEditorTheme();
+    eg::editor::ApplyEditorTheme();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     ShowWindow(window, showCommand);
     UpdateWindow(window);
 
-    eg::Scene scene;
-    eg::editor::EditorPanels editor;
-    eg::editor::SceneViewportRenderer viewport;
+    eg::editor::EditorApp app;
     MSG message{};
     bool running = true;
     while (running) {
@@ -519,29 +508,29 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         }
 
         // Raw input (only while the cursor is locked) becomes one float delta
-        // per frame, clamped like the latch does.
-        editor.AddRawMouseDelta(
-            (std::clamp)(static_cast<float>(g_rawDx), -eg::kMaxMouseDeltaPerFrame,
-                         eg::kMaxMouseDeltaPerFrame),
-            (std::clamp)(static_cast<float>(g_rawDy), -eg::kMaxMouseDeltaPerFrame,
-                         eg::kMaxMouseDeltaPerFrame));
+        // per frame, clamped by the app like the latch does.
+        eg::editor::EditorFrameInput input;
+        input.rawMouseDeltaX = static_cast<float>(g_rawDx);
+        input.rawMouseDeltaY = static_cast<float>(g_rawDy);
+        input.rawEvents = g_rawEventsThisFrame;
+        input.rawBatches = g_rawBatchCalls;
+        input.cursorCalls = g_win32CursorCalls;
         g_rawDx = 0;
         g_rawDy = 0;
-        editor.SetMouseDebugCounters(g_rawEventsThisFrame, g_rawBatchCalls,
-                                     g_win32CursorCalls);
         g_rawEventsThisFrame = 0;
         g_rawBatchCalls = 0;
         g_win32CursorCalls = 0;
+        app.BeginFrame(input);
 
         // File dialogs are modal; run queued actions between completed ImGui frames.
         // The cursor is released before a dialog so it is usable there.
-        if (editor.HasPendingFileDialog())
+        if (app.HasPendingFileDialog())
             ApplyCursorMode(window, eg::CursorMode::Normal);
-        editor.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(window), scene, renderer);
+        app.ProcessActions(reinterpret_cast<std::uintptr_t>(window), renderer);
         renderer.BeginFrame();
         renderer.BeginUiFrame();
-        editor.Draw(scene, viewport, renderer);
-        ApplyCursorMode(window, g_windowFocused ? editor.WantedCursorMode()
+        app.DrawUi(renderer);
+        ApplyCursorMode(window, g_windowFocused ? app.WantedCursorMode()
                                                 : eg::CursorMode::Normal);
         renderer.EndFrame();
     }

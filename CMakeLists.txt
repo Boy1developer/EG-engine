@@ -323,6 +323,7 @@ endif()
 # the Win32 pieces are behind _WIN32 shims until B4/B5 port them.
 add_library(eg_editor_panels STATIC
     src/editor/BenchMode.cpp
+    src/editor/EditorApp.cpp
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
@@ -337,7 +338,7 @@ add_library(eg_editor_panels STATIC
 target_include_directories(eg_editor_panels PUBLIC include)
 target_compile_definitions(eg_editor_panels PRIVATE
     EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
-target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
+target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_platform eg_imgui imguizmo DirectXMath)
 eg_engine_enable_strict_warnings(eg_editor_panels)
 if(NOT WIN32)
     # DirectXMath includes <sal.h>, which only the Windows SDK provides.
