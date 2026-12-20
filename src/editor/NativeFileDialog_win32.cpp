@@ -9,8 +9,27 @@
 
 namespace eg::editor {
 
+namespace {
+
+// The public dialog API is UTF-8; the Win32 dialog API is UTF-16.
+std::wstring Widen(const std::string_view text)
+{
+    if (text.empty())
+        return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                           static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(),
+                        length);
+    return wide;
+}
+
+} // namespace
+
 std::optional<std::filesystem::path> OpenFileDialog(
-    const std::uintptr_t ownerWindow, const std::wstring_view title,
+    const std::uintptr_t ownerWindow, const std::string_view title,
     const std::span<const FileDialogFilter> filters)
 {
     using Microsoft::WRL::ComPtr;
@@ -25,7 +44,7 @@ std::optional<std::filesystem::path> OpenFileDialog(
                                   FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM)))
         return std::nullopt;
 
-    const std::wstring dialogTitle(title);
+    const std::wstring dialogTitle = Widen(title);
     if (FAILED(dialog->SetTitle(dialogTitle.c_str())))
         return std::nullopt;
 
@@ -36,8 +55,8 @@ std::optional<std::filesystem::path> OpenFileDialog(
     patterns.reserve(filters.size());
     specifications.reserve(filters.size());
     for (const FileDialogFilter& filter : filters) {
-        labels.emplace_back(filter.label);
-        patterns.emplace_back(filter.pattern);
+        labels.emplace_back(Widen(filter.label));
+        patterns.emplace_back(Widen(filter.pattern));
     }
     for (std::size_t index = 0; index < filters.size(); ++index)
         specifications.push_back({labels[index].c_str(), patterns[index].c_str()});
@@ -60,7 +79,7 @@ std::optional<std::filesystem::path> OpenFileDialog(
 }
 
 std::optional<std::filesystem::path> PickFolderDialog(const std::uintptr_t ownerWindow,
-                                                      const std::wstring_view title)
+                                                      const std::string_view title)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<IFileOpenDialog> dialog;
@@ -74,7 +93,7 @@ std::optional<std::filesystem::path> PickFolderDialog(const std::uintptr_t owner
                                   FOS_FORCEFILESYSTEM)))
         return std::nullopt;
 
-    const std::wstring dialogTitle(title);
+    const std::wstring dialogTitle = Widen(title);
     if (FAILED(dialog->SetTitle(dialogTitle.c_str())))
         return std::nullopt;
 
@@ -93,8 +112,8 @@ std::optional<std::filesystem::path> PickFolderDialog(const std::uintptr_t owner
 }
 
 std::optional<std::filesystem::path> SaveFileDialog(
-    const std::uintptr_t ownerWindow, const std::wstring_view title,
-    const std::span<const FileDialogFilter> filters, const std::wstring_view defaultFileName)
+    const std::uintptr_t ownerWindow, const std::string_view title,
+    const std::span<const FileDialogFilter> filters, const std::string_view defaultFileName)
 {
     using Microsoft::WRL::ComPtr;
     ComPtr<IFileSaveDialog> dialog;
@@ -108,12 +127,12 @@ std::optional<std::filesystem::path> SaveFileDialog(
                                   FOS_FORCEFILESYSTEM)))
         return std::nullopt;
 
-    const std::wstring dialogTitle(title);
+    const std::wstring dialogTitle = Widen(title);
     if (FAILED(dialog->SetTitle(dialogTitle.c_str())))
         return std::nullopt;
 
     if (!defaultFileName.empty()) {
-        const std::wstring name(defaultFileName);
+        const std::wstring name = Widen(defaultFileName);
         if (FAILED(dialog->SetFileName(name.c_str())))
             return std::nullopt;
     }
@@ -125,8 +144,8 @@ std::optional<std::filesystem::path> SaveFileDialog(
     patterns.reserve(filters.size());
     specifications.reserve(filters.size());
     for (const FileDialogFilter& filter : filters) {
-        labels.emplace_back(filter.label);
-        patterns.emplace_back(filter.pattern);
+        labels.emplace_back(Widen(filter.label));
+        patterns.emplace_back(Widen(filter.pattern));
     }
     for (std::size_t index = 0; index < filters.size(); ++index)
         specifications.push_back({labels[index].c_str(), patterns[index].c_str()});

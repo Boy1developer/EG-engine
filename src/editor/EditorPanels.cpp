@@ -14,16 +14,6 @@
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
-
 #include <imgui.h>
 #include <ImGuizmo.h>
 
@@ -42,14 +32,14 @@ namespace eg::editor {
 namespace {
 
 constexpr FileDialogFilter kModelFilters[] = {
-    {L"FBX Models", L"*.fbx"}, {L"All Files", L"*.*"}};
+    {"FBX Models", "*.fbx"}, {"All Files", "*.*"}};
 constexpr FileDialogFilter kMaterialFilters[] = {
-    {L"EG Engine Materials", L"*.egmat"},
-    {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"},
-    {L"All Files", L"*.*"}};
+    {"EG Engine Materials", "*.egmat"},
+    {"Images", "*.png;*.jpg;*.jpeg;*.tga"},
+    {"All Files", "*.*"}};
 constexpr FileDialogFilter kTextureFilters[] = {
-    {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
-constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
+    {"Images", "*.png;*.jpg;*.jpeg;*.tga"}, {"All Files", "*.*"}};
+constexpr FileDialogFilter kProjectFilters[] = {{"EG Engine Projects", "*.egproj"}};
 
 // Adapters for the event runtime: model bounds come from the editor cache and
 // runtime diagnostics go to the Console panel.
@@ -112,22 +102,6 @@ std::filesystem::path Utf8Path(const std::string& value)
     const auto* begin = reinterpret_cast<const char8_t*>(value.data());
     return std::filesystem::path(std::u8string(begin, begin + value.size()));
 }
-
-#ifdef _WIN32
-std::wstring Utf8ToWide(const std::string_view text)
-{
-    if (text.empty())
-        return {};
-    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
-                                           static_cast<int>(text.size()), nullptr, 0);
-    if (length <= 0)
-        return {};
-    std::wstring wide(static_cast<std::size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(),
-                        length);
-    return wide;
-}
-#endif
 
 bool HasProjectManifestExtension(const std::filesystem::path& path)
 {
@@ -433,30 +407,30 @@ void EditorPanels::ProcessOnePendingAction(const std::uintptr_t ownerWindow)
     if (purpose == FileDialogPurpose::SaveProjectFile) {
         m_projectDialogResult = FileDialogResult{
             purpose,
-            SaveFileDialog(ownerWindow, L"Save EG Engine Project",
+            SaveFileDialog(ownerWindow, "Save EG Engine Project",
                            std::span<const FileDialogFilter>(kProjectFilters),
-                           L"New project")};
+                           "New project")};
         return;
     }
     if (purpose == FileDialogPurpose::OpenProjectFile) {
         m_projectDialogResult = FileDialogResult{
-            purpose, OpenFileDialog(ownerWindow, L"Open EG Engine Project",
+            purpose, OpenFileDialog(ownerWindow, "Open EG Engine Project",
                                     std::span<const FileDialogFilter>(kProjectFilters))};
         return;
     }
     if (purpose == FileDialogPurpose::SaveAsFolder) {
         m_projectDialogResult = FileDialogResult{
-            purpose, PickFolderDialog(ownerWindow, L"Save project copy to folder")};
+            purpose, PickFolderDialog(ownerWindow, "Save project copy to folder")};
         return;
     }
     const bool importingModel = purpose == FileDialogPurpose::ImportFbx;
     const auto filters = importingModel ? std::span<const FileDialogFilter>(kModelFilters)
         : IsTextureSlot(purpose) ? std::span<const FileDialogFilter>(kTextureFilters)
                                  : std::span<const FileDialogFilter>(kMaterialFilters);
-    const std::wstring_view title = purpose == FileDialogPurpose::EventTexturePath
-        ? L"Choose Event Texture"
-        : importingModel ? L"Import FBX Model"
-                         : L"Choose Material or Texture";
+    const std::string_view title = purpose == FileDialogPurpose::EventTexturePath
+        ? "Choose Event Texture"
+        : importingModel ? "Import FBX Model"
+                         : "Choose Material or Texture";
     m_fileDialogResults.push_back({purpose, OpenFileDialog(ownerWindow, title, filters)});
 }
 
@@ -885,7 +859,7 @@ void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
         m_savedScene = Scene{};
         m_hasSavedScene = true;
         ImGui::GetIO().IniFilename = m_defaultIniPath.c_str();
-        UpdateWindowTitle(ownerWindow, false);
+        UpdateWindowTitle(false);
         SetStatus("New project");
         break;
     }
@@ -968,7 +942,7 @@ void EditorPanels::ApplyProjectSwitch(
         ApplyEditorSettings(*editorSettings);
     SetProjectIniPath();
     RecordRecentProject(m_project.manifestPath);
-    UpdateWindowTitle(ownerWindow, false);
+    UpdateWindowTitle(false);
     // Persist lastScene for the scene we just opened, not the previous one.
     WriteCurrentProjectSettings();
     SetStatus("Opened project '" + m_project.DisplayName() + "'");
@@ -1031,7 +1005,7 @@ void EditorPanels::FirstSaveToProjectFile(const std::filesystem::path& picked, S
     RecordRecentProject(m_project.manifestPath);
     NoteSceneSaved(scene);
     WriteCurrentProjectSettings();
-    UpdateWindowTitle(ownerWindow, false);
+    UpdateWindowTitle(false);
     SetStatus("Saved project '" + m_project.DisplayName() + "'");
     if (m_saveDialogForSwitch) {
         m_saveDialogForSwitch = false;
@@ -1225,11 +1199,11 @@ void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& sce
                               : (std::min)(m_project.activeScene, m_project.scenes.size() - 1);
     SetProjectIniPath();
     RecordRecentProject(m_project.manifestPath);
-    UpdateWindowTitle(ownerWindow, false);
+    UpdateWindowTitle(false);
     SetStatus("Saved project copy to " + eg::PathToUtf8(folder));
 }
 
-void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const bool dirty)
+void EditorPanels::UpdateWindowTitle(const bool dirty)
 {
     std::string title =
         m_hasProject ? ("EG Engine - " + m_project.DisplayName()) : "EG Engine";
@@ -1241,11 +1215,14 @@ void EditorPanels::UpdateWindowTitle(const std::uintptr_t ownerWindow, const boo
     if (title == m_lastWindowTitle)
         return;
     m_lastWindowTitle = title;
-#ifdef _WIN32
-    SetWindowTextW(reinterpret_cast<HWND>(ownerWindow), Utf8ToWide(title).c_str());
-#else
-    (void)ownerWindow;
-#endif
+    m_windowTitleChanged = true;
+}
+
+bool EditorPanels::ConsumeWindowTitleChanged()
+{
+    const bool changed = m_windowTitleChanged;
+    m_windowTitleChanged = false;
+    return changed;
 }
 
 void EditorPanels::EnsureRecentProjectsLoaded()
@@ -1368,7 +1345,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     ImGui::Begin("EGEngineRoot", nullptr, rootFlags);
 
     m_frameDirty = IsSceneDirty(scene);
-    UpdateWindowTitle(m_ownerWindow, m_frameDirty);
+    UpdateWindowTitle(m_frameDirty);
     DrawSceneToolbar(scene, renderer);
     DrawUnsavedChangesPrompt();
     const ImGuiIO& inputIo = ImGui::GetIO();

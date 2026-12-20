@@ -32,8 +32,8 @@ jobs:
           path: build/_deps
           key: ${{ runner.os }}-cmake-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
 
-      - name: Install X11 and Xvfb packages
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev xvfb xauth
+      - name: Install X11, GTK3 and Xvfb packages
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgtk-3-dev xvfb xauth
 
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
@@ -65,8 +65,8 @@ jobs:
           path: build-ubsan/_deps
           key: ${{ runner.os }}-cmake-fetchcontent-ubsan-${{ hashFiles('CMakeLists.txt') }}
 
-      - name: Install X11 packages
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+      - name: Install X11 and GTK3 packages
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgtk-3-dev
 
       - name: Configure CMake
         run: cmake -S . -B build-ubsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=undefined,float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all -O1"

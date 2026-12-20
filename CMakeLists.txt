@@ -319,8 +319,7 @@ if(BUILD_TESTING)
     add_test(NAME eg_engine_platform_tests COMMAND eg_engine_platform_tests)
 endif()
 
-# The editor panels are portable UI code: they build on every platform, and
-# the Win32 pieces are behind _WIN32 shims until B4/B5 port them.
+# The editor panels are portable UI code: they build on every platform.
 add_library(eg_editor_panels STATIC
     src/editor/BenchMode.cpp
     src/editor/EditorApp.cpp
@@ -347,6 +346,23 @@ if(NOT WIN32)
     # Its SSE intrinsics path produces wrong matrix results under GCC,
     # so the portable build uses the scalar reference path.
     target_compile_definitions(eg_editor_panels PRIVATE _XM_NO_INTRINSICS_)
+endif()
+
+if(NOT WIN32)
+    # Native file dialogs on Linux (GTK3 backend). The Win32 implementation
+    # lives in the editor executable and does its own UTF-8 conversion.
+    FetchContent_Declare(
+        nativefiledialog
+        GIT_REPOSITORY https://github.com/btzy/nativefiledialog-extended.git
+        GIT_TAG v1.2.1
+        GIT_SHALLOW TRUE
+    )
+    set(NFD_BUILD_TESTS OFF CACHE BOOL "Do not build NFD tests" FORCE)
+    set(NFD_BUILD_EXAMPLES OFF CACHE BOOL "Do not build NFD examples" FORCE)
+    set(NFD_PORTAL OFF CACHE BOOL "Use the GTK3 backend" FORCE)
+    FetchContent_MakeAvailable(nativefiledialog)
+    target_sources(eg_editor_panels PRIVATE src/editor/NativeFileDialog_linux.cpp)
+    target_link_libraries(eg_editor_panels PRIVATE nfd)
 endif()
 
 if(WIN32)

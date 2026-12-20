@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cwchar>
+#include <string>
+#include <string_view>
 
 namespace {
 
@@ -31,6 +33,21 @@ std::int32_t g_rawDy = 0;
 std::uint64_t g_rawEventsThisFrame = 0;
 std::uint64_t g_rawBatchCalls = 0;
 std::uint64_t g_win32CursorCalls = 0;
+
+// The panels produce UTF-8 titles; the Win32 window takes UTF-16.
+std::wstring WidenUtf8(const std::string_view text)
+{
+    if (text.empty())
+        return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                           static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(),
+                        length);
+    return wide;
+}
 
 bool TrySelectRendererBackend(const wchar_t* commandLine,
                               eg::render::BackendKind& backend)
@@ -530,6 +547,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         renderer.BeginFrame();
         renderer.BeginUiFrame();
         app.DrawUi(renderer);
+        if (app.Panels().ConsumeWindowTitleChanged())
+            SetWindowTextW(window, WidenUtf8(app.Panels().WindowTitle()).c_str());
         ApplyCursorMode(window, g_windowFocused ? app.WantedCursorMode()
                                                 : eg::CursorMode::Normal);
         renderer.EndFrame();

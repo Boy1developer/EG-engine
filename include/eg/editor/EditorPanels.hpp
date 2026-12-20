@@ -81,6 +81,10 @@ public:
     // True while a native file dialog is queued (the host releases the cursor
     // before opening one).
     bool HasPendingFileDialog() const { return !m_pendingFileDialogs.empty(); }
+    // Title the host applies to the native window (the platform owns the
+    // actual call), and whether it changed since the last consume.
+    const std::string& WindowTitle() const { return m_lastWindowTitle; }
+    bool ConsumeWindowTitleChanged();
 
 private:
     void DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer);
@@ -146,7 +150,7 @@ private:
     void WriteCurrentProjectSettings() const;
     void PerformSaveAs(const std::filesystem::path& folder, Scene& scene,
                        eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
-    void UpdateWindowTitle(std::uintptr_t ownerWindow, bool dirty);
+    void UpdateWindowTitle(bool dirty);
     void EnsureRecentProjectsLoaded();
     void RecordRecentProject(const std::filesystem::path& manifestPath);
     std::filesystem::path CurrentSceneDirectory() const;
@@ -247,6 +251,7 @@ private:
     bool m_recentProjectsLoaded = false;
     bool m_frameDirty = false;
     std::string m_lastWindowTitle;
+    bool m_windowTitleChanged = false;
     std::string m_projectIniPath;
     const std::string m_defaultIniPath = "imgui.ini";
     // Scene bar: rename popup state.

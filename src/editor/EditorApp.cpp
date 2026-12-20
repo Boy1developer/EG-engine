@@ -121,6 +121,8 @@ int RunEditorLoop(eg::platform::IPlatform& platform, eg::render::IRenderer& rend
         renderer.BeginFrame();
         renderer.BeginUiFrame();
         app.DrawUi(renderer);
+        if (app.Panels().ConsumeWindowTitleChanged())
+            platform.SetWindowTitle(app.Panels().WindowTitle());
         platform.SetCursorMode(events.focused ? app.WantedCursorMode()
                                               : eg::CursorMode::Normal);
         renderer.EndFrame();
