@@ -1,5 +1,6 @@
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
 
 // windows.h maps LoadImage to LoadImageA/W, which collides with eg::LoadImage
@@ -11,9 +12,11 @@
 #include <cwchar>
 #include <iterator>
 #include <string>
+#endif
 
 namespace eg::editor {
 
+#ifdef _WIN32
 inline void WriteStartupLog(const wchar_t* message)
 {
     wchar_t tempPath[32768]{};
@@ -40,5 +43,9 @@ inline void WriteStartupLog(const wchar_t* message)
     WriteFile(file, newline, sizeof(newline) - sizeof(wchar_t), &written, nullptr);
     CloseHandle(file);
 }
+#else
+// B1 shim: the portable std::filesystem diagnostics replace this in B5.
+inline void WriteStartupLog(const wchar_t*) {}
+#endif
 
 } // namespace eg::editor
