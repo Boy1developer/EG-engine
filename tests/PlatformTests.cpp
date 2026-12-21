@@ -2,6 +2,7 @@
 // unless --visible), pumps events for about a second, and checks sizing,
 // clipboard, title and cursor modes. Runs under xvfb-run on Linux CI.
 #include <eg/platform/IPlatform.hpp>
+#include <eg/render/BackendKind.hpp>
 
 #include <chrono>
 #include <cstdlib>
@@ -98,6 +99,30 @@ int main(const int argc, char** argv)
 
     platform->RequestClose();
     Check(platform->ShouldClose(), "close request is reported");
+
+    // Backend availability is per platform: Direct3D on Windows, Vulkan on Linux.
+#ifdef _WIN32
+    Check(eg::render::BackendKindAvailable(eg::render::BackendKind::DiligentD3D11),
+          "Direct3D 11 is available on Windows");
+    Check(!eg::render::BackendKindAvailable(eg::render::BackendKind::DiligentVulkan),
+          "Vulkan is not available on Windows");
+    Check(eg::render::DefaultBackendKind() == eg::render::BackendKind::DiligentD3D11,
+          "Windows defaults to Direct3D 11");
+#else
+    Check(eg::render::BackendKindAvailable(eg::render::BackendKind::DiligentVulkan),
+          "Vulkan is available on Linux");
+    Check(!eg::render::BackendKindAvailable(eg::render::BackendKind::DiligentD3D11),
+          "Direct3D 11 is not available on Linux");
+    Check(eg::render::DefaultBackendKind() == eg::render::BackendKind::DiligentVulkan,
+          "Linux defaults to Vulkan");
+#endif
+    Check(eg::render::BackendKindAvailable(eg::render::BackendKind::Null),
+          "the null backend is available everywhere");
+    Check(eg::render::ParseBackendKind("Vulkan") == eg::render::BackendKind::DiligentVulkan,
+          "backend names parse case-insensitively");
+    Check(!eg::render::ParseBackendKind("opengl").has_value(),
+          "unknown backend names are rejected");
+
     platform->Shutdown();
     std::cout << "Platform test finished\n";
     return EXIT_SUCCESS;

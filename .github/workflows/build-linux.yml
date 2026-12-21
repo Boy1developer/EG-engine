@@ -35,10 +35,13 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
 
       - name: Build engine and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_engine_editor eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
 
       - name: Run smoke tests
         run: xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
+
+      - name: Run the editor smoke test (Xvfb, null renderer)
+        run: xvfb-run --auto-servernum ./build/EGEngine --renderer=null --smoke-test
 
       - name: Upload test binary artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

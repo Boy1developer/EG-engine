@@ -4,7 +4,7 @@ project(EGEngine VERSION 0.1.1 LANGUAGES CXX)
 enable_language(C)
 
 if(NOT WIN32)
-    message(STATUS "EG Engine: the Diligent editor executable is Windows-only so far; building the portable engine, editor panels and tests.")
+    message(STATUS "EG Engine: building the Linux editor (Vulkan in progress, null renderer today), the portable engine, editor panels and tests.")
 endif()
 
 include(CTest)
@@ -94,6 +94,14 @@ eg_engine_enable_strict_warnings(eg_engine_core)
 add_library(eg_renderer_interface INTERFACE)
 target_include_directories(eg_renderer_interface INTERFACE include)
 target_link_libraries(eg_renderer_interface INTERFACE eg_engine_core)
+
+# A renderer that draws nothing: keeps the editor host loop usable without a
+# GPU (CI smoke runs) and on platforms before a real backend is wired.
+add_library(eg_null_renderer STATIC
+    src/render/NullRenderer.cpp
+)
+target_link_libraries(eg_null_renderer PUBLIC eg_renderer_interface)
+eg_engine_enable_strict_warnings(eg_null_renderer)
 
 if(BUILD_TESTING)
     add_executable(eg_engine_smoke_tests
@@ -313,6 +321,7 @@ endif()
 
 # The editor panels are portable UI code: they build on every platform.
 add_library(eg_editor_panels STATIC
+    src/editor/EditorApp.cpp
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
@@ -322,6 +331,7 @@ add_library(eg_editor_panels STATIC
     src/editor/EventSheetPanel.cpp
     src/editor/ModelCache.cpp
     src/editor/ModelImportDialog.cpp
+    src/editor/NullUiBackend.cpp
     src/editor/SceneViewportRenderer.cpp
 )
 target_include_directories(eg_editor_panels PUBLIC include)
@@ -433,4 +443,31 @@ if(NOT EG_ENGINE_SHADER_FILES)
     message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")
 endif()
 endif() # WIN32: editor, Diligent renderer and the Windows-only tests.
+
+if(NOT WIN32)
+    # The Linux editor host: GLFW window, null renderer today (Diligent
+    # Vulkan arrives in the next steps of the Linux port).
+    add_executable(eg_engine_editor
+        src/editor/LinuxMain.cpp
+    )
+    target_include_directories(eg_engine_editor PRIVATE include)
+    target_link_libraries(eg_engine_editor PRIVATE
+        eg_editor_panels
+        eg_null_renderer
+        eg_platform
+        eg_imgui
+    )
+    target_compile_definitions(eg_engine_editor PRIVATE
+        EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
+    eg_engine_enable_strict_warnings(eg_engine_editor)
+    set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+    # Runtime assets (shaders) next to the executable, like the Windows editor.
+    add_custom_command(TARGET eg_engine_editor POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders"
+            "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
+        VERBATIM
+    )
+endif()
 

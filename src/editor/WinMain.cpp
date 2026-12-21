@@ -3,7 +3,7 @@
 
 #include <imgui.h>
 
-#include <eg/editor/EditorPanels.hpp>
+#include <eg/editor/EditorApp.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/engine/MouseCode.hpp>
 #include <eg/render/DiligentRenderer.hpp>
@@ -28,49 +28,6 @@ std::int32_t g_rawDy = 0;
 std::uint64_t g_rawEventsThisFrame = 0;
 std::uint64_t g_rawBatchCalls = 0;
 std::uint64_t g_win32CursorCalls = 0;
-
-void ApplyEditorTheme()
-{
-    ImGui::StyleColorsDark();
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 0.0F;
-    style.ChildRounding = 12.0F;
-    style.FrameRounding = 7.0F;
-    style.PopupRounding = 8.0F;
-    style.ScrollbarRounding = 8.0F;
-    style.GrabRounding = 6.0F;
-    style.WindowBorderSize = 0.0F;
-    style.ChildBorderSize = 2.0F;
-    style.FrameBorderSize = 0.0F;
-    style.WindowPadding = ImVec2(9.0F, 8.0F);
-    style.FramePadding = ImVec2(9.0F, 6.0F);
-    style.ItemSpacing = ImVec2(7.0F, 6.0F);
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.018F, 0.045F, 0.085F, 1.0F);
-    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.025F, 0.075F, 0.135F, 1.0F);
-    style.Colors[ImGuiCol_PopupBg] = ImVec4(0.035F, 0.085F, 0.15F, 0.98F);
-    style.Colors[ImGuiCol_Border] = ImVec4(0.02F, 0.43F, 0.88F, 0.95F);
-    style.Colors[ImGuiCol_FrameBg] = ImVec4(0.055F, 0.14F, 0.24F, 1.0F);
-    style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.07F, 0.28F, 0.48F, 1.0F);
-    style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.02F, 0.38F, 0.68F, 1.0F);
-    style.Colors[ImGuiCol_TitleBg] = ImVec4(0.018F, 0.045F, 0.085F, 1.0F);
-    style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.025F, 0.09F, 0.17F, 1.0F);
-    style.Colors[ImGuiCol_Button] = ImVec4(0.035F, 0.24F, 0.42F, 1.0F);
-    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.02F, 0.48F, 0.82F, 1.0F);
-    style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.0F, 0.34F, 0.64F, 1.0F);
-    style.Colors[ImGuiCol_Header] = ImVec4(0.025F, 0.26F, 0.46F, 0.8F);
-    style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.02F, 0.43F, 0.72F, 0.9F);
-    style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.02F, 0.36F, 0.64F, 1.0F);
-    style.Colors[ImGuiCol_CheckMark] = ImVec4(0.10F, 0.68F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.05F, 0.52F, 0.9F, 1.0F);
-    style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.2F, 0.72F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_Separator] = ImVec4(0.08F, 0.27F, 0.43F, 0.8F);
-    style.Colors[ImGuiCol_SeparatorHovered] = ImVec4(0.04F, 0.54F, 0.88F, 1.0F);
-    style.Colors[ImGuiCol_ResizeGrip] = ImVec4(0.04F, 0.43F, 0.76F, 0.4F);
-    style.Colors[ImGuiCol_ResizeGripHovered] = ImVec4(0.04F, 0.58F, 0.95F, 0.8F);
-    style.Colors[ImGuiCol_ResizeGripActive] = ImVec4(0.1F, 0.68F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_Text] = ImVec4(0.9F, 0.95F, 1.0F, 1.0F);
-    style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.48F, 0.61F, 0.72F, 1.0F);
-}
 
 bool TrySelectRendererBackend(const wchar_t* commandLine,
                              eg::render::DiligentBackend& backend)
@@ -462,15 +419,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     OutputDebugStringA(" initialized successfully.\n");
     eg::editor::WriteStartupLog(L"Diligent renderer initialized successfully; starting the editor loop.");
 
-    ApplyEditorTheme();
+    eg::editor::ApplyEditorTheme();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     ShowWindow(window, showCommand);
     UpdateWindow(window);
 
-    eg::Scene scene;
-    eg::editor::EditorPanels editor;
-    eg::editor::SceneViewportRenderer viewport;
+    eg::editor::EditorApp app;
     MSG message{};
     bool running = true;
     while (running) {
@@ -491,30 +446,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
 
         // Raw input (only while the cursor is locked) becomes one float delta
         // per frame, clamped like the latch does.
-        editor.AddRawMouseDelta(
+        app.Panels().AddRawMouseDelta(
             (std::clamp)(static_cast<float>(g_rawDx), -eg::kMaxMouseDeltaPerFrame,
                          eg::kMaxMouseDeltaPerFrame),
             (std::clamp)(static_cast<float>(g_rawDy), -eg::kMaxMouseDeltaPerFrame,
                          eg::kMaxMouseDeltaPerFrame));
         g_rawDx = 0;
         g_rawDy = 0;
-        editor.SetMouseDebugCounters(g_rawEventsThisFrame, g_rawBatchCalls,
-                                     g_win32CursorCalls);
+        app.Panels().SetMouseDebugCounters(g_rawEventsThisFrame, g_rawBatchCalls,
+                                           g_win32CursorCalls);
         g_rawEventsThisFrame = 0;
         g_rawBatchCalls = 0;
         g_win32CursorCalls = 0;
 
         // File dialogs are modal; run queued actions between completed ImGui frames.
         // The cursor is released before a dialog so it is usable there.
-        if (editor.HasPendingFileDialog())
+        if (app.Panels().HasPendingFileDialog())
             ApplyCursorMode(window, eg::CursorMode::Normal);
-        editor.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(window), scene, renderer);
-        renderer.BeginFrame();
-        renderer.BeginUiFrame();
-        editor.Draw(scene, viewport, renderer);
-        ApplyCursorMode(window, g_windowFocused ? editor.WantedCursorMode()
+        app.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(window), renderer);
+        app.DrawFrame(renderer, nullptr);
+        ApplyCursorMode(window, g_windowFocused ? app.Panels().WantedCursorMode()
                                                 : eg::CursorMode::Normal);
-        renderer.EndFrame();
+        app.EndFrame(renderer, nullptr);
     }
 
     g_renderer = nullptr;

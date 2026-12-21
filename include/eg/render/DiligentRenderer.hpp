@@ -57,7 +57,7 @@ public:
                          std::uint32_t variantMask) override;
     void ClearMaterialCache() override;
 
-    void BeginUiFrame();
+    void BeginUiFrame() override;
     bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
                              std::uintptr_t wParam, std::intptr_t lParam,
                              std::intptr_t& result);
