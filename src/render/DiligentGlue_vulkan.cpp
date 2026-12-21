@@ -109,12 +109,12 @@ std::unique_ptr<Diligent::ImGuiImplDiligent> CreateImGui(Diligent::IRenderDevice
         Diligent::ImGuiDiligentCreateInfo{device, desc});
 }
 
-bool DeviceRemoved(const DiligentBackend, Diligent::IRenderDevice* device)
+bool DeviceRemoved(const DiligentBackend, Diligent::IRenderDevice*)
 {
-    if (device == nullptr)
-        return true;
-    // Device lost is reported but not recovered in the first Vulkan version.
-    return device->GetDeviceLostReason() != Diligent::DEVICE_LOST_REASON_NONE;
+    // This Diligent version exposes no device-lost query for Vulkan, and the
+    // first Vulkan version does not recover from device loss anyway (D7):
+    // report "not removed" so the Direct3D recovery path never runs here.
+    return false;
 }
 
 bool ExecutableDirectory(std::filesystem::path& directory, const wchar_t*& error)
