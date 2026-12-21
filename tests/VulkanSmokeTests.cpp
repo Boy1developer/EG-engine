@@ -5,6 +5,8 @@
 #include <eg/platform/IPlatform.hpp>
 #include <eg/render/DiligentRenderer.hpp>
 
+#include <imgui.h>
+
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -44,6 +46,10 @@ int main()
     // frame that the Diligent integration owns.
     for (int frame = 0; frame < 6; ++frame) {
         platform->PumpEvents();
+        // No ImGui platform backend yet (imgui_impl_glfw arrives with the
+        // editor UI step), so the display size is fed here; on Windows
+        // imgui_impl_win32 does this.
+        ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
         renderer.BeginFrame();
         renderer.BeginUiFrame();
         renderer.EndFrame();
