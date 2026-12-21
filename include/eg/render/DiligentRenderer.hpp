@@ -10,13 +10,17 @@ namespace eg::render {
 enum class DiligentBackend : std::uint8_t {
     Direct3D11,
     Direct3D12,
+    Vulkan,
 };
 
 constexpr const char* DiligentBackendName(DiligentBackend backend)
 {
-    return backend == DiligentBackend::Direct3D12
-        ? "Diligent Engine / Direct3D 12"
-        : "Diligent Engine / Direct3D 11";
+    switch (backend) {
+    case DiligentBackend::Direct3D12: return "Diligent Engine / Direct3D 12";
+    case DiligentBackend::Vulkan: return "Diligent Engine / Vulkan";
+    case DiligentBackend::Direct3D11: break;
+    }
+    return "Diligent Engine / Direct3D 11";
 }
 
 class DiligentRenderer final : public IRenderer {

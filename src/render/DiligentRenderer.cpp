@@ -1,5 +1,7 @@
 #include <eg/render/DiligentRenderer.hpp>
 
+#include "DiligentPlatformGlue.hpp"
+
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/SceneTransform.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
@@ -9,20 +11,6 @@
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#ifdef LoadImage
-#undef LoadImage // Win32's resource-loading macro conflicts with eg::LoadImage.
-#endif
-#include <d3d11.h>
-#include <d3d12.h>
-
-#include <EngineFactoryD3D12.h>
-#include <EngineFactoryD3D11.h>
-#include <RenderDeviceD3D11.h>
-#include <RenderDeviceD3D12.h>
 #include <DeviceContext.h>
 #include <GraphicsTypes.h>
 #include <PipelineState.h>
@@ -32,9 +20,7 @@
 #include <Sampler.h>
 #include <Texture.h>
 #include <TextureView.h>
-#include <Win32NativeWindow.h>
 #include <RefCntAutoPtr.hpp>
-#include <ImGuiImplWin32.hpp>
 
 #include <DirectXMath.h>
 
@@ -460,8 +446,6 @@ public:
     NativeWindowHandle window = nullptr;
     std::chrono::steady_clock::time_point nextDeviceCheck{};
     std::chrono::steady_clock::time_point nextRecoveryAttempt{};
-    IEngineFactoryD3D11* factoryD3D11 = nullptr;
-    IEngineFactoryD3D12* factoryD3D12 = nullptr;
     RefCntAutoPtr<IRenderDevice> device;
     RefCntAutoPtr<IDeviceContext> context;
     RefCntAutoPtr<ISwapChain> swapChain;
@@ -1057,7 +1041,7 @@ public:
         }
     }
 
-    std::unique_ptr<Diligent::ImGuiImplWin32> imgui;
+    std::unique_ptr<Diligent::ImGuiImplDiligent> imgui;
     MeshData cube;
     MeshData capsule;
     MeshData sphere;
@@ -1489,8 +1473,8 @@ public:
             eg::ImageData image;
             std::string error;
             if (!eg::LoadImage(path, image, &error)) {
-                OutputDebugStringA(("EG Engine: material texture load failed: " +
-                                    PathToUtf8(path) + ": " + error + "\n").c_str());
+                glue::LogDebugA(("EG Engine: material texture load failed: " +
+                                 PathToUtf8(path) + ": " + error + "\n").c_str());
                 return static_cast<ITextureView*>(nullptr);
             }
             ++textureDecodes;
@@ -1525,8 +1509,8 @@ public:
                     loaded[channel] = &channelImages[channel];
                     packedKey += PathToUtf8(path);
                 } else {
-                    OutputDebugStringA(("EG Engine: ORM source map load failed: " +
-                                        PathToUtf8(path) + ": " + error + "\n").c_str());
+                    glue::LogDebugA(("EG Engine: ORM source map load failed: " +
+                                     PathToUtf8(path) + ": " + error + "\n").c_str());
                 }
             }
             packedKey += std::to_string(std::bit_cast<std::uint32_t>(material.roughness));
@@ -1634,16 +1618,10 @@ public:
             return false;
         }
 
-        std::wstring executablePath(32768, L'\0');
-        const DWORD pathLength = GetModuleFileNameW(nullptr, executablePath.data(),
-                                                    static_cast<DWORD>(executablePath.size()));
-        if (pathLength == 0 || pathLength >= executablePath.size()) {
-            initializationError = L"Windows could not locate the editor executable path.";
+        std::filesystem::path executableDirectory;
+        if (!glue::ExecutableDirectory(executableDirectory, initializationError))
             return false;
-        }
-        executablePath.resize(pathLength);
-        shaderPath = std::filesystem::path(executablePath).parent_path() /
-            L"assets" / L"shaders" / L"scene.hlsl";
+        shaderPath = executableDirectory / "assets" / "shaders" / "scene.hlsl";
         std::string source;
         eg::editor::WriteStartupLog(L"Renderer: reading assets\\shaders\\scene.hlsl.");
         if (!ReadShaderSource(source)) {
@@ -1716,7 +1694,7 @@ public:
         std::array<PipelineVariant, 9> newVariants;
         if (!ReadShaderSource(source) ||
             !BuildPipeline(source, newVertexShader, newPixelShader, newVariants)) {
-            OutputDebugStringW(L"EG Engine: shader reload failed; keeping the active pipeline.\n");
+            glue::LogDebugW(L"EG Engine: shader reload failed; keeping the active pipeline.\n");
             nextShaderPoll = now + std::chrono::seconds(2);
             return;
         }
@@ -1729,7 +1707,7 @@ public:
         pixelShader = std::move(newPixelShader);
         pipelineVariants = std::move(newVariants);
         shaderWriteTime = currentWriteTime;
-        OutputDebugStringW(L"EG Engine: scene shader reloaded successfully.\n");
+        glue::LogDebugW(L"EG Engine: scene shader reloaded successfully.\n");
     }
 
     bool CreateRenderTargetResources(Uint32 newWidth, Uint32 newHeight,
@@ -1798,7 +1776,7 @@ public:
             return;
         context->Flush();
         if (!CreateViewportTargets(newWidth, newHeight))
-            OutputDebugStringW(
+            glue::LogDebugW(
                 L"EG Engine: viewport resize failed; retaining the previous targets.\n");
     }
 
@@ -1849,23 +1827,7 @@ public:
 
     bool DeviceRemoved() const
     {
-        if (!device) return true;
-        if (backend == DiligentBackend::Direct3D12) {
-            IRenderDeviceD3D12* nativeDevice = nullptr;
-            device->QueryInterface(IID_RenderDeviceD3D12,
-                                   reinterpret_cast<IObject**>(&nativeDevice));
-            if (nativeDevice == nullptr) return true;
-            const HRESULT reason = nativeDevice->GetD3D12Device()->GetDeviceRemovedReason();
-            nativeDevice->Release();
-            return FAILED(reason);
-        }
-        IRenderDeviceD3D11* nativeDevice = nullptr;
-        device->QueryInterface(IID_RenderDeviceD3D11,
-                               reinterpret_cast<IObject**>(&nativeDevice));
-        if (nativeDevice == nullptr) return true;
-        const HRESULT reason = nativeDevice->GetD3D11Device()->GetDeviceRemovedReason();
-        nativeDevice->Release();
-        return FAILED(reason);
+        return glue::DeviceRemoved(backend, device);
     }
 
 };
@@ -1886,59 +1848,12 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
     }
     m_impl->window = window;
 
-    IDeviceContext* immediateContext = nullptr;
-    if (m_impl->backend == DiligentBackend::Direct3D12) {
-        eg::editor::WriteStartupLog(L"Renderer: resolving D3D12 device factory.");
-        m_impl->factoryD3D12 = GetEngineFactoryD3D12();
-        if (m_impl->factoryD3D12 == nullptr) {
-            m_impl->initializationError = L"The Diligent Direct3D 12 factory is unavailable.";
-            return false;
-        }
-        EngineD3D12CreateInfo engineInfo;
-        eg::editor::WriteStartupLog(L"Renderer: creating D3D12 device and context.");
-        m_impl->factoryD3D12->CreateDeviceAndContextsD3D12(engineInfo, &m_impl->device,
-                                                            &immediateContext);
-    } else {
-        eg::editor::WriteStartupLog(L"Renderer: resolving D3D11 device factory.");
-        m_impl->factoryD3D11 = GetEngineFactoryD3D11();
-        if (m_impl->factoryD3D11 == nullptr) {
-            m_impl->initializationError = L"The Diligent Direct3D 11 factory is unavailable.";
-            return false;
-        }
-        EngineD3D11CreateInfo engineInfo;
-        engineInfo.GraphicsAPIVersion = {11, 0};
-        eg::editor::WriteStartupLog(L"Renderer: creating D3D11 device and context.");
-        m_impl->factoryD3D11->CreateDeviceAndContextsD3D11(engineInfo, &m_impl->device,
-                                                            &immediateContext);
-    }
-    eg::editor::WriteStartupLog(L"Renderer: device/context call returned.");
-    m_impl->context.Attach(immediateContext);
-    if (!m_impl->device || !m_impl->context) {
-        m_impl->initializationError = L"Diligent could not create the Direct3D device or immediate context. Update the graphics driver and confirm Direct3D 11 is available.";
+    if (!glue::CreateDeviceAndSwapChain(m_impl->backend, window, width, height,
+                                       m_impl->device, m_impl->context,
+                                       m_impl->swapChain, m_impl->initializationError)) {
         Shutdown();
         return false;
     }
-
-    SwapChainDesc swapChainDesc;
-    eg::editor::WriteStartupLog(L"Renderer: creating the swap chain.");
-    swapChainDesc.Width = width;
-    swapChainDesc.Height = height;
-    swapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM_SRGB;
-    swapChainDesc.DepthBufferFormat = TEX_FORMAT_D32_FLOAT;
-    Win32NativeWindow nativeWindow{window};
-    if (m_impl->backend == DiligentBackend::Direct3D12) {
-        m_impl->factoryD3D12->CreateSwapChainD3D12(m_impl->device, m_impl->context,
-            swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
-    } else {
-        m_impl->factoryD3D11->CreateSwapChainD3D11(m_impl->device, m_impl->context,
-            swapChainDesc, FullScreenModeDesc{}, nativeWindow, &m_impl->swapChain);
-    }
-    if (!m_impl->swapChain) {
-        m_impl->initializationError = L"Diligent could not attach a Direct3D swap chain to the editor window.";
-        Shutdown();
-        return false;
-    }
-    eg::editor::WriteStartupLog(L"Renderer: swap chain created.");
     if (!m_impl->CreatePipeline()) {
         Shutdown();
         return false;
@@ -1954,9 +1869,7 @@ bool DiligentRenderer::Initialize(NativeWindowHandle window, std::uint32_t width
 
     try {
         eg::editor::WriteStartupLog(L"Renderer: creating Dear ImGui renderer.");
-        m_impl->imgui = Diligent::ImGuiImplWin32::Create(
-            Diligent::ImGuiDiligentCreateInfo{m_impl->device, m_impl->swapChain->GetDesc()},
-            static_cast<HWND>(window));
+        m_impl->imgui = glue::CreateImGui(m_impl->device, m_impl->swapChain->GetDesc(), window);
     } catch (const std::exception&) {
         m_impl->initializationError = L"Diligent's Dear ImGui renderer initialization threw an exception.";
         Shutdown();
@@ -2028,20 +1941,19 @@ void DiligentRenderer::BeginFrame()
     if (m_impl->initialized && now >= m_impl->nextDeviceCheck) {
         m_impl->nextDeviceCheck = now + std::chrono::seconds(1);
         if (m_impl->DeviceRemoved()) {
-            OutputDebugStringW(L"EG Engine: Diligent device was removed; attempting backend recovery.\n");
+            glue::LogDebugW(L"EG Engine: Diligent device was removed; attempting backend recovery.\n");
             m_impl->initialized = false;
         }
     }
     if (!m_impl->initialized && m_impl->window != nullptr && now >= m_impl->nextRecoveryAttempt) {
-        const HWND window = static_cast<HWND>(m_impl->window);
-        RECT client{};
-        if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top) {
+        std::uint32_t recoveryWidth = 0;
+        std::uint32_t recoveryHeight = 0;
+        if (glue::WindowClientSize(m_impl->window, recoveryWidth, recoveryHeight)) {
             m_impl->nextRecoveryAttempt = now + std::chrono::seconds(2);
-            if (Initialize(window, static_cast<std::uint32_t>(client.right - client.left),
-                           static_cast<std::uint32_t>(client.bottom - client.top)))
-                OutputDebugStringW(L"EG Engine: Diligent device recovery succeeded.\n");
+            if (Initialize(m_impl->window, recoveryWidth, recoveryHeight))
+                glue::LogDebugW(L"EG Engine: Diligent device recovery succeeded.\n");
             else
-                OutputDebugStringW(L"EG Engine: Diligent device recovery failed; will retry.\n");
+                glue::LogDebugW(L"EG Engine: Diligent device recovery failed; will retry.\n");
         }
     }
     if (m_impl->initialized) {
@@ -2436,14 +2348,8 @@ bool DiligentRenderer::HandleWindowMessage(NativeWindowHandle window, std::uint3
                                            std::uintptr_t wParam, std::intptr_t lParam,
                                            std::intptr_t& result)
 {
-    if (!m_impl->imgui || window == nullptr)
-        return false;
-    const LRESULT handled = m_impl->imgui->Win32_ProcHandler(
-        static_cast<HWND>(window), message, static_cast<WPARAM>(wParam), static_cast<LPARAM>(lParam));
-    if (handled == 0)
-        return false;
-    result = static_cast<std::intptr_t>(handled);
-    return true;
+    return glue::HandleNativeMessage(m_impl->imgui.get(), window, message, wParam, lParam,
+                                     result);
 }
 
 void DiligentRenderer::EndFrame()
@@ -2509,8 +2415,6 @@ void DiligentRenderer::Shutdown()
     m_impl->swapChain.Release();
     m_impl->context.Release();
     m_impl->device.Release();
-    m_impl->factoryD3D11 = nullptr;
-    m_impl->factoryD3D12 = nullptr;
     m_impl->width = 0;
     m_impl->height = 0;
     m_impl->windowWidth = 0;

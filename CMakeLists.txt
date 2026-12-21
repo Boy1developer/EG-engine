@@ -357,7 +357,10 @@ eg_engine_enable_strict_warnings(eg_editor_panels)
 FetchContent_MakeAvailable(DiligentEngine)
 
 if(WIN32)
-add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
+add_library(eg_diligent_renderer STATIC
+    src/render/DiligentRenderer.cpp
+    src/render/DiligentGlue_d3d.cpp
+)
 target_include_directories(eg_diligent_renderer
     PUBLIC include
     PRIVATE
