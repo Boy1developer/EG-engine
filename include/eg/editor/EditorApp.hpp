@@ -29,7 +29,7 @@ public:
     // uiBackend may be null when the renderer owns ImGui (the Windows Diligent
     // path); otherwise the host's platform backend starts the frame.
     void DrawFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend,
-                   const FrameInput& input = {});
+                   const FrameInput& input = FrameInput{});
     // Finalizes the ImGui frame and presents through the renderer.
     void EndFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend);
     void ProcessPendingActions(std::uintptr_t ownerWindow, eg::render::IRenderer& renderer);
