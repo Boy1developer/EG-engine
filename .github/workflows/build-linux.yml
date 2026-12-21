@@ -34,8 +34,11 @@ jobs:
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
 
+      - name: Build the Diligent Vulkan backend
+        run: cmake --build build --config ${{ matrix.configuration }} --target Diligent-GraphicsEngineVk-static Diligent-Imgui --parallel 2
+
       - name: Build engine and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target Diligent-GraphicsEngineVk-static Diligent-Imgui eg_platform eg_editor_panels eg_null_renderer eg_engine_editor eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_engine_editor eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
 
       - name: Run smoke tests
         run: xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
