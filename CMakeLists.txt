@@ -449,6 +449,7 @@ if(NOT WIN32)
     # Vulkan arrives in the next steps of the Linux port).
     add_executable(eg_engine_editor
         src/editor/LinuxMain.cpp
+        src/editor/NativeFileDialog_linux.cpp
     )
     target_include_directories(eg_engine_editor PRIVATE include)
     target_link_libraries(eg_engine_editor PRIVATE
