@@ -28,8 +28,9 @@ public:
     // Starts the renderer and ImGui frames and draws the editor panels.
     // uiBackend may be null when the renderer owns ImGui (the Windows Diligent
     // path); otherwise the host's platform backend starts the frame.
+    void DrawFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend);
     void DrawFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend,
-                   const FrameInput& input = FrameInput{});
+                   const FrameInput& input);
     // Finalizes the ImGui frame and presents through the renderer.
     void EndFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend);
     void ProcessPendingActions(std::uintptr_t ownerWindow, eg::render::IRenderer& renderer);

@@ -49,6 +49,11 @@ void ApplyEditorTheme()
     style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.48F, 0.61F, 0.72F, 1.0F);
 }
 
+void EditorApp::DrawFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend)
+{
+    DrawFrame(renderer, uiBackend, FrameInput{});
+}
+
 void EditorApp::DrawFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend,
                           const FrameInput& input)
 {
