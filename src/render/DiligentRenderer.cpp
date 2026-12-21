@@ -2336,12 +2336,13 @@ NativeTextureViewHandle DiligentRenderer::TextureView(const TextureHandle textur
     return m_impl->TextureView(texture);
 }
 
-void DiligentRenderer::BeginUiFrame()
+bool DiligentRenderer::BeginUiFrame()
 {
     if (!m_impl->initialized || !m_impl->imgui)
-        return;
+        return false;
     const SwapChainDesc& desc = m_impl->swapChain->GetDesc();
     m_impl->imgui->NewFrame(desc.Width, desc.Height, desc.PreTransform);
+    return true;
 }
 
 bool DiligentRenderer::HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,

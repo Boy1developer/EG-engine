@@ -58,9 +58,12 @@ void EditorApp::DrawFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend
                           const FrameInput& input)
 {
     renderer.BeginFrame();
-    renderer.BeginUiFrame();
+    // The platform backend feeds input and display size first; the renderer's
+    // ImGui integration then starts the ImGui frame when it owns one.
     if (uiBackend != nullptr)
         uiBackend->NewFrame({input.width, input.height, input.deltaSeconds});
+    if (!renderer.BeginUiFrame())
+        ImGui::NewFrame();
     m_panels.Draw(m_scene, m_viewport, renderer);
 }
 

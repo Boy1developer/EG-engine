@@ -5,8 +5,9 @@
 namespace eg::editor {
 
 // Headless ImGui integration: no platform backend and no draw-data consumer.
-// It keeps ImGui's frame pairing valid so the editor UI code runs unchanged
-// with a renderer that does not own ImGui (NullRenderer, GPU-less CI).
+// It only feeds ImGui the display size and delta time, so the editor UI code
+// runs unchanged with a renderer that does not own ImGui (NullRenderer,
+// GPU-less CI); the editor host completes the ImGui frame itself.
 class NullUiBackend final : public IUiBackend {
 public:
     bool Initialize(void* backendWindow, std::string& error) override;

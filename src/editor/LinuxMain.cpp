@@ -3,9 +3,11 @@
 // and --smoke-test runs a fixed number of frames and exits so CI can exercise
 // the editor loop under Xvfb.
 #include <eg/editor/EditorApp.hpp>
+#include <eg/editor/GlfwUiBackend.hpp>
 #include <eg/editor/NullUiBackend.hpp>
 #include <eg/platform/IPlatform.hpp>
 #include <eg/render/BackendKind.hpp>
+#include <eg/render/DiligentRenderer.hpp>
 #include <eg/render/NullRenderer.hpp>
 
 #include <imgui.h>
@@ -116,41 +118,55 @@ int main(const int argc, char** argv)
         std::cerr << "Could not create the editor window: " << error << '\n';
         return 1;
     }
-
-    std::unique_ptr<eg::render::IRenderer> renderer;
-    if (options.backend == eg::render::BackendKind::Null) {
-        renderer = std::make_unique<eg::render::NullRenderer>();
-    } else {
-        // The Diligent Vulkan device and swap chain are wired in the next
-        // steps of the Linux port; the backend exists but has no renderer yet.
-        std::cerr << "The Vulkan renderer is not wired yet on Linux; run with "
-                     "--renderer=null meanwhile.\n";
-        platform->Shutdown();
-        return 1;
-    }
     const eg::platform::NativeWindow nativeWindow = platform->Handle();
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     platform->GetFramebufferSize(width, height);
-    if (!renderer->Initialize(nativeWindow.window, width, height)) {
-        std::cerr << "The renderer could not initialize.\n";
-        platform->Shutdown();
-        return 1;
+
+    std::unique_ptr<eg::render::IRenderer> renderer;
+    std::unique_ptr<eg::editor::IUiBackend> uiBackend;
+    if (options.backend == eg::render::BackendKind::Null) {
+        renderer = std::make_unique<eg::render::NullRenderer>();
+        if (!renderer->Initialize(nativeWindow.window, width, height)) {
+            std::cerr << "The null renderer could not initialize.\n";
+            platform->Shutdown();
+            return 1;
+        }
+        // No ImGui integration exists in the null renderer, so the host owns
+        // the ImGui context and a headless platform backend.
+        ImGui::CreateContext();
+        uiBackend = std::make_unique<eg::editor::NullUiBackend>();
+        if (!uiBackend->Initialize(nullptr, error)) {
+            std::cerr << "The UI backend could not initialize: " << error << '\n';
+            renderer->Shutdown();
+            platform->Shutdown();
+            ImGui::DestroyContext();
+            return 1;
+        }
+    } else {
+        auto diligent = std::make_unique<eg::render::DiligentRenderer>(
+            eg::render::DiligentBackend::Vulkan);
+        if (!diligent->Initialize(nativeWindow.window, width, height)) {
+            std::wcerr << L"The Vulkan renderer could not initialize: "
+                       << diligent->InitializationError() << L'\n';
+            platform->Shutdown();
+            return 1;
+        }
+        // The renderer owns the ImGui context and frame; GLFW only feeds input.
+        uiBackend = std::make_unique<eg::editor::GlfwUiBackend>();
+        if (!uiBackend->Initialize(platform->BackendWindow(), error)) {
+            std::cerr << "The UI backend could not initialize: " << error << '\n';
+            diligent->Shutdown();
+            platform->Shutdown();
+            return 1;
+        }
+        renderer = std::move(diligent);
     }
 
-    ImGui::CreateContext();
     if (options.smokeFrames > 0)
         ImGui::GetIO().IniFilename = nullptr; // no imgui.ini litter in CI
     eg::editor::ApplyEditorTheme();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    eg::editor::NullUiBackend uiBackend;
-    if (!uiBackend.Initialize(platform->BackendWindow(), error)) {
-        std::cerr << "The UI backend could not initialize: " << error << '\n';
-        renderer->Shutdown();
-        platform->Shutdown();
-        ImGui::DestroyContext();
-        return 1;
-    }
 
     eg::editor::EditorApp app;
     bool running = true;
@@ -169,19 +185,20 @@ int main(const int argc, char** argv)
             platform->SetCursorMode(eg::CursorMode::Normal);
         app.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(nativeWindow.window),
                                   *renderer);
-        app.DrawFrame(*renderer, &uiBackend,
+        app.DrawFrame(*renderer, uiBackend.get(),
                       {events.framebufferWidth, events.framebufferHeight,
                        static_cast<float>(events.deltaSeconds)});
         platform->SetCursorMode(events.focused ? app.Panels().WantedCursorMode()
                                                : eg::CursorMode::Normal);
-        app.EndFrame(*renderer, &uiBackend);
+        app.EndFrame(*renderer, uiBackend.get());
         if (options.smokeFrames > 0 && ++frames >= options.smokeFrames)
             running = false;
     }
 
-    uiBackend.Shutdown();
+    uiBackend->Shutdown();
     renderer->Shutdown();
     platform->Shutdown();
-    ImGui::DestroyContext();
+    if (options.backend == eg::render::BackendKind::Null)
+        ImGui::DestroyContext();
     return 0;
 }

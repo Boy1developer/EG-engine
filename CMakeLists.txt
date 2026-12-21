@@ -316,6 +316,7 @@ eg_engine_enable_strict_warnings(eg_platform)
 # UI dependencies.
 add_library(eg_ui_glfw STATIC
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    src/platform/GlfwUiBackend.cpp
 )
 target_link_libraries(eg_ui_glfw PUBLIC eg_imgui eg_platform)
 # The ImGui backend must not pull in the OpenGL headers: the platform runs
@@ -490,8 +491,10 @@ if(NOT WIN32)
     target_include_directories(eg_engine_editor PRIVATE include)
     target_link_libraries(eg_engine_editor PRIVATE
         eg_editor_panels
+        eg_diligent_renderer
         eg_null_renderer
         eg_platform
+        eg_ui_glfw
         eg_imgui
     )
     target_compile_definitions(eg_engine_editor PRIVATE

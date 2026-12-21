@@ -50,6 +50,9 @@ jobs:
       - name: Run the editor smoke test (Xvfb, null renderer)
         run: xvfb-run --auto-servernum ./build/EGEngine --renderer=null --smoke-test
 
+      - name: Run the editor smoke test (Xvfb, Vulkan)
+        run: xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test
+
       - name: Upload test binary artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
