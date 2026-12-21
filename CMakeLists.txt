@@ -529,6 +529,7 @@ if(NOT WIN32)
         target_link_libraries(eg_engine_vulkan_tests PRIVATE
             eg_diligent_renderer
             eg_platform
+            eg_imgui
         )
         eg_engine_enable_strict_warnings(eg_engine_vulkan_tests)
         add_test(NAME eg_engine_vulkan_tests COMMAND eg_engine_vulkan_tests)
