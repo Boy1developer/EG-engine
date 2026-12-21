@@ -521,7 +521,10 @@ if(NOT WIN32)
     if(BUILD_TESTING)
         # Brings up the real Vulkan device and swap chain on the platform
         # window and clears a few frames; runs under Xvfb with lavapipe in CI.
-        add_executable(eg_engine_vulkan_tests tests/VulkanSmokeTests.cpp)
+        add_executable(eg_engine_vulkan_tests
+            tests/VulkanSmokeTests.cpp
+            src/editor/EditorCamera.cpp
+        )
         target_include_directories(eg_engine_vulkan_tests PRIVATE include)
         target_link_libraries(eg_engine_vulkan_tests PRIVATE
             eg_diligent_renderer
