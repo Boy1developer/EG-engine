@@ -6,6 +6,12 @@ namespace eg::editor {
 
 bool NullUiBackend::Initialize(void*, std::string&)
 {
+    // No renderer backend exists to upload the font atlas, so build it here:
+    // ImGui asserts that the atlas is built on every NewFrame.
+    unsigned char* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+    ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
     return true;
 }
 
