@@ -4,7 +4,7 @@ project(EGEngine VERSION 0.1.1 LANGUAGES CXX)
 enable_language(C)
 
 if(NOT WIN32)
-    message(STATUS "EG Engine: the editor requires Windows; building the portable engine and tests only.")
+    message(STATUS "EG Engine: the Diligent editor executable is Windows-only so far; building the portable engine, editor panels and tests.")
 endif()
 
 include(CTest)
@@ -265,9 +265,7 @@ if(BUILD_TESTING)
         target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
     endif()
 endif()
-if(WIN32)
-FetchContent_MakeAvailable(DiligentEngine)
-
+# The editor panels are portable UI code: they build on every platform.
 add_library(eg_editor_panels STATIC
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
@@ -285,6 +283,19 @@ target_compile_definitions(eg_editor_panels PRIVATE
     EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
 target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
 eg_engine_enable_strict_warnings(eg_editor_panels)
+if(NOT WIN32)
+    # DirectXMath includes <sal.h>, which only the Windows SDK provides.
+    # PUBLIC: the panels' public headers include DirectXMath, so every
+    # consumer needs the same setup.
+    target_include_directories(eg_editor_panels PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
+    # Its SSE intrinsics path produces wrong matrix results under GCC,
+    # so the portable build uses the scalar reference path.
+    target_compile_definitions(eg_editor_panels PUBLIC _XM_NO_INTRINSICS_)
+endif()
+
+if(WIN32)
+FetchContent_MakeAvailable(DiligentEngine)
 
 add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
 target_include_directories(eg_diligent_renderer

@@ -14,6 +14,7 @@
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -21,6 +22,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#endif
 
 #include <imgui.h>
 #include <ImGuizmo.h>
@@ -111,6 +113,7 @@ std::filesystem::path Utf8Path(const std::string& value)
     return std::filesystem::path(std::u8string(begin, begin + value.size()));
 }
 
+#ifdef _WIN32
 std::wstring Utf8ToWide(const std::string_view text)
 {
     if (text.empty())
@@ -124,6 +127,7 @@ std::wstring Utf8ToWide(const std::string_view text)
                         length);
     return wide;
 }
+#endif
 
 bool HasProjectManifestExtension(const std::filesystem::path& path)
 {
