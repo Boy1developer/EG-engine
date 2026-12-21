@@ -57,4 +57,9 @@ bool HandleNativeMessage(Diligent::ImGuiImplDiligent* imgui, void* nativeWindow,
 void LogDebugW(const wchar_t* message);
 void LogDebugA(const char* message);
 
+// Releases the platform resources the glue opened (the X11 connection on
+// Linux; nothing on Windows). Called from the renderer shutdown after the
+// device, context and swap chain are released.
+void ShutdownPlatform();
+
 } // namespace eg::render::glue

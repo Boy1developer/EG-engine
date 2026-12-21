@@ -183,4 +183,9 @@ void LogDebugA(const char* message)
     OutputDebugStringA(message);
 }
 
+void ShutdownPlatform()
+{
+    // Nothing to release: the Win32 window is owned by the editor host.
+}
+
 } // namespace eg::render::glue

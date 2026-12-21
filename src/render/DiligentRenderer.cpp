@@ -2415,6 +2415,7 @@ void DiligentRenderer::Shutdown()
     m_impl->swapChain.Release();
     m_impl->context.Release();
     m_impl->device.Release();
+    glue::ShutdownPlatform();
     m_impl->width = 0;
     m_impl->height = 0;
     m_impl->windowWidth = 0;

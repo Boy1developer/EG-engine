@@ -356,27 +356,56 @@ eg_engine_enable_strict_warnings(eg_editor_panels)
 # Fetch Diligent after ImGui/GLFW: DiligentTools' ImGui integration links them.
 FetchContent_MakeAvailable(DiligentEngine)
 
-if(WIN32)
 add_library(eg_diligent_renderer STATIC
     src/render/DiligentRenderer.cpp
-    src/render/DiligentGlue_d3d.cpp
 )
 target_include_directories(eg_diligent_renderer
     PUBLIC include
-    PRIVATE
-        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Platforms/Win32/interface
-        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Common/interface
+    PRIVATE ${DiligentEngine_SOURCE_DIR}/DiligentCore/Common/interface
 )
-target_link_libraries(eg_diligent_renderer
-    PUBLIC eg_renderer_interface
-    PRIVATE
-        Diligent-GraphicsEngineD3D11-static
-        Diligent-GraphicsEngineD3D12-static
-        Diligent-Imgui
-        DirectXMath
-)
+target_link_libraries(eg_diligent_renderer PUBLIC eg_renderer_interface)
+if(WIN32)
+    target_sources(eg_diligent_renderer PRIVATE src/render/DiligentGlue_d3d.cpp)
+    target_include_directories(eg_diligent_renderer PRIVATE
+        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Platforms/Win32/interface)
+    target_link_libraries(eg_diligent_renderer
+        PRIVATE
+            Diligent-GraphicsEngineD3D11-static
+            Diligent-GraphicsEngineD3D12-static
+            Diligent-Imgui
+            DirectXMath
+    )
+else()
+    # The ImGui renderer integration from DiligentTools without its stale X11/
+    # XCB platform files: the editor feeds ImGui input through imgui_impl_glfw.
+    add_library(eg_imgui_diligent STATIC
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/src/ImGuiDiligentRenderer.cpp
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/src/ImGuiImplDiligent.cpp
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/src/ImGuiUtils.cpp
+    )
+    target_include_directories(eg_imgui_diligent PUBLIC
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/interface)
+    target_link_libraries(eg_imgui_diligent PUBLIC
+        eg_imgui
+        Diligent-Common
+        Diligent-PlatformInterface
+        Diligent-GraphicsEngineInterface
+        Diligent-GraphicsAccessories
+        Diligent-GraphicsTools)
+
+    target_sources(eg_diligent_renderer PRIVATE src/render/DiligentGlue_vulkan.cpp)
+    target_link_libraries(eg_diligent_renderer
+        PRIVATE
+            Diligent-GraphicsEngineVk-static
+            eg_imgui_diligent
+            DirectXMath
+            X11
+            X11-xcb
+    )
+endif()
 eg_engine_enable_strict_warnings(eg_diligent_renderer)
 
+if(WIN32)
 add_executable(eg_engine_editor WIN32
     src/editor/WinMain.cpp
     src/editor/NativeFileDialog_win32.cpp
@@ -478,5 +507,28 @@ if(NOT WIN32)
             "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
         VERBATIM
     )
+
+    foreach(required_target IN ITEMS
+        Diligent-GraphicsEngineVk-static
+        eg_imgui_diligent
+        eg_diligent_renderer
+    )
+        if(NOT TARGET ${required_target})
+            message(FATAL_ERROR "Required Linux renderer target '${required_target}' is missing.")
+        endif()
+    endforeach()
+
+    if(BUILD_TESTING)
+        # Brings up the real Vulkan device and swap chain on the platform
+        # window and clears a few frames; runs under Xvfb with lavapipe in CI.
+        add_executable(eg_engine_vulkan_tests tests/VulkanSmokeTests.cpp)
+        target_include_directories(eg_engine_vulkan_tests PRIVATE include)
+        target_link_libraries(eg_engine_vulkan_tests PRIVATE
+            eg_diligent_renderer
+            eg_platform
+        )
+        eg_engine_enable_strict_warnings(eg_engine_vulkan_tests)
+        add_test(NAME eg_engine_vulkan_tests COMMAND eg_engine_vulkan_tests)
+    endif()
 endif()
 
