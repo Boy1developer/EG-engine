@@ -254,7 +254,8 @@ if(NOT WIN32)
     # <sal.h> comes from compat/sal outside the Windows SDK, and the SSE
     # intrinsics path produces wrong matrix results under GCC, so the
     # reference scalar path is used.
-    target_include_directories(DirectXMath INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
+    target_include_directories(DirectXMath INTERFACE
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/compat/sal>")
     target_compile_definitions(DirectXMath INTERFACE _XM_NO_INTRINSICS_)
 endif()
 if(BUILD_TESTING)
