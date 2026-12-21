@@ -193,20 +193,30 @@ add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
 target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 target_link_libraries(eg_engine_core PRIVATE ufbx)
 
-if(WIN32)
+# Diligent Engine: Direct3D on Windows, Vulkan on Linux (the only graphics
+# API available there). One renderer code base, one shader source.
 set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
 set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
 set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
 set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Do not build Diligent tests" FORCE)
-set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
-set(DILIGENT_NO_DIRECT3D12 OFF CACHE BOOL "Build the Diligent D3D12 backend" FORCE)
 set(DILIGENT_NO_OPENGL ON CACHE BOOL "Do not build the unused OpenGL backend" FORCE)
-set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend" FORCE)
+set(DILIGENT_NO_METAL ON CACHE BOOL "Do not build the unused Metal backend" FORCE)
 set(DILIGENT_NO_WEBGPU ON CACHE BOOL "Do not build the unused WebGPU backend" FORCE)
 set(DILIGENT_NO_ARCHIVER ON CACHE BOOL "Do not build the unused Diligent archiver" FORCE)
 set(DILIGENT_NO_RENDER_STATE_PACKAGER ON CACHE BOOL "Do not build the unused render-state packager" FORCE)
 set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "Do not install fetched DiligentCore" FORCE)
 set(DILIGENT_INSTALL_TOOLS OFF CACHE BOOL "Do not install fetched DiligentTools" FORCE)
+if(WIN32)
+    set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
+    set(DILIGENT_NO_DIRECT3D12 OFF CACHE BOOL "Build the Diligent D3D12 backend" FORCE)
+    set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend on Windows" FORCE)
+else()
+    set(DILIGENT_NO_DIRECT3D11 ON CACHE BOOL "Direct3D does not exist on Linux" FORCE)
+    set(DILIGENT_NO_DIRECT3D12 ON CACHE BOOL "Direct3D does not exist on Linux" FORCE)
+    set(DILIGENT_NO_VULKAN OFF CACHE BOOL "Build the Diligent Vulkan backend" FORCE)
+endif()
+# HLSL stays enabled (DILIGENT_NO_HLSL and DILIGENT_NO_GLSLANG default OFF):
+# the Vulkan backend consumes SPIR-V compiled from the same HLSL shader source.
 FetchContent_Declare(
     DiligentEngine
     GIT_REPOSITORY https://github.com/DiligentGraphics/DiligentEngine.git
@@ -215,6 +225,7 @@ FetchContent_Declare(
     GIT_SHALLOW FALSE
 )
 
+if(WIN32)
 # Diligent's default Release flags enable AVX2, which is unavailable on some supported x64 CPUs.
 # Keep its normal /O2 optimization while building the renderer for the baseline x64 instruction set.
 set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "" CACHE STRING
@@ -237,6 +248,15 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(directxmath)
+if(NOT WIN32)
+    # D6: the portable DirectXMath setup lives on the target itself so every
+    # consumer (engine, editor panels, renderer, tests) gets it from one place.
+    # <sal.h> comes from compat/sal outside the Windows SDK, and the SSE
+    # intrinsics path produces wrong matrix results under GCC, so the
+    # reference scalar path is used.
+    target_include_directories(DirectXMath INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
+    target_compile_definitions(DirectXMath INTERFACE _XM_NO_INTRINSICS_)
+endif()
 if(BUILD_TESTING)
     target_link_libraries(eg_engine_smoke_tests PRIVATE DirectXMath)
 endif()
@@ -264,14 +284,6 @@ add_library(imgui ALIAS eg_imgui)
 if(BUILD_TESTING)
     # SceneViewportRenderer.cpp (used by smoke tests) needs ImGui/ImGuizmo.
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_imgui imguizmo)
-    if(NOT WIN32)
-        # DirectXMath includes <sal.h>, which only the Windows SDK provides.
-        target_include_directories(eg_engine_smoke_tests PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
-        # Its SSE intrinsics path produces wrong matrix results under GCC,
-        # so the portable test build uses the scalar reference path.
-        target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
-    endif()
 endif()
 
 # Platform abstraction: GLFW behind IPlatform. X11 only on Linux for now
@@ -339,20 +351,11 @@ target_compile_definitions(eg_editor_panels PRIVATE
     EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
 target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
 eg_engine_enable_strict_warnings(eg_editor_panels)
-if(NOT WIN32)
-    # DirectXMath includes <sal.h>, which only the Windows SDK provides.
-    # PUBLIC: the panels' public headers include DirectXMath, so every
-    # consumer needs the same setup.
-    target_include_directories(eg_editor_panels PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
-    # Its SSE intrinsics path produces wrong matrix results under GCC,
-    # so the portable build uses the scalar reference path.
-    target_compile_definitions(eg_editor_panels PUBLIC _XM_NO_INTRINSICS_)
-endif()
 
-if(WIN32)
+# Fetch Diligent after ImGui/GLFW: DiligentTools' ImGui integration links them.
 FetchContent_MakeAvailable(DiligentEngine)
 
+if(WIN32)
 add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
 target_include_directories(eg_diligent_renderer
     PUBLIC include
@@ -384,7 +387,7 @@ target_link_libraries(eg_engine_editor PRIVATE
     shell32
 )
 target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
-target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN EG_ENGINE_HAS_D3D=1)
 eg_engine_enable_strict_warnings(eg_engine_editor)
 set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
 file(GLOB EG_ENGINE_SHADER_FILES CONFIGURE_DEPENDS
@@ -459,7 +462,8 @@ if(NOT WIN32)
         eg_imgui
     )
     target_compile_definitions(eg_engine_editor PRIVATE
-        EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
+        EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}"
+        EG_ENGINE_HAS_VULKAN=1)
     eg_engine_enable_strict_warnings(eg_engine_editor)
     set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
     # Runtime assets (shaders) next to the executable, like the Windows editor.
