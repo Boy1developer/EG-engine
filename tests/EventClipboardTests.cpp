@@ -259,16 +259,17 @@ void TestPastePositions()
 void TestDuplicateAndRemove()
 {
     EventSheet sheet = SheetWithEvent();
-    Event& event = sheet.events.front();
+    // Keep the event id by value: the edits below may rebuild the sheet.
+    const std::uint64_t eventId = sheet.events.front().id;
     for (int index = 0; index < 3; ++index) {
         Condition row;
         row.id = sheet.AllocateId();
         row.kind = ConditionKind::AnyKeyPressed;
-        event.conditions.push_back(row);
+        sheet.events.front().conditions.push_back(row);
     }
-    const std::uint64_t first = event.conditions[0].id;
-    const std::uint64_t third = event.conditions[2].id;
-    auto duplicate = DuplicateConditions(sheet, event.id, {first, third});
+    const std::uint64_t first = sheet.events.front().conditions[0].id;
+    const std::uint64_t third = sheet.events.front().conditions[2].id;
+    auto duplicate = DuplicateConditions(sheet, eventId, {first, third});
     Check(duplicate.ok && duplicate.createdIds.size() == 2,
           "duplicating two rows creates two copies");
     const auto& rows = sheet.events.front().conditions;
@@ -290,7 +291,7 @@ void TestDuplicateAndRemove()
     Check(copied.conditions.size() == 2 && copied.conditions[0].id == first &&
               copied.conditions[1].id == secondRow.id,
           "a copy is in document order whatever the selection order");
-    const std::size_t removed = RemoveConditions(sheet, event.id, {first, third});
+    const std::size_t removed = RemoveConditions(sheet, eventId, {first, third});
     Check(removed == 2 && sheet.events.front().conditions.size() == 3,
           "removing a selection removes exactly the selected rows");
     Check(copied.conditions.size() == 2,
