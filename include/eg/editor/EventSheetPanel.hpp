@@ -2,6 +2,7 @@
 
 #include <eg/editor/EventPickerDialog.hpp>
 #include <eg/engine/EventClipboard.hpp>
+#include <eg/engine/EventDropMath.hpp>
 #include <eg/engine/EventSheet.hpp>
 
 #include <cstdint>
@@ -86,12 +87,14 @@ private:
         DuplicateSelection,
         PasteRows,   // payload into eventId after rowId (0 = end of the column)
         PasteEvents, // payload after eventId (0 = end of the sheet)
+        DropEvent,   // ids = {insertIndex}, rowId = depth, copy = Ctrl+drag
     };
 
     struct PendingEdit {
         EditKind kind = EditKind::None;
         std::uint64_t eventId = 0;
         std::uint64_t rowId = 0;
+        bool copy = false;
         std::vector<std::uint64_t> ids;
         EventClipboardPayload payload;
         EventClipboardObjectContext objectContext;
@@ -128,6 +131,11 @@ private:
     void DuplicateSelection();
     void RemoveSelection();
     void OpenPrimaryRow(Scene& scene);
+    // One frame of an event drag: starts after a 4 px move, shows the ghost
+    // and indicator, applies one pending edit on release.
+    void UpdateEventDrag(EventSheet& sheet, const EventSheetPanelContext& context,
+                         float originX, float originY, float width, float rowHeight);
+    std::size_t HoveredEventIndex(const EventSheet& sheet, float y, float originY) const;
     void RequestEdit(const EditKind kind, std::uint64_t eventId, std::uint64_t rowId = 0);
     void ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output);
 
@@ -143,6 +151,16 @@ private:
     std::string m_localClipboardText;
     std::string m_statusMessage;
     std::string m_sceneOrigin;
+
+    // Event drag state (UI only): pending until the pointer moves 4 px.
+    enum class DragMode { None, Pending, Active };
+    DragMode m_dragMode = DragMode::None;
+    std::uint64_t m_dragSourceId = 0;
+    float m_dragStartX = 0.0F;
+    float m_dragStartY = 0.0F;
+    bool m_dragCopy = false;
+    std::string m_dragLabel; // preformatted ghost text, built once
+    EventDropTarget m_dropTarget;
 
     float m_split = 0.5F;
     bool m_splitManual = false;

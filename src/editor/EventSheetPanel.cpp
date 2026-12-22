@@ -845,6 +845,111 @@ void EventSheetPanel::OpenPrimaryRow(Scene& scene)
     }
 }
 
+std::size_t EventSheetPanel::HoveredEventIndex(const EventSheet& sheet, const float y,
+                                               const float originY) const
+{
+    if (m_offsets.empty())
+        return EventSheet::npos;
+    const auto found = std::upper_bound(m_offsets.begin(), m_offsets.end(), y - originY);
+    if (found == m_offsets.begin())
+        return EventSheet::npos;
+    std::size_t index = static_cast<std::size_t>(found - m_offsets.begin() - 1);
+    if (index >= sheet.events.size())
+        return EventSheet::npos;
+    while (index > 0 && m_hidden[index])
+        --index;
+    return m_hidden[index] ? EventSheet::npos : index;
+}
+
+void EventSheetPanel::UpdateEventDrag(EventSheet& sheet, const EventSheetPanelContext& context,
+                                      const float originX, const float originY,
+                                      const float width, const float rowHeight)
+{
+    if (m_dragMode == DragMode::None)
+        return;
+    const ImGuiIO& io = ImGui::GetIO();
+    if (context.readOnly || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        m_dragMode = DragMode::None;
+        m_dropTarget = EventDropTarget{};
+        return;
+    }
+    if (m_dragMode == DragMode::Pending) {
+        const float dx = io.MousePos.x - m_dragStartX;
+        const float dy = io.MousePos.y - m_dragStartY;
+        if (dx * dx + dy * dy < 16.0F) { // 4 px
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                m_dragMode = DragMode::None;
+            return;
+        }
+        m_dragMode = DragMode::Active;
+        m_dragCopy = io.KeyCtrl || io.KeySuper;
+    }
+    m_dragCopy = io.KeyCtrl || io.KeySuper;
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        // Release: one edit through the pending path (one undo step).
+        if (m_dropTarget.valid && m_pending.kind == EditKind::None) {
+            PendingEdit pending;
+            pending.kind = EditKind::DropEvent;
+            pending.eventId = m_dragSourceId;
+            pending.ids = {m_dropTarget.insertIndex};
+            pending.rowId = m_dropTarget.depth;
+            pending.copy = m_dragCopy;
+            if (m_dragCopy)
+                pending.payload.events = sheet.CopySubtree(m_dragSourceId);
+            m_pending = std::move(pending);
+        }
+        m_dragMode = DragMode::None;
+        m_dropTarget = EventDropTarget{};
+        return;
+    }
+    // Auto-scroll near the table edges; the speed grows toward the edge.
+    const float viewTop = ImGui::GetWindowPos().y;
+    const float viewBottom = viewTop + ImGui::GetWindowHeight();
+    constexpr float kScrollZone = 40.0F;
+    if (io.MousePos.y < viewTop + kScrollZone)
+        ImGui::SetScrollY(ImGui::GetScrollY() -
+                          (std::max)(2.0F, (viewTop + kScrollZone - io.MousePos.y) * 0.5F));
+    else if (io.MousePos.y > viewBottom - kScrollZone)
+        ImGui::SetScrollY(ImGui::GetScrollY() +
+                          (std::max)(2.0F, (io.MousePos.y - viewBottom + kScrollZone) * 0.5F));
+
+    EventDropInput input;
+    input.sourceId = m_dragSourceId;
+    input.copy = io.KeyCtrl || io.KeySuper;
+    input.hidden = &m_hidden;
+    const std::size_t hovered = HoveredEventIndex(sheet, io.MousePos.y, originY);
+    if (hovered != EventSheet::npos) {
+        input.hoveredIndex = hovered;
+        const float top = originY + m_offsets[hovered];
+        const float height = (std::max)(m_heights[hovered], 1.0F);
+        input.verticalFraction = std::clamp((io.MousePos.y - top) / height, 0.0F, 1.0F);
+    } else if (io.MousePos.y < originY) {
+        input.hoveredIndex = 0;
+        input.verticalFraction = 0.0F;
+    }
+    input.horizontalDepth = (io.MousePos.x - originX) / kIndentWidth;
+    m_dropTarget = ComputeEventDropTarget(sheet, input);
+
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    const float lineY = originY + m_offsets[m_dropTarget.insertIndex];
+    const float lineX = originX + static_cast<float>(m_dropTarget.depth) * kIndentWidth;
+    const ImU32 lineColor = m_dropTarget.valid ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
+                                              : IM_COL32(230, 80, 80, 255);
+    drawList->AddLine({lineX, lineY}, {originX + width, lineY}, lineColor, 2.0F);
+    drawList->AddTriangleFilled({lineX, lineY - 5.0F}, {lineX, lineY + 5.0F},
+                               {lineX + 7.0F, lineY}, lineColor);
+    // Ghost of the dragged event follows the pointer.
+    const float ghostWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
+    drawList->AddRectFilled({io.MousePos.x + 10.0F, io.MousePos.y - 2.0F},
+                            {io.MousePos.x + 18.0F + ghostWidth, io.MousePos.y + rowHeight},
+                            ImGui::GetColorU32(ImGuiCol_PopupBg, 0.85F), 3.0F);
+    drawList->AddText({io.MousePos.x + 14.0F, io.MousePos.y},
+                      ImGui::GetColorU32(ImGuiCol_Text), m_dragLabel.c_str());
+    if (!m_dropTarget.valid && !m_dropTarget.reason.empty())
+        ImGui::SetTooltip("%s", m_dropTarget.reason.c_str());
+}
+
 void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output)
 {
     const PendingEdit pending = m_pending;
@@ -999,6 +1104,35 @@ void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput&
         if (!edit.createdIds.empty())
             m_selectedEventId = edit.createdIds.back();
         m_statusMessage = PasteStatus(pending.payload, edit);
+        break;
+    }
+    case EditKind::DropEvent: {
+        const std::size_t insertIndex =
+            pending.ids.empty() ? sheet.events.size() : pending.ids.front();
+        const auto depth = static_cast<std::uint8_t>(pending.rowId);
+        std::uint64_t created = 0;
+        if (pending.copy) {
+            std::vector<Event> subtree = pending.payload.events;
+            Event* root = sheet.InsertSubtree(insertIndex, depth, std::move(subtree));
+            if (root == nullptr) {
+                m_statusMessage = "The event cannot be copied there.";
+                return;
+            }
+            created = root->id;
+        } else {
+            const std::size_t result = sheet.MoveSubtree(pending.eventId, insertIndex, depth);
+            if (result == EventSheet::npos) {
+                m_statusMessage = "The event cannot be moved there.";
+                return;
+            }
+            created = sheet.events[result].id;
+        }
+        SelectOnly(SelectionScope::Events, created, created);
+        const std::size_t children = sheet.SubtreeSize(created) - 1;
+        m_statusMessage = std::string(pending.copy ? "Copied event" : "Moved event") +
+            (children == 0 ? std::string()
+                           : " with " + std::to_string(children) +
+                                 (children == 1 ? " sub-event" : " sub-events"));
         break;
     }
     }
@@ -1385,7 +1519,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         // The event-wide hit area comes last so the row and add-bar text win
         // the mouse inside it; everything else is event space.
         ImGui::SetCursorScreenPos({origin.x, top});
-        ImGui::InvisibleButton("##event", ImVec2(width, eventHeight));
+        ImGui::InvisibleButton("##event", ImVec2(eventWidth, eventHeight));
         const bool eventHovered = ImGui::IsItemHovered();
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
             if (io.KeyShift)
@@ -1394,6 +1528,18 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 ToggleSelection(SelectionScope::Events, event.id, event.id);
             else
                 SelectOnly(SelectionScope::Events, event.id, event.id);
+        }
+        // A drag of the event (with its subtree) starts after a 4 px move so
+        // the plain click and double-click keep working.
+        if (!context.readOnly && m_dragMode == DragMode::None && ImGui::IsItemActive()) {
+            m_dragMode = DragMode::Pending;
+            m_dragSourceId = event.id;
+            m_dragStartX = io.MousePos.x;
+            m_dragStartY = io.MousePos.y;
+            m_dragLabel = m_numbers[index];
+            const std::size_t subtree = sheet.SubtreeEnd(index) - index;
+            if (subtree > 1)
+                m_dragLabel += "  +" + std::to_string(subtree - 1);
         }
         if (!context.readOnly && !rowHovered && eventHovered &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -1483,6 +1629,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 RemoveSelection();
             ImGui::EndPopup();
         }
+        // Dimmed while it is being dragged.
+        if (m_dragMode == DragMode::Active && event.id == m_dragSourceId)
+            drawList->AddRectFilled({eventLeft, top}, {eventLeft + eventWidth, top + eventHeight},
+                                    IM_COL32(0, 0, 0, 96), 4.0F);
         ImGui::PopID();
     }
 
@@ -1523,6 +1673,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     }
     if (ImGui::IsItemHovered() || ImGui::IsItemActive())
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+
+    UpdateEventDrag(sheet, context, origin.x, origin.y, width, rowHeight);
 
     // Selection count in the panel footer.
     if (!m_selectedIds.empty()) {
