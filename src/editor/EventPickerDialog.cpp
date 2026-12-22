@@ -6,7 +6,9 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MaterialProperties.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/ValueRange.hpp>
 
 #include <imgui.h>
 
@@ -1244,6 +1246,22 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             lightItem("Is on", ConditionKind::LightEnabled, 7100);
             lightItem("Casts shadows", ConditionKind::LightShadowsEnabled, 7101);
             lightItem("Shadow quality", ConditionKind::LightShadowQuality, 7102);
+            const auto lightNumberItem = [this](const char* label, const ObjectProperty property,
+                                                const int id) {
+                ImGui::PushID(id);
+                const bool clicked = IconSelectable(EventIcon::Position, label);
+                ImGui::PopID();
+                if (!clicked)
+                    return;
+                m_conditionDraft = Condition{};
+                m_conditionDraft.objectId = m_objectId;
+                m_conditionDraft.kind = ConditionKind::ObjectNumber;
+                m_conditionDraft.property = property;
+                OpenParameters(Page::ObjectItems);
+            };
+            lightNumberItem("Intensity", ObjectProperty::LightIntensity, 7110);
+            lightNumberItem("Shadow strength", ObjectProperty::LightShadowStrength, 7111);
+            lightNumberItem("Shadow bias", ObjectProperty::LightShadowBias, 7112);
         }
         return;
     }
@@ -1421,6 +1439,25 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
         lightItem("Light on / off / toggle", ActionKind::SetLightEnabled, 8101);
         lightItem("Shadows on / off / toggle", ActionKind::SetLightShadowsEnabled, 8102);
         lightItem("Shadow quality", ActionKind::SetLightShadowQuality, 8103);
+        const auto lightNumberItem = [this](const char* label, const ObjectProperty property,
+                                            const int id) {
+            ImGui::PushID(id);
+            const bool clicked = IconSelectable(EventIcon::Position, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.kind = ActionKind::ObjectNumber;
+            m_actionDraft.property = property;
+            m_actionKind = ActionKind::ObjectNumber;
+            m_actionDraft.args.assign(ActionArgumentCount(ActionKind::ObjectNumber),
+                                      std::string{});
+            OpenParameters(Page::ObjectItems);
+        };
+        lightNumberItem("Set intensity", ObjectProperty::LightIntensity, 8110);
+        lightNumberItem("Set shadow strength", ObjectProperty::LightShadowStrength, 8111);
+        lightNumberItem("Set shadow bias", ObjectProperty::LightShadowBias, 8112);
     }
 }
 
@@ -1792,8 +1829,12 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                     : draft.property == ObjectProperty::Transmission
                     ? std::string_view("transmission")
                     : std::string_view();
-                if (!id.empty())
+                if (!id.empty()) {
                     MaterialRangeHint(MaterialPropertyIndex(id));
+                } else if (IsLightProperty(draft.property)) {
+                    const ValueRange range = PropertyRange(draft.property);
+                    ImGui::TextDisabled("Allowed range: %g to %g", range.lo, range.hi);
+                }
             }
             ExpressionField(scene, "Value to compare", draft.value, overlay);
         };
@@ -2027,6 +2068,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         if (draft.kind == ActionKind::SetLightShadowQuality) {
             ImGui::TextUnformatted("Shadow quality");
             ShadowQualityCombo("##lightQuality", draft.mode);
+        }
+        if (draft.kind == ActionKind::ObjectNumber && IsLightProperty(draft.property)) {
+            const ValueRange range = PropertyRange(draft.property);
+            ImGui::TextDisabled("Allowed range: %g to %g", range.lo, range.hi);
         }
         if (draft.kind == ActionKind::ObjectNumber ||
             draft.kind == ActionKind::SetMaterialNumber ||
