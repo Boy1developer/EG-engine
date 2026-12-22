@@ -126,6 +126,48 @@ int main(const int argc, char** argv)
               << " objects; draw calls in the last frame: " << renderer.Stats().drawCalls
               << '\n';
 
+    // Offscreen render targets (the viewport preview path): create, render
+    // into, resize, render again and release.
+    eg::render::RenderTargetHandle target = renderer.CreateRenderTarget(320, 180);
+    if (target == eg::render::InvalidRenderTargetHandle) {
+        std::cerr << "FAIL: render target creation\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    renderer.RenderScene(scene, camera, target);
+    if (renderer.RenderTargetTexture(target) == nullptr) {
+        std::cerr << "FAIL: render target has no texture view\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    renderer.ResizeRenderTarget(target, 480, 270);
+    renderer.RenderScene(scene, camera, target);
+    renderer.DestroyRenderTarget(target);
+    std::cout << "offscreen render target round trip finished\n";
+
+    // Window resize: the swap chain follows the platform window, the next
+    // frame renders at the new size.
+    platform->SetWindowSize(800, 480);
+    std::uint32_t resizedWidth = width;
+    std::uint32_t resizedHeight = height;
+    for (int attempt = 0; attempt < 50 && resizedWidth == width && resizedHeight == height;
+         ++attempt) {
+        platform->PumpEvents();
+        platform->GetFramebufferSize(resizedWidth, resizedHeight);
+    }
+    width = resizedWidth;
+    height = resizedHeight;
+    std::cout << "resized window to " << width << 'x' << height << std::endl;
+    renderer.Resize(width, height);
+    ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+    renderer.BeginFrame();
+    renderer.BeginUiFrame();
+    renderer.RenderScene(scene, camera);
+    renderer.EndFrame();
+    std::cout << "frame after resize finished\n";
+
     renderer.Shutdown();
     platform->Shutdown();
     std::cout << "Vulkan smoke test finished\n";

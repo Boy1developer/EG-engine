@@ -181,6 +181,12 @@ int main(const int argc, char** argv)
         }
         app.Panels().AddRawMouseDelta(static_cast<float>(events.rawDeltaX),
                                      static_cast<float>(events.rawDeltaY));
+        // The swap chain follows the window size.
+        if (events.framebufferWidth != width || events.framebufferHeight != height) {
+            width = events.framebufferWidth;
+            height = events.framebufferHeight;
+            renderer->Resize(width, height);
+        }
         if (app.Panels().HasPendingFileDialog())
             platform->SetCursorMode(eg::CursorMode::Normal);
         app.ProcessPendingActions(reinterpret_cast<std::uintptr_t>(nativeWindow.window),

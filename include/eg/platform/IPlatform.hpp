@@ -73,6 +73,9 @@ public:
     virtual bool ShouldClose() const = 0;
     virtual void RequestClose() = 0;
 
+    // Resizes the native window (the swap chain follows through the host).
+    virtual void SetWindowSize(std::uint32_t width, std::uint32_t height) = 0;
+
     virtual void GetFramebufferSize(std::uint32_t& width, std::uint32_t& height) const = 0;
     virtual float ContentScale() const = 0;
     virtual NativeWindow Handle() const = 0;

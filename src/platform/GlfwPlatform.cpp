@@ -106,6 +106,12 @@ public:
             glfwSetWindowShouldClose(m_window, GLFW_TRUE);
     }
 
+    void SetWindowSize(const std::uint32_t width, const std::uint32_t height) override
+    {
+        if (m_window != nullptr)
+            glfwSetWindowSize(m_window, static_cast<int>(width), static_cast<int>(height));
+    }
+
     void GetFramebufferSize(std::uint32_t& width, std::uint32_t& height) const override
     {
         width = m_events.framebufferWidth;
