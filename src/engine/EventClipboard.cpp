@@ -241,6 +241,17 @@ std::optional<EventClipboardPayload> ParseEventClipboard(const std::string_view 
                 return std::nullopt;
             if (!ValidEventLengths(event, error))
                 return std::nullopt;
+            // Event blocks store depths relative to their root: the first
+            // event is depth 0 and no level is skipped.
+            if (payload.events.empty()) {
+                if (event.depth != 0) {
+                    json::SetError(error, "The event block must start at depth 0.");
+                    return std::nullopt;
+                }
+            } else if (event.depth > payload.events.back().depth + 1) {
+                json::SetError(error, "The event block skips a nesting level.");
+                return std::nullopt;
+            }
             payload.events.push_back(std::move(event));
             break;
         }
@@ -508,14 +519,25 @@ EventClipboardPayload CopyEvents(const EventSheet& sheet,
     payload.kind = EventClipboardKind::Event;
     payload.origin = std::move(origin);
     const std::unordered_set<std::uint64_t> wanted(eventIds.begin(), eventIds.end());
-    for (const Event& event : sheet.events) {
-        if (!wanted.contains(event.id))
+    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        if (!wanted.contains(sheet.events[index].id))
             continue;
-        for (const Condition& condition : event.conditions)
-            CollectObjects(payload, condition.objectId, condition.otherObjectId, objectNames);
-        for (const Action& action : event.actions)
-            CollectObjects(payload, action.objectId, action.otherObjectId, objectNames);
-        payload.events.push_back(event);
+        // A selected child travels with its selected parent.
+        const std::size_t parent = sheet.ParentIndex(index);
+        if (parent != EventSheet::npos && wanted.contains(sheet.events[parent].id))
+            continue;
+        // Depths are relative to the copied root so a paste can rebase them.
+        std::vector<Event> subtree = sheet.CopySubtree(sheet.events[index].id);
+        for (const Event& event : subtree) {
+            for (const Condition& condition : event.conditions)
+                CollectObjects(payload, condition.objectId, condition.otherObjectId,
+                               objectNames);
+            for (const Action& action : event.actions)
+                CollectObjects(payload, action.objectId, action.otherObjectId, objectNames);
+        }
+        payload.events.insert(payload.events.end(),
+                              std::make_move_iterator(subtree.begin()),
+                              std::make_move_iterator(subtree.end()));
     }
     return payload;
 }
@@ -561,40 +583,35 @@ EventClipboardEditResult InsertEvents(EventSheet& sheet, const std::uint64_t aft
         result.error = "There are no events to paste.";
         return result;
     }
-    EventSheet candidate = sheet;
-    std::size_t index = candidate.events.size();
+    std::size_t insertIndex = sheet.events.size();
+    std::uint8_t depth = 0;
     if (afterEventId != 0) {
-        const auto found = std::find_if(candidate.events.begin(), candidate.events.end(),
-                                        [afterEventId](const Event& event) {
-                                            return event.id == afterEventId;
-                                        });
-        if (found == candidate.events.end()) {
+        const std::size_t index = sheet.IndexOf(afterEventId);
+        if (index == EventSheet::npos) {
             result.error = "The event to paste after no longer exists.";
             return result;
         }
-        index = static_cast<std::size_t>(found - candidate.events.begin()) + 1;
+        // A sibling after the whole subtree, at the target event's depth.
+        insertIndex = sheet.SubtreeEnd(index);
+        depth = sheet.events[index].depth;
     }
-    if (candidate.events.size() + payload.events.size() > EventSheet::MaxEvents) {
-        result.error = "The sheet cannot hold that many events.";
+    std::vector<Event> subtree = payload.events;
+    for (Event& event : subtree) {
+        for (Condition& condition : event.conditions)
+            ResolveRow(condition, payload, context, result);
+        for (Action& action : event.actions)
+            ResolveRow(action, payload, context, result);
+    }
+    EventSheet candidate = sheet;
+    const std::size_t count = subtree.size();
+    if (candidate.InsertSubtree(insertIndex, depth, std::move(subtree)) == nullptr) {
+        result.error = "The events cannot be inserted here (depth or event limit).";
+        result.remappedObjects = 0;
+        result.clearedObjects = 0;
         return result;
     }
-    for (const Event& source : payload.events) {
-        Event copy = source;
-        copy.id = candidate.AllocateId();
-        for (Condition& condition : copy.conditions) {
-            condition.id = candidate.AllocateId();
-            ResolveRow(condition, payload, context, result);
-        }
-        for (Action& action : copy.actions) {
-            action.id = candidate.AllocateId();
-            ResolveRow(action, payload, context, result);
-        }
-        const std::uint64_t id = copy.id;
-        candidate.events.insert(candidate.events.begin() + static_cast<std::ptrdiff_t>(index),
-                                std::move(copy));
-        result.createdIds.push_back(id);
-        ++index;
-    }
+    for (std::size_t index = insertIndex; index < insertIndex + count; ++index)
+        result.createdIds.push_back(candidate.events[index].id);
     if (!CommitCandidate(sheet, std::move(candidate), result)) {
         result.createdIds.clear();
         result.remappedObjects = 0;
@@ -625,39 +642,33 @@ EventClipboardEditResult DuplicateEvents(EventSheet& sheet,
         result.ok = true;
         return result;
     }
-    EventSheet candidate = sheet;
-    std::size_t selected = 0;
-    for (const Event& event : candidate.events) {
-        if (wanted.contains(event.id))
-            ++selected;
+    // Topmost selected events in document order: a selected child is copied
+    // with its selected parent's subtree.
+    std::vector<std::uint64_t> roots;
+    std::size_t total = 0;
+    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        if (!wanted.contains(sheet.events[index].id))
+            continue;
+        const std::size_t parent = sheet.ParentIndex(index);
+        if (parent != EventSheet::npos && wanted.contains(sheet.events[parent].id))
+            continue;
+        roots.push_back(sheet.events[index].id);
+        total += sheet.SubtreeEnd(index) - index;
     }
-    if (selected == 0) {
+    if (roots.empty()) {
         result.ok = true;
         return result;
     }
-    if (candidate.events.size() + selected > EventSheet::MaxEvents) {
+    if (sheet.events.size() + total > EventSheet::MaxEvents) {
         result.error = "The sheet cannot hold that many events.";
         return result;
     }
-    for (std::size_t index = 0; index < candidate.events.size();) {
-        if (!wanted.contains(candidate.events[index].id)) {
-            ++index;
-            continue;
-        }
-        Event copy = candidate.events[index];
-        copy.id = candidate.AllocateId();
-        for (Condition& condition : copy.conditions)
-            condition.id = candidate.AllocateId();
-        for (Action& action : copy.actions)
-            action.id = candidate.AllocateId();
-        const std::uint64_t id = copy.id;
-        candidate.events.insert(candidate.events.begin() + static_cast<std::ptrdiff_t>(index) + 1,
-                                std::move(copy));
-        result.createdIds.push_back(id);
-        index += 2;
+    for (const std::uint64_t root : roots) {
+        const Event* copy = sheet.DuplicateEvent(root);
+        if (copy != nullptr)
+            result.createdIds.push_back(copy->id);
     }
-    if (!CommitCandidate(sheet, std::move(candidate), result))
-        result.createdIds.clear();
+    result.ok = true;
     return result;
 }
 
@@ -676,9 +687,18 @@ std::size_t RemoveActions(EventSheet& sheet, const std::uint64_t eventId,
 std::size_t RemoveEvents(EventSheet& sheet, const std::vector<std::uint64_t>& eventIds)
 {
     const std::unordered_set<std::uint64_t> wanted(eventIds.begin(), eventIds.end());
-    return std::erase_if(sheet.events, [&wanted](const Event& event) {
-        return wanted.contains(event.id);
-    });
+    std::size_t removed = 0;
+    std::size_t index = 0;
+    while (index < sheet.events.size()) {
+        if (!wanted.contains(sheet.events[index].id)) {
+            ++index;
+            continue;
+        }
+        // Removes the subtree; the next event shifts into this index.
+        removed += sheet.SubtreeEnd(index) - index;
+        sheet.RemoveEvent(sheet.events[index].id);
+    }
+    return removed;
 }
 
 } // namespace eg

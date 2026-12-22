@@ -454,6 +454,75 @@ void TestHostileInput()
     }
 }
 
+void TestEventHierarchyClipboard()
+{
+    EventSheet sheet;
+    const std::uint64_t parent = sheet.AddEvent()->id;
+    const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+    sheet.AddChildEvent(child);
+    const std::uint64_t other = sheet.AddEvent()->id;
+
+    // Copying a parent copies the whole subtree with relative depths.
+    const EventClipboardPayload copied = CopyEvents(sheet, {parent}, "origin", {});
+    Check(copied.events.size() == 3, "a copied event carries its sub-events");
+    Check(copied.events[0].depth == 0 && copied.events[1].depth == 1 &&
+              copied.events[2].depth == 2,
+          "copied depths are relative to the root");
+
+    // Copying a child alone normalizes its depth.
+    const EventClipboardPayload childCopy = CopyEvents(sheet, {child}, "origin", {});
+    Check(childCopy.events.size() == 2 && childCopy.events[0].depth == 0 &&
+              childCopy.events[1].depth == 1,
+          "a copied child is rebased to depth 0");
+
+    // A selected child travels once, with its selected parent.
+    const EventClipboardPayload both = CopyEvents(sheet, {child, parent}, "origin", {});
+    Check(both.events.size() == 3, "a selected child is not copied twice");
+
+    // Pasting after a nested event inserts at that event's depth.
+    EventClipboardPayload payload;
+    payload.kind = EventClipboardKind::Event;
+    payload.events = childCopy.events; // child + its child, relative depths
+    const auto result = InsertEvents(sheet, child, payload, ObjectContext(""));
+    Check(result.ok, "pasting a nested block succeeds: " + result.error);
+    const std::size_t childIndex = sheet.IndexOf(child);
+    Check(sheet.events[sheet.SubtreeEnd(childIndex)].depth == sheet.events[childIndex].depth,
+          "the pasted block becomes a sibling at the target depth");
+    Check(ValidateEventSheet(sheet), "the sheet is valid after a nested paste");
+    const auto atEnd = InsertEvents(sheet, 0, payload, ObjectContext(""));
+    Check(atEnd.ok && sheet.events[sheet.IndexOf(atEnd.createdIds.front())].depth == 0,
+          "pasting at the end rebases the block to the top level");
+
+    // Removing a parent removes its subtree.
+    const std::size_t sizeBefore = sheet.events.size();
+    const std::size_t removed = RemoveEvents(sheet, {parent});
+    Check(removed == sizeBefore - 3, "removing a parent removes its subtree");
+    Check(sheet.events.size() == 3 && sheet.events.front().id == other,
+          "the unrelated events are left");
+
+    // Duplicating an event duplicates its subtree.
+    EventSheet second;
+    const std::uint64_t root = second.AddEvent()->id;
+    second.AddChildEvent(root);
+    const auto duplicated = DuplicateEvents(second, {root});
+    Check(duplicated.ok && second.events.size() == 4,
+          "duplicating an event duplicates its subtree");
+    Check(ValidateEventSheet(second), "the sheet is valid after duplicating a subtree");
+
+    // A clipboard whose event depths jump is rejected.
+    EventClipboardPayload jumping;
+    jumping.kind = EventClipboardKind::Event;
+    Event first;
+    first.id = 1;
+    Event jumped;
+    jumped.id = 2;
+    jumped.depth = 2;
+    jumping.events = {first, jumped};
+    std::string error;
+    Check(!ParseEventClipboard(SerializeEventClipboard(jumping), &error).has_value(),
+          "a clipboard that skips an event level is rejected");
+}
+
 void TestShortcutGuard()
 {
     for (const bool focused : {false, true}) {
@@ -481,6 +550,7 @@ int main()
     TestDuplicateAndRemove();
     TestLimits();
     TestObjectResolution();
+    TestEventHierarchyClipboard();
     TestHostileInput();
     TestShortcutGuard();
     std::cout << "event clipboard tests passed\n";
