@@ -178,6 +178,10 @@ struct Action {
 struct Event {
     std::uint64_t id = 0;
     bool enabled = true;
+    // Nesting level in the flat pre-order event list: 0 = top level. The
+    // children of an event are the following events with a greater depth,
+    // until one with depth <= its own appears (its subtree range).
+    std::uint8_t depth = 0;
     std::vector<Condition> conditions; // AND; empty = always
     std::vector<Action> actions; // run in order
     bool operator==(const Event&) const = default;
@@ -185,9 +189,12 @@ struct Event {
 
 // Owned by Scene. Ids come from one shared monotonic counter and are never
 // reused, so events keep referring to objects (and rows keep their identity)
-// across edits, undo and reloads.
+// across edits, undo and reloads. Events are stored flat in pre-order with a
+// depth per event, so a subtree is one contiguous range.
 struct EventSheet {
     static constexpr std::size_t MaxEvents = 10000;
+    // Deepest nesting level an event can have (0 = top level).
+    static constexpr std::uint8_t MaxEventDepth = 8;
     static constexpr std::size_t MaxConditionsPerEvent = 256;
     static constexpr std::size_t MaxActionsPerEvent = 256;
     static constexpr std::size_t MaxExpressionLength = 2048;
@@ -197,6 +204,8 @@ struct EventSheet {
     // Hard limits for the material runtime tables (validated, not a slowdown).
     static constexpr std::size_t MaxTweenTargets = 2048;
     static constexpr std::size_t MaxResetSnapshots = 2048;
+    // Returned by the hierarchy queries when there is no such event/index.
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
     std::vector<Event> events;
     std::uint64_t nextId = 1;
@@ -208,13 +217,49 @@ struct EventSheet {
     Event* FindEvent(std::uint64_t id);
     const Event* FindEvent(std::uint64_t id) const;
 
+    // Hierarchy queries on the flat pre-order list. The subtree of event
+    // `index` is [index, SubtreeEnd(index)): itself and all of its
+    // descendants, contiguous.
+    std::size_t IndexOf(std::uint64_t eventId) const; // npos when missing
+    std::size_t SubtreeEnd(std::size_t index) const; // events.size() when invalid
+    std::size_t ParentIndex(std::size_t index) const; // npos for top level
+    std::size_t ChildCount(std::size_t index) const; // direct children
+    std::size_t SubtreeSize(std::uint64_t eventId) const; // 0 when missing
+
     // Each add returns nullptr when the hard limit is reached or the parent
     // row does not exist. Removes and moves return false in the same cases.
     Event* AddEvent();
+    // Inserts a sibling right after the whole subtree of eventId.
     Event* InsertEventAfter(std::uint64_t eventId);
+    // Inserts a new last child of parentId (fails at MaxEventDepth).
+    Event* AddChildEvent(std::uint64_t parentId);
+    // Removes the event and its whole subtree.
     bool RemoveEvent(std::uint64_t id);
-    bool MoveEvent(std::uint64_t id, int delta); // delta < 0 moves up
-    Event* DuplicateEvent(std::uint64_t id); // inserted after the source
+    // Moves the event among its siblings (delta < 0 moves up), carrying its
+    // subtree.
+    bool MoveEvent(std::uint64_t id, int delta);
+    // Duplicates the whole subtree (fresh ids) right after the original.
+    Event* DuplicateEvent(std::uint64_t id);
+    // Indent: the event becomes the last child of the previous sibling.
+    bool Indent(std::uint64_t id);
+    // Outdent: only the last child of its parent; it becomes a sibling of
+    // the parent. Anything else must be moved with MoveSubtree (drag).
+    bool Outdent(std::uint64_t id);
+    // The drag/drop primitive: moves the subtree of id so its root starts at
+    // insertIndex with depth newDepth (the target index is in the list
+    // without the moved range... it is a raw pre-move index outside the
+    // moved range). Depths inside the subtree shift together. Returns the
+    // new index of the root, or npos when the move is illegal; nothing
+    // changes on failure.
+    std::size_t MoveSubtree(std::uint64_t id, std::size_t insertIndex,
+                            std::uint8_t newDepth);
+    // A deep copy of the subtree with depths relative to the root (root
+    // depth 0) and unchanged ids; InsertSubtree assigns fresh ids.
+    std::vector<Event> CopySubtree(std::uint64_t id) const;
+    // Inserts a relative-depth subtree before insertIndex, rebased to depth,
+    // with fresh ids for events and rows. Returns the new root or nullptr.
+    Event* InsertSubtree(std::size_t insertIndex, std::uint8_t depth,
+                         std::vector<Event> subtree);
 
     Condition* AddCondition(std::uint64_t eventId);
     bool RemoveCondition(std::uint64_t eventId, std::uint64_t conditionId);
