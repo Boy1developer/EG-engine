@@ -45,13 +45,19 @@ jobs:
         run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_diligent_renderer eg_imgui_diligent eg_engine_editor eg_engine_vulkan_tests eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
 
       - name: Run smoke tests
-        run: xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure 2>&1 | tee ctest.log
 
       - name: Run the editor smoke test (Xvfb, null renderer)
-        run: xvfb-run --auto-servernum ./build/EGEngine --renderer=null --smoke-test
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/EGEngine --renderer=null --smoke-test 2>&1 | tee editor-null.log
 
       - name: Run the editor smoke test (Xvfb, Vulkan)
-        run: xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test 2>&1 | tee editor-vulkan.log
 
       - name: Vulkan validation gate (Debug only)
         if: matrix.configuration == 'Debug'
@@ -65,14 +71,28 @@ jobs:
 
       - name: Editor soak run (Xvfb, Vulkan, Release only)
         if: matrix.configuration == 'Release'
-        run: xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test=600
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test=600 2>&1 | tee editor-soak.log
 
-      - name: Upload test binary artifact
+      - name: Package the Linux editor
+        run: tar -czf EGEngine-linux-x64-${{ matrix.configuration }}.tar.gz -C build EGEngine assets
+
+      - name: Upload editor artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: EGEngine-linux-x64-${{ matrix.configuration }}
-          path: build/eg_engine_smoke_tests
+          path: EGEngine-linux-x64-${{ matrix.configuration }}.tar.gz
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload CI logs on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: EGEngine-linux-ci-logs-${{ matrix.configuration }}
+          path: "*.log"
+          if-no-files-found: ignore
           retention-days: 14
 
   sanitizers:
