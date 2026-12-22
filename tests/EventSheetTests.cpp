@@ -324,8 +324,8 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 11") != std::string::npos,
-          "scene documents are version 11");
+    Check(document.find("\"version\": 12") != std::string::npos,
+          "scene documents are version 12");
 
     eg::Scene loaded;
     Check(eg::DeserializeScene(withEvents, loaded, &error),
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 11";
+    const std::string version11 = "\"version\": 12";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
