@@ -626,6 +626,7 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     case ActionKind::RotateTowardAngle: return {towardAngle, 2};
     case ActionKind::SetMaterialNumber: return {value, 1};
     case ActionKind::SetMaterialColor: return {color, 3};
+    case ActionKind::SetLightColor: return {color, 3};
     case ActionKind::TweenMaterialNumber: return {targetSeconds, 2};
     case ActionKind::TweenMaterialColor: return {colorSeconds, 4};
     case ActionKind::FadeOpacity: return {targetSeconds, 2};
@@ -742,6 +743,20 @@ void EasingCombo(const char* id, std::uint8_t& easing)
 
 // Text field for a material text value (a texture path today). Returns true
 // when the Add button asked for a file dialog this frame.
+void ShadowQualityCombo(const char* id, std::uint8_t& mode)
+{
+    const std::uint8_t safe = mode < 3 ? mode : 0;
+    ImGui::SetNextItemWidth(220.0F);
+    if (ImGui::BeginCombo(id, ShadowQualityName(static_cast<ShadowQuality>(safe)))) {
+        for (std::uint8_t index = 0; index < 3; ++index) {
+            if (ImGui::Selectable(ShadowQualityName(static_cast<ShadowQuality>(index)),
+                                  mode == index))
+                mode = index;
+        }
+        ImGui::EndCombo();
+    }
+}
+
 bool MaterialTextField(std::string& text)
 {
     char buffer[EventSheet::MaxMaterialTextLength + 1] = {};
@@ -1212,6 +1227,24 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
                 OpenParameters(Page::ObjectItems);
             }
         }
+        if (pickedIsLight &&
+            ImGui::CollapsingHeader("LIGHT", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const auto lightItem = [this](const char* label, const ConditionKind kind,
+                                          const int id) {
+                ImGui::PushID(id);
+                const bool clicked = IconSelectable(EventIcon::Position, label);
+                ImGui::PopID();
+                if (!clicked)
+                    return;
+                m_conditionDraft = Condition{};
+                m_conditionDraft.objectId = m_objectId;
+                m_conditionDraft.kind = kind;
+                OpenParameters(Page::ObjectItems);
+            };
+            lightItem("Is on", ConditionKind::LightEnabled, 7100);
+            lightItem("Casts shadows", ConditionKind::LightShadowsEnabled, 7101);
+            lightItem("Shadow quality", ConditionKind::LightShadowQuality, 7102);
+        }
         return;
     }
 
@@ -1367,6 +1400,27 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             }
             ImGui::TreePop();
         }
+    }
+    if (pickedIsLight &&
+        ImGui::CollapsingHeader("LIGHT", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto lightItem = [this](const char* label, const ActionKind kind,
+                                      const int id) {
+            ImGui::PushID(id);
+            const bool clicked = IconSelectable(EventIcon::Position, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.kind = kind;
+            m_actionKind = kind;
+            m_actionDraft.args.assign(ActionArgumentCount(kind), std::string{});
+            OpenParameters(Page::ObjectItems);
+        };
+        lightItem("Set the light color", ActionKind::SetLightColor, 8100);
+        lightItem("Light on / off / toggle", ActionKind::SetLightEnabled, 8101);
+        lightItem("Shadows on / off / toggle", ActionKind::SetLightShadowsEnabled, 8102);
+        lightItem("Shadow quality", ActionKind::SetLightShadowQuality, 8103);
     }
 }
 
@@ -1627,6 +1681,9 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::ObjectDragging:
             return m_conditionDraft.objectId != 0 &&
                 m_conditionDraft.button != MouseButton::None;
+        case ConditionKind::LightEnabled:
+        case ConditionKind::LightShadowsEnabled:
+        case ConditionKind::LightShadowQuality: return m_conditionDraft.objectId != 0;
         default: return false;
         }
     }
@@ -1789,6 +1846,15 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Topmost hits only the nearest object under the cursor.\n"
                                   "Ignore occlusion hits any object under the ray (cheaper).");
+        } else if (draft.kind == ConditionKind::LightEnabled ||
+                   draft.kind == ConditionKind::LightShadowsEnabled ||
+                   draft.kind == ConditionKind::LightShadowQuality) {
+            ImGui::TextUnformatted("Light");
+            ObjectCombo("##lightObject", scene, draft.objectId);
+            if (draft.kind == ConditionKind::LightShadowQuality) {
+                ImGui::TextUnformatted("Shadow quality");
+                ShadowQualityCombo("##lightQuality", draft.mode);
+            }
         } else if (draft.kind == ConditionKind::ObjectNumber ||
                    draft.kind == ConditionKind::ObjectDistance ||
                    draft.kind == ConditionKind::ObjectAngle ||
@@ -1943,6 +2009,24 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             }
             ImGui::TextDisabled(
                 "Alt, Pause, Stop and focus loss always release the cursor.");
+        }
+        if (draft.kind == ActionKind::SetLightEnabled ||
+            draft.kind == ActionKind::SetLightShadowsEnabled) {
+            ImGui::TextUnformatted("Mode");
+            static constexpr const char* modes[] = {"Off", "On", "Toggle"};
+            const std::uint8_t safe = draft.mode < 3 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##lightMode", modes[safe])) {
+                for (std::uint8_t index = 0; index < 3; ++index) {
+                    if (ImGui::Selectable(modes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (draft.kind == ActionKind::SetLightShadowQuality) {
+            ImGui::TextUnformatted("Shadow quality");
+            ShadowQualityCombo("##lightQuality", draft.mode);
         }
         if (draft.kind == ActionKind::ObjectNumber ||
             draft.kind == ActionKind::SetMaterialNumber ||
