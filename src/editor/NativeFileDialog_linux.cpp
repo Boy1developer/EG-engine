@@ -59,7 +59,7 @@ std::optional<std::filesystem::path> RunChooser(const GtkFileChooserAction actio
     if (!EnsureGtk())
         return std::nullopt;
     const std::string titleUtf8 = WideToUtf8(title);
-    GtkNativeDialog* dialog = gtk_file_chooser_native_new(
+    GtkFileChooserNative* dialog = gtk_file_chooser_native_new(
         titleUtf8.c_str(), nullptr, action,
         action == GTK_FILE_CHOOSER_ACTION_SAVE ? "_Save" : "_Open", "_Cancel");
     if (dialog == nullptr)
@@ -71,7 +71,7 @@ std::optional<std::filesystem::path> RunChooser(const GtkFileChooserAction actio
         gtk_file_chooser_set_current_name(chooser, name.c_str());
     }
     std::optional<std::filesystem::path> result;
-    if (gtk_native_dialog_run(dialog) == GTK_RESPONSE_ACCEPT) {
+    if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
         char* filename = gtk_file_chooser_get_filename(chooser);
         if (filename != nullptr) {
             result = std::filesystem::path(filename);
