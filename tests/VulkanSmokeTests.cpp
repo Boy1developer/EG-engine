@@ -23,33 +23,32 @@ namespace {
 // Scene content switches, so one CI run can bisect a Debug-only trap:
 // --mode=empty|geometry|lights|shadows|full (default full).
 struct SceneMode {
-    bool geometry = true;
-    bool hemisphereLight = true;
-    bool directionalLight = true;
+    bool geometry = false;
+    bool hemisphereLight = false;
+    bool directionalLight = false;
 };
 
 SceneMode ParseMode(const int argc, char** argv)
 {
-    SceneMode mode;
+    SceneMode mode{true, true, true};
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
         constexpr std::string_view prefix = "--mode=";
         if (argument.substr(0, prefix.size()) != prefix)
             continue;
         const std::string_view name = argument.substr(prefix.size());
-        mode = {};
-        if (name == "geometry") {
-            mode.geometry = true;
+        if (name == "empty") {
+            mode = {};
+        } else if (name == "geometry") {
+            mode = {true, false, false};
         } else if (name == "lights") {
-            mode.geometry = true;
-            mode.hemisphereLight = true;
+            mode = {true, true, false};
         } else if (name == "shadows") {
-            mode.geometry = true;
-            mode.directionalLight = true;
+            mode = {true, false, true};
         } else if (name == "full") {
             mode = {true, true, true};
-        } else if (name != "empty") {
-            std::cerr << "Unknown mode '" << name << "'.\\n";
+        } else {
+            std::cerr << "Unknown mode '" << name << "'.\n";
         }
     }
     return mode;

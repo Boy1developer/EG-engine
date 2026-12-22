@@ -52,6 +52,12 @@ jobs:
             xvfb-run --auto-servernum ./build/eg_engine_vulkan_tests --mode=$mode || echo "mode $mode exited with $?"
           done
 
+      - name: Backtrace the Vulkan smoke test trap (Debug only)
+        if: matrix.configuration == 'Debug'
+        run: |
+          sudo apt-get install -y gdb
+          xvfb-run --auto-servernum gdb -batch -ex run -ex "bt 30" --args ./build/eg_engine_vulkan_tests --mode=empty || true
+
       - name: Run smoke tests
         run: xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
 
