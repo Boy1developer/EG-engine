@@ -5001,6 +5001,30 @@ void TestMaterialSoak()
 
 } // namespace
 
+void TestMaterialKindHelpers()
+{
+    Check(eg::IsMaterialConditionKind(eg::ConditionKind::MaterialNumber),
+          "material number is a material condition");
+    Check(eg::IsMaterialConditionKind(eg::ConditionKind::MaterialTexture),
+          "material texture is a material condition");
+    Check(eg::IsMaterialConditionKind(eg::ConditionKind::ObjectOpacityFading),
+          "opacity fading is a material condition");
+    Check(!eg::IsMaterialConditionKind(eg::ConditionKind::ObjectNumber),
+          "object number is not a material condition");
+    Check(!eg::IsMaterialConditionKind(eg::ConditionKind::MouseWheel),
+          "mouse wheel is not a material condition");
+    Check(eg::IsMaterialActionKind(eg::ActionKind::SetMaterialNumber),
+          "set material number is a material action");
+    Check(eg::IsMaterialActionKind(eg::ActionKind::TweenMaterialColor),
+          "tween material color is a material action");
+    Check(eg::IsMaterialActionKind(eg::ActionKind::FadeOpacity),
+          "fade opacity is a material action");
+    Check(!eg::IsMaterialActionKind(eg::ActionKind::SetPosition),
+          "set position is not a material action");
+    Check(!eg::IsMaterialActionKind(eg::ActionKind::SetCursorMode),
+          "set cursor mode is not a material action");
+}
+
 int main()
 {
     TestEnumNames();
@@ -5029,6 +5053,7 @@ int main()
     TestEventHistory();
     TestEventSheetInvariants();
     TestActionArgumentCounts();
+    TestMaterialKindHelpers();
     TestNumericPolicy();
     TestDistanceConditionWithInvalidConstant();
     TestObjectIdsAreNotReused();

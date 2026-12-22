@@ -44,6 +44,12 @@ std::size_t ActionArgumentCount(ActionKind kind);
 // True when the action refers to a second object (the "other" picker).
 bool ActionNeedsOtherObject(ActionKind kind);
 
+// True for rows that read or write a material property. A light object has
+// no material: the picker hides these rows for it and the sheet marks an
+// existing one as incomplete.
+bool IsMaterialConditionKind(ConditionKind kind);
+bool IsMaterialActionKind(ActionKind kind);
+
 // Human-readable text for the sheet table and pickers.
 std::string_view ObjectPropertyLabel(ObjectProperty property);
 std::string_view CompareOpWords(CompareOp op);

@@ -1151,7 +1151,9 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             collisionConditionItem("Stopped colliding", ConditionKind::ObjectCollisionEnded);
             collisionConditionItem("Is inside another object", ConditionKind::ObjectInside);
         }
-        if (ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
+        // A light has no material: no material rows at all.
+        if (!pickedIsLight &&
+            ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto materialItem = [this](const MaterialPropertyInfo& info,
                                              const std::uint16_t field) {
                 ImGui::PushID(5000 + static_cast<int>(field));
@@ -1195,8 +1197,6 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
                 for (std::size_t index = 0; index < properties.size(); ++index) {
                     const MaterialPropertyInfo& info = properties[index];
                     if (info.category != category)
-                        continue;
-                    if (pickedIsLight && info.target == MaterialTarget::Material)
                         continue;
                     materialItem(info, static_cast<std::uint16_t>(index + 1));
                 }
@@ -1286,7 +1286,9 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
         actionItem("Rotate toward an angle", EventIcon::Rotation,
                    ObjectProperty::RotationX, ActionKind::RotateTowardAngle);
     }
-    if (ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
+    // A light has no material: no material actions at all.
+    if (!pickedIsLight &&
+        ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto materialItem = [this](const char* label, const std::uint16_t field,
                                          const ActionKind kind) {
             ImGui::PushID(6000 + static_cast<int>(field) * 16 + static_cast<int>(kind));
@@ -1335,8 +1337,6 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             for (std::size_t index = 0; index < properties.size(); ++index) {
                 const MaterialPropertyInfo& info = properties[index];
                 if (info.category != category)
-                    continue;
-                if (pickedIsLight && info.target == MaterialTarget::Material)
                     continue;
                 const std::uint16_t field = static_cast<std::uint16_t>(index + 1);
                 const std::string label(info.label);

@@ -100,6 +100,9 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
              condition.property == ObjectProperty::ScaleY ||
              condition.property == ObjectProperty::ScaleZ))
             return "A light has no size or scale.";
+        if (object->type == ObjectType::DirectionalLight &&
+            IsMaterialConditionKind(condition.kind))
+            return "A light has no material.";
     }
     if (condition.kind == ConditionKind::ObjectCollision ||
         condition.kind == ConditionKind::ObjectCollisionStarted ||
@@ -213,6 +216,9 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
              action.property == ObjectProperty::ScaleY ||
              action.property == ObjectProperty::ScaleZ))
             return "A light has no size or scale.";
+        if (object->type == ObjectType::DirectionalLight &&
+            IsMaterialActionKind(action.kind))
+            return "A light has no material.";
     }
     if (ActionNeedsOtherObject(action.kind) && action.otherObjectId == 0)
         return "No other object is selected.";

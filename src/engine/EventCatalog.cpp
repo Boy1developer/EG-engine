@@ -588,4 +588,32 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     }
 }
 
+bool IsMaterialConditionKind(const ConditionKind kind)
+{
+    switch (kind) {
+    case ConditionKind::MaterialNumber:
+    case ConditionKind::MaterialColor:
+    case ConditionKind::MaterialChoice:
+    case ConditionKind::MaterialTexture:
+    case ConditionKind::MaterialTweening:
+    case ConditionKind::ObjectOpacityFading: return true;
+    default: return false;
+    }
+}
+
+bool IsMaterialActionKind(const ActionKind kind)
+{
+    switch (kind) {
+    case ActionKind::SetMaterialNumber:
+    case ActionKind::SetMaterialColor:
+    case ActionKind::SetMaterialChoice:
+    case ActionKind::SetMaterialTexture:
+    case ActionKind::TweenMaterialNumber:
+    case ActionKind::TweenMaterialColor:
+    case ActionKind::ResetMaterialProperty:
+    case ActionKind::FadeOpacity: return true;
+    default: return false;
+    }
+}
+
 } // namespace eg
