@@ -2,7 +2,7 @@ name: Build Linux Engine
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/linux-vulkan]
   pull_request:
     branches: [main]
   workflow_dispatch:

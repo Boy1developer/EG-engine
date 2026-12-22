@@ -2,7 +2,7 @@ name: Build Windows Editor
 
 on:
   push:
-    branches: [main, feat/diligent-renderer, feat/fbx-pbr]
+    branches: [main, feat/diligent-renderer, feat/fbx-pbr, feat/linux-vulkan]
   pull_request:
     branches: [main]
   workflow_dispatch:
