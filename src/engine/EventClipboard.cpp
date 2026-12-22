@@ -3,6 +3,7 @@
 #include "EventRowJson.hpp"
 #include "JsonText.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <string>
 #include <system_error>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 
 namespace eg {
@@ -247,6 +249,436 @@ std::optional<EventClipboardPayload> ParseEventClipboard(const std::string_view 
     if (error != nullptr)
         error->clear();
     return payload;
+}
+
+namespace {
+
+void CollectObjects(EventClipboardPayload& payload, const std::uint64_t objectId,
+                    const std::uint64_t otherObjectId,
+                    const std::map<std::uint64_t, std::string>& objectNames)
+{
+    for (const std::uint64_t id : {objectId, otherObjectId}) {
+        if (id == 0)
+            continue;
+        const auto found = objectNames.find(id);
+        if (found != objectNames.end())
+            payload.objects[id] = found->second;
+    }
+}
+
+// Pasted rows keep an object reference only when it is provably the same
+// object: same scene (trust the id), or the destination has the same id and
+// name, or exactly one destination object has the copied name. Everything
+// else becomes 0, which the panel already shows as an incomplete row.
+std::uint64_t ResolveObjectReference(const std::uint64_t id,
+                                     const EventClipboardPayload& payload,
+                                     const EventClipboardObjectContext& context,
+                                     EventClipboardEditResult& result)
+{
+    if (id == 0)
+        return 0;
+    const auto destination = context.objects.find(id);
+    if (!payload.origin.empty() && payload.origin == context.destinationOrigin &&
+        destination != context.objects.end())
+        return id;
+    const auto copied = payload.objects.find(id);
+    const std::string copiedName =
+        copied == payload.objects.end() ? std::string() : copied->second;
+    if (destination != context.objects.end() && !copiedName.empty() &&
+        destination->second == copiedName)
+        return id;
+    if (!copiedName.empty()) {
+        std::uint64_t uniqueId = 0;
+        std::size_t matches = 0;
+        for (const auto& [candidateId, candidateName] : context.objects) {
+            if (candidateName == copiedName) {
+                uniqueId = candidateId;
+                ++matches;
+            }
+        }
+        if (matches == 1) {
+            ++result.remappedObjects;
+            return uniqueId;
+        }
+    }
+    ++result.clearedObjects;
+    return 0;
+}
+
+void ResolveRow(Condition& condition, const EventClipboardPayload& payload,
+                const EventClipboardObjectContext& context,
+                EventClipboardEditResult& result)
+{
+    condition.objectId =
+        ResolveObjectReference(condition.objectId, payload, context, result);
+    condition.otherObjectId =
+        ResolveObjectReference(condition.otherObjectId, payload, context, result);
+}
+
+void ResolveRow(Action& action, const EventClipboardPayload& payload,
+                const EventClipboardObjectContext& context,
+                EventClipboardEditResult& result)
+{
+    action.objectId = ResolveObjectReference(action.objectId, payload, context, result);
+    action.otherObjectId =
+        ResolveObjectReference(action.otherObjectId, payload, context, result);
+}
+
+template <typename Row>
+std::vector<Row>& Column(Event& event)
+{
+    if constexpr (std::is_same_v<Row, Condition>)
+        return event.conditions;
+    else
+        return event.actions;
+}
+
+bool CommitCandidate(EventSheet& sheet, EventSheet&& candidate, EventClipboardEditResult& result)
+{
+    std::string validationError;
+    if (!ValidateEventSheet(candidate, &validationError)) {
+        result.error = std::move(validationError);
+        return false;
+    }
+    sheet = std::move(candidate);
+    result.ok = true;
+    return true;
+}
+
+template <typename Row>
+EventClipboardEditResult InsertRows(EventSheet& sheet, const std::uint64_t eventId,
+                                    const std::uint64_t afterRowId,
+                                    const std::vector<Row>& rows,
+                                    const EventClipboardPayload& payload,
+                                    const EventClipboardObjectContext& context,
+                                    const std::size_t maximum)
+{
+    EventClipboardEditResult result;
+    if (rows.empty()) {
+        result.error = "There are no rows to paste.";
+        return result;
+    }
+    EventSheet candidate = sheet;
+    Event* event = candidate.FindEvent(eventId);
+    if (event == nullptr) {
+        result.error = "The target event no longer exists.";
+        return result;
+    }
+    std::vector<Row>& column = Column<Row>(*event);
+    std::size_t index = column.size();
+    if (afterRowId != 0) {
+        const auto found = std::find_if(column.begin(), column.end(),
+                                        [afterRowId](const Row& row) {
+                                            return row.id == afterRowId;
+                                        });
+        if (found == column.end()) {
+            result.error = "The row to paste after no longer exists.";
+            return result;
+        }
+        index = static_cast<std::size_t>(found - column.begin()) + 1;
+    }
+    if (column.size() + rows.size() > maximum) {
+        result.error = "The event cannot hold that many rows.";
+        return result;
+    }
+    for (const Row& source : rows) {
+        Row copy = source;
+        copy.id = candidate.AllocateId();
+        ResolveRow(copy, payload, context, result);
+        const std::uint64_t id = copy.id;
+        column.insert(column.begin() + static_cast<std::ptrdiff_t>(index), std::move(copy));
+        result.createdIds.push_back(id);
+        ++index;
+    }
+    if (!CommitCandidate(sheet, std::move(candidate), result))
+        result.createdIds.clear();
+    return result;
+}
+
+template <typename Row>
+EventClipboardEditResult DuplicateRows(EventSheet& sheet, const std::uint64_t eventId,
+                                       const std::vector<std::uint64_t>& rowIds,
+                                       const std::size_t maximum)
+{
+    EventClipboardEditResult result;
+    const std::unordered_set<std::uint64_t> wanted(rowIds.begin(), rowIds.end());
+    if (wanted.empty()) {
+        result.ok = true;
+        return result;
+    }
+    EventSheet candidate = sheet;
+    Event* event = candidate.FindEvent(eventId);
+    if (event == nullptr) {
+        result.error = "The event no longer exists.";
+        return result;
+    }
+    std::vector<Row>& column = Column<Row>(*event);
+    std::size_t selected = 0;
+    for (const Row& row : column) {
+        if (wanted.contains(row.id))
+            ++selected;
+    }
+    if (selected == 0) {
+        result.ok = true;
+        return result;
+    }
+    if (column.size() + selected > maximum) {
+        result.error = "The event cannot hold that many rows.";
+        return result;
+    }
+    for (std::size_t index = 0; index < column.size();) {
+        if (!wanted.contains(column[index].id)) {
+            ++index;
+            continue;
+        }
+        Row copy = column[index];
+        copy.id = candidate.AllocateId();
+        const std::uint64_t id = copy.id;
+        column.insert(column.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+                      std::move(copy));
+        result.createdIds.push_back(id);
+        index += 2;
+    }
+    if (!CommitCandidate(sheet, std::move(candidate), result))
+        result.createdIds.clear();
+    return result;
+}
+
+template <typename Row>
+std::size_t RemoveRowsById(EventSheet& sheet, const std::uint64_t eventId,
+                           const std::vector<std::uint64_t>& rowIds)
+{
+    Event* event = sheet.FindEvent(eventId);
+    if (event == nullptr)
+        return 0;
+    const std::unordered_set<std::uint64_t> wanted(rowIds.begin(), rowIds.end());
+    return std::erase_if(Column<Row>(*event), [&wanted](const Row& row) {
+        return wanted.contains(row.id);
+    });
+}
+
+} // namespace
+
+EventClipboardPayload CopyConditions(const EventSheet& sheet,
+                                     const std::vector<std::uint64_t>& rowIds,
+                                     std::string origin,
+                                     const std::map<std::uint64_t, std::string>& objectNames)
+{
+    EventClipboardPayload payload;
+    payload.kind = EventClipboardKind::Condition;
+    payload.origin = std::move(origin);
+    const std::unordered_set<std::uint64_t> wanted(rowIds.begin(), rowIds.end());
+    for (const Event& event : sheet.events) {
+        for (const Condition& condition : event.conditions) {
+            if (!wanted.contains(condition.id))
+                continue;
+            CollectObjects(payload, condition.objectId, condition.otherObjectId, objectNames);
+            payload.conditions.push_back(condition);
+        }
+    }
+    return payload;
+}
+
+EventClipboardPayload CopyActions(const EventSheet& sheet,
+                                  const std::vector<std::uint64_t>& rowIds,
+                                  std::string origin,
+                                  const std::map<std::uint64_t, std::string>& objectNames)
+{
+    EventClipboardPayload payload;
+    payload.kind = EventClipboardKind::Action;
+    payload.origin = std::move(origin);
+    const std::unordered_set<std::uint64_t> wanted(rowIds.begin(), rowIds.end());
+    for (const Event& event : sheet.events) {
+        for (const Action& action : event.actions) {
+            if (!wanted.contains(action.id))
+                continue;
+            CollectObjects(payload, action.objectId, action.otherObjectId, objectNames);
+            payload.actions.push_back(action);
+        }
+    }
+    return payload;
+}
+
+EventClipboardPayload CopyEvents(const EventSheet& sheet,
+                                 const std::vector<std::uint64_t>& eventIds,
+                                 std::string origin,
+                                 const std::map<std::uint64_t, std::string>& objectNames)
+{
+    EventClipboardPayload payload;
+    payload.kind = EventClipboardKind::Event;
+    payload.origin = std::move(origin);
+    const std::unordered_set<std::uint64_t> wanted(eventIds.begin(), eventIds.end());
+    for (const Event& event : sheet.events) {
+        if (!wanted.contains(event.id))
+            continue;
+        for (const Condition& condition : event.conditions)
+            CollectObjects(payload, condition.objectId, condition.otherObjectId, objectNames);
+        for (const Action& action : event.actions)
+            CollectObjects(payload, action.objectId, action.otherObjectId, objectNames);
+        payload.events.push_back(event);
+    }
+    return payload;
+}
+
+EventClipboardEditResult InsertConditions(EventSheet& sheet, const std::uint64_t eventId,
+                                          const std::uint64_t afterRowId,
+                                          const EventClipboardPayload& payload,
+                                          const EventClipboardObjectContext& context)
+{
+    if (payload.kind != EventClipboardKind::Condition) {
+        EventClipboardEditResult result;
+        result.error = "The clipboard does not hold conditions.";
+        return result;
+    }
+    return InsertRows(sheet, eventId, afterRowId, payload.conditions, payload, context,
+                      EventSheet::MaxConditionsPerEvent);
+}
+
+EventClipboardEditResult InsertActions(EventSheet& sheet, const std::uint64_t eventId,
+                                       const std::uint64_t afterRowId,
+                                       const EventClipboardPayload& payload,
+                                       const EventClipboardObjectContext& context)
+{
+    if (payload.kind != EventClipboardKind::Action) {
+        EventClipboardEditResult result;
+        result.error = "The clipboard does not hold actions.";
+        return result;
+    }
+    return InsertRows(sheet, eventId, afterRowId, payload.actions, payload, context,
+                      EventSheet::MaxActionsPerEvent);
+}
+
+EventClipboardEditResult InsertEvents(EventSheet& sheet, const std::uint64_t afterEventId,
+                                      const EventClipboardPayload& payload,
+                                      const EventClipboardObjectContext& context)
+{
+    EventClipboardEditResult result;
+    if (payload.kind != EventClipboardKind::Event) {
+        result.error = "The clipboard does not hold events.";
+        return result;
+    }
+    if (payload.events.empty()) {
+        result.error = "There are no events to paste.";
+        return result;
+    }
+    EventSheet candidate = sheet;
+    std::size_t index = candidate.events.size();
+    if (afterEventId != 0) {
+        const auto found = std::find_if(candidate.events.begin(), candidate.events.end(),
+                                        [afterEventId](const Event& event) {
+                                            return event.id == afterEventId;
+                                        });
+        if (found == candidate.events.end()) {
+            result.error = "The event to paste after no longer exists.";
+            return result;
+        }
+        index = static_cast<std::size_t>(found - candidate.events.begin()) + 1;
+    }
+    if (candidate.events.size() + payload.events.size() > EventSheet::MaxEvents) {
+        result.error = "The sheet cannot hold that many events.";
+        return result;
+    }
+    for (const Event& source : payload.events) {
+        Event copy = source;
+        copy.id = candidate.AllocateId();
+        for (Condition& condition : copy.conditions) {
+            condition.id = candidate.AllocateId();
+            ResolveRow(condition, payload, context, result);
+        }
+        for (Action& action : copy.actions) {
+            action.id = candidate.AllocateId();
+            ResolveRow(action, payload, context, result);
+        }
+        const std::uint64_t id = copy.id;
+        candidate.events.insert(candidate.events.begin() + static_cast<std::ptrdiff_t>(index),
+                                std::move(copy));
+        result.createdIds.push_back(id);
+        ++index;
+    }
+    if (!CommitCandidate(sheet, std::move(candidate), result)) {
+        result.createdIds.clear();
+        result.remappedObjects = 0;
+        result.clearedObjects = 0;
+    }
+    return result;
+}
+
+EventClipboardEditResult DuplicateConditions(EventSheet& sheet, const std::uint64_t eventId,
+                                             const std::vector<std::uint64_t>& rowIds)
+{
+    return DuplicateRows<Condition>(sheet, eventId, rowIds,
+                                    EventSheet::MaxConditionsPerEvent);
+}
+
+EventClipboardEditResult DuplicateActions(EventSheet& sheet, const std::uint64_t eventId,
+                                          const std::vector<std::uint64_t>& rowIds)
+{
+    return DuplicateRows<Action>(sheet, eventId, rowIds, EventSheet::MaxActionsPerEvent);
+}
+
+EventClipboardEditResult DuplicateEvents(EventSheet& sheet,
+                                         const std::vector<std::uint64_t>& eventIds)
+{
+    EventClipboardEditResult result;
+    const std::unordered_set<std::uint64_t> wanted(eventIds.begin(), eventIds.end());
+    if (wanted.empty()) {
+        result.ok = true;
+        return result;
+    }
+    EventSheet candidate = sheet;
+    std::size_t selected = 0;
+    for (const Event& event : candidate.events) {
+        if (wanted.contains(event.id))
+            ++selected;
+    }
+    if (selected == 0) {
+        result.ok = true;
+        return result;
+    }
+    if (candidate.events.size() + selected > EventSheet::MaxEvents) {
+        result.error = "The sheet cannot hold that many events.";
+        return result;
+    }
+    for (std::size_t index = 0; index < candidate.events.size();) {
+        if (!wanted.contains(candidate.events[index].id)) {
+            ++index;
+            continue;
+        }
+        Event copy = candidate.events[index];
+        copy.id = candidate.AllocateId();
+        for (Condition& condition : copy.conditions)
+            condition.id = candidate.AllocateId();
+        for (Action& action : copy.actions)
+            action.id = candidate.AllocateId();
+        const std::uint64_t id = copy.id;
+        candidate.events.insert(candidate.events.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+                                std::move(copy));
+        result.createdIds.push_back(id);
+        index += 2;
+    }
+    if (!CommitCandidate(sheet, std::move(candidate), result))
+        result.createdIds.clear();
+    return result;
+}
+
+std::size_t RemoveConditions(EventSheet& sheet, const std::uint64_t eventId,
+                             const std::vector<std::uint64_t>& rowIds)
+{
+    return RemoveRowsById<Condition>(sheet, eventId, rowIds);
+}
+
+std::size_t RemoveActions(EventSheet& sheet, const std::uint64_t eventId,
+                          const std::vector<std::uint64_t>& rowIds)
+{
+    return RemoveRowsById<Action>(sheet, eventId, rowIds);
+}
+
+std::size_t RemoveEvents(EventSheet& sheet, const std::vector<std::uint64_t>& eventIds)
+{
+    const std::unordered_set<std::uint64_t> wanted(eventIds.begin(), eventIds.end());
+    return std::erase_if(sheet.events, [&wanted](const Event& event) {
+        return wanted.contains(event.id);
+    });
 }
 
 } // namespace eg
