@@ -589,8 +589,11 @@ public:
     std::unordered_map<std::uint64_t, ShadowMapEntry> shadowMaps;
     std::array<ITextureView*, 8> currentShadowViews{};
     std::array<ITextureView*, 8> previousShadowViews{};
-    RefCntAutoPtr<ITexture> dummyShadowTexture;
-    RefCntAutoPtr<ITextureView> dummyShadowView;
+    // One dummy per shadow slot: Diligent rejects binding the same texture
+    // view to several mutable shader variables in one signature (a Debug
+    // check; Vulkan itself allows it).
+    std::array<RefCntAutoPtr<ITexture>, 8> dummyShadowTextures;
+    std::array<RefCntAutoPtr<ITextureView>, 8> dummyShadowViews;
     RefCntAutoPtr<ISampler> shadowSampler;
     RefCntAutoPtr<IPipelineState> shadowPipeline;
     RefCntAutoPtr<IShaderResourceBinding> shadowResources;
@@ -614,7 +617,7 @@ public:
                 SHADER_TYPE_PIXEL, kShadowTextureNames[index]);
             ITextureView* view = currentShadowViews[index] != nullptr
                 ? currentShadowViews[index]
-                : dummyShadowView;
+                : dummyShadowViews[index];
             if (variable == nullptr || view == nullptr)
                 return false;
             variable->Set(view);
@@ -647,15 +650,17 @@ public:
         dummyDesc.Format = TEX_FORMAT_D32_FLOAT;
         dummyDesc.Usage = USAGE_DEFAULT;
         dummyDesc.BindFlags = BIND_DEPTH_STENCIL | BIND_SHADER_RESOURCE;
-        device->CreateTexture(dummyDesc, nullptr, &dummyShadowTexture);
-        if (!dummyShadowTexture)
-            return false;
-        dummyShadowView =
-            dummyShadowTexture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-        if (dummyShadowView == nullptr)
-            return false;
-        currentShadowViews.fill(dummyShadowView);
-        previousShadowViews.fill(dummyShadowView);
+        for (std::size_t slot = 0; slot < dummyShadowViews.size(); ++slot) {
+            device->CreateTexture(dummyDesc, nullptr, &dummyShadowTextures[slot]);
+            if (!dummyShadowTextures[slot])
+                return false;
+            dummyShadowViews[slot] =
+                dummyShadowTextures[slot]->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+            if (dummyShadowViews[slot] == nullptr)
+                return false;
+            currentShadowViews[slot] = dummyShadowViews[slot];
+            previousShadowViews[slot] = dummyShadowViews[slot];
+        }
 
         SamplerDesc samplerDesc;
         samplerDesc.MinFilter = FILTER_TYPE_COMPARISON_LINEAR;
@@ -673,7 +678,8 @@ public:
         // Attach the comparison sampler to the depth views as well as the
         // shader variable: SampleCmp must never fall back to a missing or
         // non-comparison sampler slot (which reads back as constant 0).
-        dummyShadowView->SetSampler(shadowSampler);
+        for (auto& dummyView : dummyShadowViews)
+            dummyView->SetSampler(shadowSampler);
 
         BufferDesc bufferDesc;
         bufferDesc.Name = "EG shadow object constants";
@@ -970,7 +976,8 @@ public:
                 it = shadowMaps.erase(it);
         }
 
-        currentShadowViews.fill(dummyShadowView);
+        for (std::size_t slot = 0; slot < currentShadowViews.size(); ++slot)
+            currentShadowViews[slot] = dummyShadowViews[slot];
         for (std::size_t slot = 0; slot < lightSlotObjectIds.size(); ++slot) {
             const std::uint64_t lightId = lightSlotObjectIds[slot];
             if (lightId == 0)
@@ -2383,8 +2390,8 @@ void DiligentRenderer::Shutdown()
     m_impl->shadowMaps.clear();
     m_impl->currentShadowViews.fill(nullptr);
     m_impl->previousShadowViews.fill(nullptr);
-    m_impl->dummyShadowView.Release();
-    m_impl->dummyShadowTexture.Release();
+    for (auto& view : m_impl->dummyShadowViews) view.Release();
+    for (auto& texture : m_impl->dummyShadowTextures) texture.Release();
     m_impl->shadowSampler.Release();
     m_impl->shadowResources.Release();
     m_impl->shadowPipeline.Release();
