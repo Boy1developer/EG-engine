@@ -591,9 +591,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing
 
-Contributions are welcome. For bigger changes, please open an issue first.
-See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree
-that your contribution is licensed under AGPL-3.0.
+Contributions are welcome, but every change starts with an issue: open one first and discuss what you want to add or change. Only after we agree that the work can start should a pull request appear - pull requests opened without that preparation are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree that your contribution is licensed under AGPL-3.0.
 
 ## License
 
