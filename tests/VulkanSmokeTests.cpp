@@ -12,12 +12,56 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <string_view>
 
-int main()
+namespace {
+
+// Scene content switches, so one CI run can bisect a Debug-only trap:
+// --mode=empty|geometry|lights|shadows|full (default full).
+struct SceneMode {
+    bool geometry = true;
+    bool hemisphereLight = true;
+    bool directionalLight = true;
+};
+
+SceneMode ParseMode(const int argc, char** argv)
 {
+    SceneMode mode;
+    for (int index = 1; index < argc; ++index) {
+        const std::string_view argument = argv[index];
+        constexpr std::string_view prefix = "--mode=";
+        if (argument.substr(0, prefix.size()) != prefix)
+            continue;
+        const std::string_view name = argument.substr(prefix.size());
+        mode = {};
+        if (name == "geometry") {
+            mode.geometry = true;
+        } else if (name == "lights") {
+            mode.geometry = true;
+            mode.hemisphereLight = true;
+        } else if (name == "shadows") {
+            mode.geometry = true;
+            mode.directionalLight = true;
+        } else if (name == "full") {
+            mode = {true, true, true};
+        } else if (name != "empty") {
+            std::cerr << "Unknown mode '" << name << "'.\\n";
+        }
+    }
+    return mode;
+}
+
+} // namespace
+
+int main(const int argc, char** argv)
+{
+    const SceneMode mode = ParseMode(argc, argv);
+    std::cout << "mode geometry=" << mode.geometry << " hemisphere=" << mode.hemisphereLight
+              << " directional=" << mode.directionalLight << std::endl;
     std::unique_ptr<eg::platform::IPlatform> platform = eg::platform::CreatePlatform();
     eg::platform::WindowDesc desc;
     desc.title = "EG Engine Vulkan test";
@@ -48,11 +92,15 @@ int main()
     // A small scene: two primitives, one directional light with its shadow
     // map and a hemisphere light, seen from a fixed camera pose.
     eg::Scene scene;
-    scene.AddObject(eg::ObjectType::Cube);
-    eg::SceneObject& sphere = scene.AddObject(eg::ObjectType::Sphere);
-    sphere.transform.position = {2.0F, 0.0F, 0.0F};
-    scene.AddDirectionalLight();
-    scene.AddHemisphereLight();
+    if (mode.geometry) {
+        scene.AddObject(eg::ObjectType::Cube);
+        eg::SceneObject& sphere = scene.AddObject(eg::ObjectType::Sphere);
+        sphere.transform.position = {2.0F, 0.0F, 0.0F};
+    }
+    if (mode.directionalLight)
+        scene.AddDirectionalLight();
+    if (mode.hemisphereLight)
+        scene.AddHemisphereLight();
     eg::editor::EditorCamera camera;
     camera.SetPose({0.0F, 1.5F, 6.0F}, {0.0F, 0.0F, -1.0F});
 

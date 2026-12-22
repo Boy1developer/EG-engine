@@ -44,6 +44,14 @@ jobs:
       - name: Build engine and tests
         run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_diligent_renderer eg_imgui_diligent eg_engine_editor eg_engine_vulkan_tests eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
 
+      - name: Bisect the Vulkan smoke test (Debug only)
+        if: matrix.configuration == 'Debug'
+        run: |
+          for mode in empty geometry lights shadows full; do
+            echo "=== mode $mode ==="
+            xvfb-run --auto-servernum ./build/eg_engine_vulkan_tests --mode=$mode || echo "mode $mode exited with $?"
+          done
+
       - name: Run smoke tests
         run: xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
 
