@@ -57,16 +57,23 @@ int main()
     camera.SetPose({0.0F, 1.5F, 6.0F}, {0.0F, 0.0F, -1.0F});
 
     // Render and present a few frames: the same sequence the editor uses.
+    // The flush markers make a Debug-only trap point at the failing call in
+    // the CI log.
     for (int frame = 0; frame < 6; ++frame) {
         platform->PumpEvents();
         // No ImGui platform backend yet (imgui_impl_glfw arrives with the
         // editor UI step), so the display size is fed here; on Windows
         // imgui_impl_win32 does this.
         ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+        std::cout << "frame " << frame << ": begin" << std::endl;
         renderer.BeginFrame();
+        std::cout << "frame " << frame << ": ui begin" << std::endl;
         renderer.BeginUiFrame();
+        std::cout << "frame " << frame << ": render scene" << std::endl;
         renderer.RenderScene(scene, camera);
+        std::cout << "frame " << frame << ": end" << std::endl;
         renderer.EndFrame();
+        std::cout << "frame " << frame << ": done" << std::endl;
     }
     std::cout << renderer.ActiveBackend() << " rendered " << scene.Objects().size()
               << " objects; draw calls in the last frame: " << renderer.Stats().drawCalls
