@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace eg::render {
 
@@ -66,6 +67,9 @@ public:
                              std::uintptr_t wParam, std::intptr_t lParam,
                              std::intptr_t& result);
     ViewportTextureHandle ViewportTexture() const override;
+    // Copies the render target image to the CPU as tightly packed 8-bit RGBA
+    // rows (debug and tests). Returns false when the target is invalid.
+    bool ReadRenderTargetImage(RenderTargetHandle target, std::vector<std::uint8_t>& rgba);
     const char* ActiveBackend() const override;
     const wchar_t* InitializationError() const;
     RendererStats Stats() const override;

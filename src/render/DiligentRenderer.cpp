@@ -1834,6 +1834,48 @@ public:
         return found == renderTargets.end() ? nullptr : found->second.shaderView.RawPtr();
     }
 
+    bool ReadRenderTargetImage(RenderTargetHandle handle, std::vector<std::uint8_t>& rgba)
+    {
+        rgba.clear();
+        if (!initialized) return false;
+        ITextureView* view = nullptr;
+        if (handle == MainViewportTarget) {
+            view = viewportShaderView;
+        } else {
+            const auto found = renderTargets.find(handle);
+            if (found != renderTargets.end())
+                view = found->second.shaderView;
+        }
+        if (view == nullptr) return false;
+        ITexture* texture = view->GetTexture();
+        const TextureDesc& desc = texture->GetDesc();
+        TextureDesc stagingDesc = desc;
+        stagingDesc.Usage = USAGE_STAGING;
+        stagingDesc.BindFlags = BIND_NONE;
+        stagingDesc.CPUAccessFlags = CPU_ACCESS_READ;
+        RefCntAutoPtr<ITexture> staging;
+        device->CreateTexture(stagingDesc, nullptr, &staging);
+        if (!staging) return false;
+        const CopyTextureAttribs copy(texture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                                      staging, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+        context->CopyTexture(copy);
+        // The copy must complete before the staging memory is read.
+        context->Flush();
+        device->IdleGPU();
+        MappedTextureSubresource mapped;
+        context->MapTextureSubresource(staging, 0, 0, MAP_READ, MAP_FLAG_NONE, nullptr, mapped);
+        const std::size_t rowSize = static_cast<std::size_t>(desc.Width) * 4;
+        rgba.resize(rowSize * desc.Height);
+        for (Uint32 row = 0; row < desc.Height; ++row) {
+            const auto* source = static_cast<const std::uint8_t*>(mapped.pData) +
+                static_cast<std::size_t>(row) * mapped.Stride;
+            std::copy(source, source + rowSize, rgba.begin() +
+                static_cast<std::ptrdiff_t>(row * rowSize));
+        }
+        context->UnmapTextureSubresource(staging, 0, 0);
+        return true;
+    }
+
     bool DeviceRemoved() const
     {
         return glue::DeviceRemoved(backend, device);
@@ -1942,6 +1984,12 @@ ViewportTextureHandle DiligentRenderer::RenderTargetTexture(
     RenderTargetHandle target) const
 {
     return m_impl->RenderTargetTexture(target);
+}
+
+bool DiligentRenderer::ReadRenderTargetImage(const RenderTargetHandle target,
+                                             std::vector<std::uint8_t>& rgba)
+{
+    return m_impl->ReadRenderTargetImage(target, rgba);
 }
 
 void DiligentRenderer::BeginFrame()

@@ -17,6 +17,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -146,6 +147,78 @@ int main(const int argc, char** argv)
     renderer.RenderScene(scene, camera, target);
     renderer.DestroyRenderTarget(target);
     std::cout << "offscreen render target round trip finished\n";
+
+    // Pixel probe: the same scene rendered with and without the shadow
+    // caster. A real shadow can only darken a pixel, and it has to darken
+    // some - the expectation comes from the shadow math, not a screenshot.
+    eg::Scene probeScene;
+    eg::SceneObject& ground = probeScene.AddObject(eg::ObjectType::Plane);
+    ground.transform.scale = {20.0F, 1.0F, 20.0F};
+    const std::uint64_t casterId = probeScene.AddObject(eg::ObjectType::Cube).id;
+    probeScene.FindObject(casterId)->transform.position = {0.0F, 1.0F, 0.0F};
+    probeScene.FindObject(casterId)->transform.scale = {2.0F, 2.0F, 2.0F};
+    // An angled sun so the shadow lands on the visible ground plane.
+    const std::uint64_t sunId = probeScene.AddDirectionalLight();
+    probeScene.FindObject(sunId)->transform.rotation = {50.0F, 30.0F, 0.0F};
+    probeScene.AddHemisphereLight();
+    eg::editor::EditorCamera probeCamera;
+    probeCamera.SetPose({0.0F, 6.0F, 9.0F}, {0.0F, -0.55F, -1.0F});
+
+    eg::render::RenderTargetHandle probeTarget = renderer.CreateRenderTarget(320, 180);
+    if (probeTarget == eg::render::InvalidRenderTargetHandle) {
+        std::cerr << "FAIL: probe target creation\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    probeScene.FindObject(casterId)->castShadow = true;
+    renderer.RenderScene(probeScene, probeCamera, probeTarget);
+    std::vector<std::uint8_t> withShadow;
+    if (!renderer.ReadRenderTargetImage(probeTarget, withShadow)) {
+        std::cerr << "FAIL: could not read the shadow probe image\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    probeScene.FindObject(casterId)->castShadow = false;
+    renderer.RenderScene(probeScene, probeCamera, probeTarget);
+    std::vector<std::uint8_t> withoutShadow;
+    if (!renderer.ReadRenderTargetImage(probeTarget, withoutShadow)) {
+        std::cerr << "FAIL: could not read the unshadowed probe image\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    renderer.DestroyRenderTarget(probeTarget);
+
+    int darkened = 0;
+    int brightened = 0;
+    bool hasVariation = false;
+    for (std::size_t index = 0; index + 3 < withShadow.size() &&
+                               index + 3 < withoutShadow.size(); index += 4) {
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const int withValue = withShadow[index + channel];
+            const int withoutValue = withoutShadow[index + channel];
+            if (withValue < withoutValue - 2) ++darkened;
+            if (withValue > withoutValue + 2) ++brightened;
+            if (withValue != withShadow[channel]) hasVariation = true;
+        }
+    }
+    std::cout << "shadow probe: pixels " << withShadow.size() / 4 << ", darkened " << darkened
+              << ", brightened " << brightened << std::endl;
+    if (withShadow.empty() || withoutShadow.empty() || !hasVariation) {
+        std::cerr << "FAIL: the probe image is empty or a single color\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    if (darkened < 50 || brightened > darkened / 10) {
+        std::cerr << "FAIL: the shadow probe expected darkening only, with a real shadow\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    std::cout << "shadow probe finished\n";
 
     // Window resize: the swap chain follows the platform window, the next
     // frame renders at the new size.

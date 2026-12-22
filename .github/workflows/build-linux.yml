@@ -53,6 +53,20 @@ jobs:
       - name: Run the editor smoke test (Xvfb, Vulkan)
         run: xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test
 
+      - name: Vulkan validation gate (Debug only)
+        if: matrix.configuration == 'Debug'
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/eg_engine_vulkan_tests --mode=full 2>&1 | tee vulkan-validation.log
+          if grep -E 'Diligent Engine: Error|Validation Error|VUID-' vulkan-validation.log; then
+            echo "::error::Vulkan validation reported errors"
+            exit 1
+          fi
+
+      - name: Editor soak run (Xvfb, Vulkan, Release only)
+        if: matrix.configuration == 'Release'
+        run: xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test=600
+
       - name: Upload test binary artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
