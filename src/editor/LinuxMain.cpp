@@ -5,6 +5,7 @@
 #include <eg/editor/EditorApp.hpp>
 #include <eg/editor/GlfwUiBackend.hpp>
 #include <eg/editor/NullUiBackend.hpp>
+#include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/platform/IPlatform.hpp>
 #include <eg/render/BackendKind.hpp>
 #include <eg/render/DiligentRenderer.hpp>
@@ -117,8 +118,7 @@ int main(const int argc, char** argv)
     if (!platform->Initialize(windowDesc, error)) {
         std::cerr << "Could not create the editor window: " << error << '\n';
         return 1;
-    }
-    const eg::platform::NativeWindow nativeWindow = platform->Handle();
+    }    const eg::platform::NativeWindow nativeWindow = platform->Handle();
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     platform->GetFramebufferSize(width, height);
@@ -149,6 +149,8 @@ int main(const int argc, char** argv)
         if (!diligent->Initialize(nativeWindow.window, width, height)) {
             std::wcerr << L"The Vulkan renderer could not initialize: "
                        << diligent->InitializationError() << L'\n';
+            std::cerr << "See the startup log at "
+                      << eg::editor::StartupLogPath().string() << '\n';
             platform->Shutdown();
             return 1;
         }
@@ -171,6 +173,8 @@ int main(const int argc, char** argv)
     eg::editor::EditorApp app;
     bool running = true;
     int frames = 0;
+    float contentScale = 0.0F;
+    std::string windowTitle;
     while (running && !platform->ShouldClose()) {
         platform->PumpEvents();
         const eg::platform::PlatformEvents& events = platform->Events();
@@ -178,6 +182,12 @@ int main(const int argc, char** argv)
             if (options.smokeFrames > 0 && ++frames >= options.smokeFrames)
                 running = false;
             continue;
+        }
+        // HiDPI: the swap chain uses the framebuffer size and the UI font
+        // follows the content scale.
+        if (events.contentScale != contentScale) {
+            contentScale = events.contentScale;
+            ImGui::GetIO().FontGlobalScale = contentScale;
         }
         app.Panels().AddRawMouseDelta(static_cast<float>(events.rawDeltaX),
                                      static_cast<float>(events.rawDeltaY));
@@ -197,6 +207,13 @@ int main(const int argc, char** argv)
         platform->SetCursorMode(events.focused ? app.Panels().WantedCursorMode()
                                                : eg::CursorMode::Normal);
         app.EndFrame(*renderer, uiBackend.get());
+        // The panels compute the title (project name, build, dirty flag); the
+        // host owns the window and applies it.
+        if (!app.Panels().WindowTitle().empty() &&
+            app.Panels().WindowTitle() != windowTitle) {
+            windowTitle = app.Panels().WindowTitle();
+            platform->SetWindowTitle(windowTitle);
+        }
         if (options.smokeFrames > 0 && ++frames >= options.smokeFrames)
             running = false;
     }
