@@ -785,11 +785,16 @@ void ColorSwatch(const char* id, std::vector<std::string>& args)
     float channels[3] = {};
     for (std::size_t index = 0; index < 3 && ok; ++index)
         channels[index] = ConstantValue(args[index], ok);
-    const ImVec4 color{channels[0], channels[1], channels[2], 1.0F};
-    if (ImGui::ColorButton(id, color, ImGuiColorEditFlags_NoTooltip, ImVec2(64.0F, 0.0F)))
-        ImGui::OpenPopup(id);
+    const ImVec4 color = ok ? ImVec4{channels[0], channels[1], channels[2], 1.0F}
+                           : ImVec4{0.5F, 0.5F, 0.5F, 1.0F};
+    ImGui::TextUnformatted("Color");
     ImGui::SameLine();
-    ImGui::TextUnformatted(ok ? "Color" : "Color (expressions)");
+    if (ImGui::ColorButton(id, color, ImGuiColorEditFlags_None, ImVec2(64.0F, 20.0F)))
+        ImGui::OpenPopup(id);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pick a color; it is written to the three channels as numbers");
+    ImGui::SameLine();
+    ImGui::TextDisabled(ok ? "constant" : "expressions");
     const std::string popup = std::string(id) + "Picker";
     if (ImGui::BeginPopup(popup.c_str())) {
         float edited[4] = {channels[0], channels[1], channels[2], 1.0F};
