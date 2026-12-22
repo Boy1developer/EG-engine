@@ -212,14 +212,14 @@ void TestMoveSubtreeExhaustive()
     for (const std::uint64_t source : {sample.a, sample.b, sample.b1, sample.c}) {
         const std::size_t sourceIndex = sample.sheet.IndexOf(source);
         const std::size_t sourceEnd = sample.sheet.SubtreeEnd(sourceIndex);
-        const std::vector<std::uint8_t> relativeBefore = [&] {
-            std::vector<std::uint8_t> depths;
-            const std::uint8_t root = sample.sheet.events[sourceIndex].depth;
-            for (std::size_t index = sourceIndex; index < sourceEnd; ++index)
-                depths.push_back(
-                    static_cast<std::uint8_t>(sample.sheet.events[index].depth - root));
-            return depths;
-        }();
+        std::vector<std::uint64_t> movedIds;
+        std::vector<std::uint8_t> relativeBefore;
+        const std::uint8_t root = sample.sheet.events[sourceIndex].depth;
+        for (std::size_t index = sourceIndex; index < sourceEnd; ++index) {
+            movedIds.push_back(sample.sheet.events[index].id);
+            relativeBefore.push_back(
+                static_cast<std::uint8_t>(sample.sheet.events[index].depth - root));
+        }
         for (std::size_t insertIndex = 0; insertIndex <= sample.sheet.events.size();
              ++insertIndex) {
             for (std::uint8_t depth = 0; depth <= EventSheet::MaxEventDepth; ++depth) {
@@ -240,9 +240,14 @@ void TestMoveSubtreeExhaustive()
                 Check(sheet.events[result].id == source, "the subtree root lands at the result");
                 Check(sheet.events[result].depth == depth, "the subtree root gets the new depth");
                 std::vector<std::uint8_t> relativeAfter;
-                for (std::size_t index = result; index < sheet.SubtreeEnd(result); ++index)
+                for (std::size_t offset = 0; offset < movedIds.size(); ++offset) {
+                    Check(result + offset < sheet.events.size() &&
+                              sheet.events[result + offset].id == movedIds[offset],
+                          "the moved events stay contiguous and in order");
                     relativeAfter.push_back(static_cast<std::uint8_t>(
-                        sheet.events[index].depth - sheet.events[result].depth));
+                        sheet.events[result + offset].depth -
+                        sheet.events[result].depth));
+                }
                 Check(relativeAfter == relativeBefore,
                       "a move preserves the relative subtree depths");
             }
