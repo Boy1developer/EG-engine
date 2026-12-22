@@ -18,6 +18,8 @@
 
 namespace {
 
+using namespace eg; // The tests exercise the engine types without prefixes.
+
 void Check(const bool condition, const std::string_view message)
 {
     if (!condition) {
@@ -117,7 +119,8 @@ void TestRowRoundTrips()
         Condition parsed;
         std::string error;
         Check(DeserializeConditionRow(SerializeConditionRow(source), parsed, &error),
-              "every condition kind round trips: " + error + " for " + eg::ToString(source.kind));
+              "every condition kind round trips: " + error + " for " +
+                  std::string(eg::ToString(source.kind)));
         Check(parsed == source, "a condition round trip preserves every field");
     }
     for (std::size_t index = 0; index < static_cast<std::size_t>(ActionKind::Count); ++index) {
