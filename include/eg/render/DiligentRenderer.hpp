@@ -4,19 +4,24 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace eg::render {
 
 enum class DiligentBackend : std::uint8_t {
     Direct3D11,
     Direct3D12,
+    Vulkan,
 };
 
 constexpr const char* DiligentBackendName(DiligentBackend backend)
 {
-    return backend == DiligentBackend::Direct3D12
-        ? "Diligent Engine / Direct3D 12"
-        : "Diligent Engine / Direct3D 11";
+    switch (backend) {
+    case DiligentBackend::Direct3D12: return "Diligent Engine / Direct3D 12";
+    case DiligentBackend::Vulkan: return "Diligent Engine / Vulkan";
+    case DiligentBackend::Direct3D11: break;
+    }
+    return "Diligent Engine / Direct3D 11";
 }
 
 class DiligentRenderer final : public IRenderer {
@@ -57,11 +62,14 @@ public:
                          std::uint32_t variantMask) override;
     void ClearMaterialCache() override;
 
-    void BeginUiFrame();
+    bool BeginUiFrame() override;
     bool HandleWindowMessage(NativeWindowHandle window, std::uint32_t message,
                              std::uintptr_t wParam, std::intptr_t lParam,
                              std::intptr_t& result);
     ViewportTextureHandle ViewportTexture() const override;
+    // Copies the render target image to the CPU as tightly packed 8-bit RGBA
+    // rows (debug and tests). Returns false when the target is invalid.
+    bool ReadRenderTargetImage(RenderTargetHandle target, std::vector<std::uint8_t>& rgba);
     const char* ActiveBackend() const override;
     const wchar_t* InitializationError() const;
     RendererStats Stats() const override;

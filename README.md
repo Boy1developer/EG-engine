@@ -4,14 +4,14 @@
 
 # EG Engine
 
-**A 3D scene editor for Windows, written in C++20.**
+**A 3D scene editor for Windows and Linux, written in C++20.**
 
 Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 [![Linux Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
-![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
+![Platforms: Windows x64 | Linux x64](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 ![Status: early prototype](https://img.shields.io/badge/status-early%20prototype-orange)
 
@@ -48,13 +48,26 @@ renderer.
 | | |
 | --- | --- |
 | **Language** | C++20 |
-| **Platform** | 64-bit Windows, Direct3D 11 capable GPU |
-| **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default, Direct3D 12 optional) |
+| **Platform** | 64-bit Windows (Direct3D 11 capable GPU) and 64-bit Linux (Vulkan capable GPU) |
+| **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default and Direct3D 12 optional on Windows; Vulkan on Linux) |
 | **Scene format** | `.egscene` documents (JSON, v11) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **Logic** | Per-scene Event Sheets (conditions and actions), run in Play mode |
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [AGPL-3.0](LICENSE) |
+
+### Platform support
+
+| | Windows | Linux |
+| --- | --- | --- |
+| **Editor** | Yes | Yes |
+| **Graphics backend** | Direct3D 11 (default), Direct3D 12 (optional) | Vulkan (the only backend) |
+| **Backend picker** | Yes (startup picker, --renderer, env var) | No |
+| **Window and input** | Win32 | GLFW on X11 (runs under XWayland; native Wayland is not supported yet) |
+| **File dialogs** | Native Win32 | GTK 3 when available at build time |
+| **User files** | %APPDATA%\EGEngine, %TEMP%\EGEngine-startup.log | $XDG_CONFIG_HOME/EGEngine, $XDG_STATE_HOME/EGEngine/startup.log |
+
+Every editor feature is the same code on both platforms; only the graphics API, the windowing layer and the file dialogs differ.
 
 
 ---
@@ -143,10 +156,11 @@ discards them.
 
 - [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) is
   responsible for rendering the editor's main viewport: it creates the
-  device, context, and swap chain, and draws the scene and the editor UI,
-  with Direct3D 11 / Direct3D 12 as the native backends underneath — there
-  is no separate raw Direct3D rendering path. The Stats overlay shows the
-  active backend, e.g. `Diligent Engine / Direct3D 11`.
+  device, context, and swap chain, and draws the scene and the editor UI.
+  Its native backends are Direct3D 11 / Direct3D 12 on Windows and Vulkan on
+  Linux — there is no separate raw graphics API rendering path. The Stats
+  overlay shows the active backend, e.g. `Diligent Engine / Direct3D 11` or
+  `Diligent Engine / Vulkan`.
 - Fly, orbit, pan, zoom, and focus camera; perspective and orthographic
   views; view orientation gizmo; world grid; FPS/frame-time/draw-call
   overlay; resizable Objects, Scene, Properties, and Console panels.
@@ -345,10 +359,10 @@ shown in red, do not run, and are listed in the Console when Play starts.
 
 ## Build instructions
 
-**Requirements:** 64-bit Windows and a Direct3D 11 capable GPU. Release
-builds do not need AVX2. Building from source needs
-[CMake](https://cmake.org/) 3.24+ and Git; the first configure downloads the
-dependencies, so you need an internet connection.
+**Requirements:** 64-bit Windows with a Direct3D 11 capable GPU, or 64-bit
+Linux with a Vulkan capable GPU. Release builds do not need AVX2. Building
+from source needs [CMake](https://cmake.org/) 3.24+ and Git; the first
+configure downloads the dependencies, so you need an internet connection.
 
 ### Option 1: download a CI build (easiest)
 
@@ -358,6 +372,10 @@ dependencies, so you need an internet connection.
 2. Pick the latest successful run on `main`.
 3. Download `EGEngine-windows-x64-Release` (or `-Debug`) and unzip it.
 4. Run `EGEngine.exe`.
+
+On Linux the artifact is `EGEngine-linux-x64-Release.tar.gz` from the
+[Linux build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml):
+extract it and run `./EGEngine` (Vulkan driver required).
 
 > [!WARNING]
 > These are development builds, not releases, and GitHub deletes them after
@@ -386,29 +404,41 @@ python -m pip install --user ziglang ninja
 The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR`
 before running the script if you want a different folder.
 
-### Linux (engine and tests)
+### Linux
 
-The editor UI is Win32 + Direct3D, so the editor itself stays Windows-only.
-The engine library and the smoke tests are portable C++20 and build on Linux
-(CI runs them on Ubuntu):
+The editor runs on Linux through Vulkan (the only graphics backend there);
+Windows keeps Direct3D 11/12. Install the build dependencies first (Ubuntu):
 
 ```bash
+sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+    libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev vulkan-tools \
+    mesa-vulkan-drivers libgtk-3-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target eg_engine_smoke_tests --parallel
+cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+./build/EGEngine
 ```
+
+GTK 3 is optional: without it the editor still builds, but the file dialogs
+do nothing. The startup log is written to
+`$XDG_STATE_HOME/EGEngine/startup.log` (default
+`~/.local/state/EGEngine/startup.log`), and per-user settings live in
+`$XDG_CONFIG_HOME/EGEngine` (default `~/.config/EGEngine`).
 
 ### Picking a renderer
 
-The startup picker, the `--renderer` flag, and the
+On Windows the startup picker, the `--renderer` flag, and the
 `EG_ENGINE_RENDERER_BACKEND` environment variable all select which Diligent
 backend to use (Direct3D 11 or Direct3D 12 underneath); every rendering path
-goes through Diligent.
+goes through Diligent. On Linux there is no picker: Vulkan is the only
+graphics backend, and `--renderer=null` exists for GPU-less CI.
 
-| Backend | Status |
-| --- | --- |
-| **Direct3D 11** | Default, and the safe choice |
-| **Direct3D 12** | Builds in CI, but has not had a full manual test pass yet |
+| Backend | Platform | Status |
+| --- | --- | --- |
+| **Direct3D 11** | Windows | Default, and the safe choice |
+| **Direct3D 12** | Windows | Builds in CI, but has not had a full manual test pass yet |
+| **Vulkan** | Linux | Default (and only) backend on Linux |
+| **Null** | Any | Headless runs and CI; draws nothing |
 
 ```powershell
 .\EGEngine.exe --renderer=d3d12
@@ -418,10 +448,16 @@ $env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
 .\EGEngine.exe --renderer=d3d11
 ```
 
+```bash
+./EGEngine --renderer=vulkan   # Linux default
+./EGEngine --renderer=null --smoke-test=60
+```
+
 ### Troubleshooting
 
 If the editor will not start, it shows which initialization step failed and
-writes a log to `%TEMP%\EGEngine-startup.log`. Attach that file if you
+writes a log: `%TEMP%\EGEngine-startup.log` on Windows and
+`~/.local/state/EGEngine/startup.log` on Linux. Attach that file if you
 [open an issue](https://github.com/Boy1developer/EG-engine/issues). The
 window title shows the build commit (for example `EG Engine [a2a0852]`), so
 you can tell exactly which artifact is running.
@@ -438,8 +474,10 @@ CI runs every binary on each push to `main`, on Windows and Linux.
 
 | Binary | Covers |
 | --- | --- |
-| Smoke tests | Scene serialization (including light round trips), hierarchy, templates, undo/redo, camera input guards, image loading, light and shadow math |
+| Smoke tests | Scene serialization (including light round trips), hierarchy, templates, undo/redo, camera input guards, image loading, light and shadow math, DirectXMath matrices |
 | Renderer guard | Renderer backend naming |
+| Platform tests | GLFW window/input layer: window creation, native handles, clipboard, cursor modes, backend availability |
+| Vulkan tests *(Linux)* | Real Diligent Vulkan device and swap chain, scene rendering with shadows, offscreen render targets and resize, shadow pixel probe |
 | Event tests | Event sheet data model, expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection |
 | Material property tests | PBR registry, allocation-free binding keys, binding LRU |
 | Angle tests | Shared rotation math: wrapping, Euler extraction, look-at, azimuth, elevation |
@@ -479,15 +517,18 @@ fixes are verified interactively before they are called done:
 
 ```text
 EG-engine/
-├── include/eg/     public headers (engine, editor, render)
+├── include/eg/     public headers (engine, editor, platform, render)
 ├── src/
 │   ├── engine/     scene, lights, projects, serialization, FBX/image loading
-│   ├── editor/     camera, history, panels, viewport, Win32 host
+│   ├── editor/     camera, history, panels, viewport, platform hosts
+│   ├── platform/   window/input layer (GLFW) and UI platform backends
 │   └── render/     renderer (viewport drawn through Diligent Engine)
 ├── assets/         icons and shaders
+├── compat/         portable shims (sal.h for DirectXMath outside Windows)
+├── docs/           manual test checklists
 ├── resources/      Windows icon resource template
 ├── scripts/        local build helper
-├── tests/          smoke tests and renderer guard
+├── tests/          smoke, platform, Vulkan and engine tests
 └── CMakeLists.txt
 ```
 
@@ -495,12 +536,14 @@ EG-engine/
 
 | Library | Used for |
 | --- | --- |
-| [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) | Rendering backends (Direct3D 11 / 12) |
+| [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) | Rendering backends (Direct3D 11 / 12 on Windows, Vulkan on Linux) |
+| [GLFW](https://www.glfw.org/) | Window and input on Linux |
 | Dear ImGui | Editor UI |
 | ImGuizmo | Gizmos |
 | DirectXMath | Math |
 | ufbx | FBX import |
 | stb_image | Image decoding |
+| GTK 3 *(optional)* | Linux file dialogs |
 
 Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -521,6 +564,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
 - [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events and mouse input (conditions, picking, expressions)
+- [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe) with pixel probes
 
 **Next**
 
@@ -552,16 +596,15 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - The object Library (master objects with linked instances) is experimental.
 - At most eight directional lights are shaded at once; additional lights
   stay in the scene data but contribute nothing.
-- The Vulkan backend is a disabled stub.
+- On Linux the Vulkan backend is verified in CI on lavapipe; a real-GPU and
+  input pass still follows docs/linux-manual-test.md.
 - There is no physics or scripting yet.
 
 ---
 
 ## Contributing
 
-Contributions are welcome. For bigger changes, please open an issue first.
-See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree
-that your contribution is licensed under AGPL-3.0.
+Contributions are welcome, but every change starts with an issue: open one first and discuss what you want to add or change. Only after we agree that the work can start should a pull request appear - pull requests opened without that preparation are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree that your contribution is licensed under AGPL-3.0.
 
 ## License
 

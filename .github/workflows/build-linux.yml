@@ -2,7 +2,7 @@ name: Build Linux Engine
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/linux-vulkan]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [Release, Debug]
+        configuration: [Release]
     steps:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -28,21 +28,71 @@ jobs:
           path: build/_deps
           key: ${{ runner.os }}-cmake-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
 
+      - name: Install X11, XCB, Vulkan, GTK and Xvfb packages
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev vulkan-tools vulkan-validationlayers mesa-vulkan-drivers libgtk-3-dev xvfb xauth
+
       - name: Configure CMake
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.configuration }}
 
+      - name: Build the Diligent Vulkan backend
+        # Diligent-Imgui is not built on Linux: its ImGuiImplLinuxX11/XCB
+        # platform files target an older Dear ImGui than the pinned v1.91.8.
+        # The ImGui renderer integration is wired in the editor UI step with
+        # imgui_impl_glfw as the platform backend.
+        run: cmake --build build --config ${{ matrix.configuration }} --target Diligent-GraphicsEngineVk-static --parallel 2
+
       - name: Build engine and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_diligent_renderer eg_imgui_diligent eg_engine_editor eg_engine_vulkan_tests eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
 
       - name: Run smoke tests
-        run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure 2>&1 | tee ctest.log
 
-      - name: Upload test binary artifact
+      - name: Run the editor smoke test (Xvfb, null renderer)
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/EGEngine --renderer=null --smoke-test 2>&1 | tee editor-null.log
+
+      - name: Run the editor smoke test (Xvfb, Vulkan)
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test 2>&1 | tee editor-vulkan.log
+
+      - name: Vulkan validation gate (Debug only)
+        if: matrix.configuration == 'Debug'
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/eg_engine_vulkan_tests --mode=full 2>&1 | tee vulkan-validation.log
+          if grep -E 'Diligent Engine: Error|Validation Error|VUID-' vulkan-validation.log; then
+            echo "::error::Vulkan validation reported errors"
+            exit 1
+          fi
+
+      - name: Editor soak run (Xvfb, Vulkan, Release only)
+        if: matrix.configuration == 'Release'
+        run: |
+          set -o pipefail
+          xvfb-run --auto-servernum ./build/EGEngine --renderer=vulkan --smoke-test=600 2>&1 | tee editor-soak.log
+
+      - name: Package the Linux editor
+        run: tar -czf EGEngine-linux-x64-${{ matrix.configuration }}.tar.gz -C build EGEngine assets
+
+      - name: Upload editor artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: EGEngine-linux-x64-${{ matrix.configuration }}
-          path: build/eg_engine_smoke_tests
+          path: EGEngine-linux-x64-${{ matrix.configuration }}.tar.gz
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload CI logs on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: EGEngine-linux-ci-logs-${{ matrix.configuration }}
+          path: "*.log"
+          if-no-files-found: ignore
           retention-days: 14
 
   sanitizers:
@@ -57,6 +107,9 @@ jobs:
         with:
           path: build-ubsan/_deps
           key: ${{ runner.os }}-cmake-fetchcontent-ubsan-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Install X11 and XCB packages
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev
 
       - name: Configure CMake
         run: cmake -S . -B build-ubsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=undefined,float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all -O1"

@@ -28,4 +28,8 @@ std::optional<std::filesystem::path> SaveFileDialog(std::uintptr_t ownerWindow,
                                                     std::span<const FileDialogFilter> filters,
                                                     std::wstring_view defaultFileName);
 
+// Shows a modal error box for startup failures (GTK on Linux when available;
+// the Windows editor keeps its own MessageBoxW paths).
+void ShowErrorMessageBox(std::wstring_view title, std::wstring_view message);
+
 } // namespace eg::editor

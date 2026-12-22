@@ -62,6 +62,11 @@ public:
     virtual void Resize(std::uint32_t width, std::uint32_t height) = 0;
     virtual void ResizeViewport(std::uint32_t width, std::uint32_t height) = 0;
     virtual void BeginFrame() = 0;
+    // Starts the ImGui frame when the renderer owns the ImGui platform and
+    // renderer backends (the Diligent path). Returns true when it called
+    // ImGui::NewFrame; renderers without an ImGui integration return false and
+    // the host completes the frame start itself.
+    virtual bool BeginUiFrame() { return false; }
     virtual void RenderScene(const eg::Scene& scene,
                              const eg::editor::EditorCamera& camera) = 0;
     // Renders to an offscreen target created with CreateRenderTarget (or to
