@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(EGEngine VERSION 0.1.1 LANGUAGES CXX)
+project(EGEngine VERSION 0.1.2 LANGUAGES CXX)
 enable_language(C)
 
 if(NOT WIN32)
