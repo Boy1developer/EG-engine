@@ -620,7 +620,9 @@ public:
                 : dummyShadowViews[index];
             if (variable == nullptr || view == nullptr)
                 return false;
-            variable->Set(view);
+            // Shadow views change whenever a light re-renders its map; the
+            // overwrite is intended and the shadow pass ran before this bind.
+            variable->Set(view, SET_SHADER_RESOURCE_FLAG_ALLOW_OVERWRITE);
         }
         return true;
     }
