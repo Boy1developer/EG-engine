@@ -166,11 +166,15 @@ struct CompiledAction {
 };
 
 struct CompiledEvent {
+    // Fields ordered so the struct stays 24 bytes with the subtree end.
     std::uint32_t conditionBegin = 0;
     std::uint32_t actionBegin = 0;
-    std::uint64_t sourceId = 0; // Event::id, for debug highlighting
+    // Index of the first compiled event after this event's subtree (always
+    // > this event's index, and events.size() for the last event).
+    std::uint32_t subtreeEnd = 0;
     std::uint16_t conditionCount = 0;
     std::uint16_t actionCount = 0;
+    std::uint64_t sourceId = 0; // Event::id, for debug highlighting
 };
 
 // What the compiled sheet needs from the mouse, computed once at Compile so a

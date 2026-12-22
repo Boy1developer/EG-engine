@@ -1481,6 +1481,176 @@ void TestEventRuntime()
     }
 }
 
+void TestEventHierarchyRuntime()
+{
+    // A sub-event runs only after its parent's conditions passed.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* parent = sheet.AddEvent();
+        eg::Condition* gate = sheet.AddCondition(parent->id);
+        gate->kind = eg::ConditionKind::KeyPressed;
+        gate->key = eg::KeyCode::W;
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        eg::Action* action = sheet.AddAction(child->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a sub-event does not run when its parent condition fails");
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "a sub-event runs after its parent");
+    }
+    // Parent actions run first, then children depth first in order.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const auto addAction = [&sheet, cubeId](const std::uint64_t eventId,
+                                               const char* amount) {
+            eg::Action* action = sheet.AddAction(eventId);
+            action->kind = eg::ActionKind::ObjectNumber;
+            action->objectId = cubeId;
+            action->property = eg::ObjectProperty::PositionX;
+            action->modify = eg::ModifyOp::Add;
+            action->args = {amount};
+        };
+        eg::Event* parent = sheet.AddEvent();
+        addAction(parent->id, "1");
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        addAction(child->id, "10");
+        eg::Event* grandChild = sheet.AddChildEvent(child->id);
+        addAction(grandChild->id, "100");
+        eg::Event* secondChild = sheet.AddChildEvent(parent->id);
+        addAction(secondChild->id, "1000");
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1111.0F),
+              "a parent runs before its children, depth first in order");
+    }
+    // A disabled parent disables its subtree.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* parent = sheet.AddEvent();
+        parent->enabled = false;
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        eg::Action* action = sheet.AddAction(child->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a disabled parent disables its subtree");
+    }
+    // A parent dropped for an invalid expression drops its subtree too.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* parent = sheet.AddEvent();
+        eg::Condition* broken = sheet.AddCondition(parent->id);
+        broken->kind = eg::ConditionKind::ObjectNumber;
+        broken->objectId = cubeId;
+        broken->value = "(";
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        eg::Action* action = sheet.AddAction(child->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        Check(runtime.DroppedRowCount() == 1, "the invalid parent row is reported once");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a dropped parent drops its subtree");
+    }
+    // A parent action is visible to a child condition in the same tick.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* parent = sheet.AddEvent();
+        eg::Action* setX = sheet.AddAction(parent->id);
+        setX->kind = eg::ActionKind::ObjectNumber;
+        setX->objectId = cubeId;
+        setX->property = eg::ObjectProperty::PositionX;
+        setX->modify = eg::ModifyOp::Set;
+        setX->args = {"5"};
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        eg::Condition* seesX = sheet.AddCondition(child->id);
+        seesX->kind = eg::ConditionKind::ObjectNumber;
+        seesX->objectId = cubeId;
+        seesX->property = eg::ObjectProperty::PositionX;
+        seesX->compare = eg::CompareOp::Equal;
+        seesX->value = "5";
+        eg::Action* bumpY = sheet.AddAction(child->id);
+        bumpY->kind = eg::ActionKind::ObjectNumber;
+        bumpY->objectId = cubeId;
+        bumpY->property = eg::ObjectProperty::PositionY;
+        bumpY->modify = eg::ModifyOp::Add;
+        bumpY->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "a child condition sees its parent's action in the same tick");
+    }
+    // The debug trace records the parent and each child that fired.
+    {
+        eg::Scene scene;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* parent = sheet.AddEvent();
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.SetDebugTrace(true);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(runtime.FiredEvents() == std::vector<std::uint64_t>({parent->id, child->id}),
+              "the trace lists the parent before its child");
+    }
+    // Nested ticks allocate nothing.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* parent = sheet.AddEvent();
+        eg::Condition* gate = sheet.AddCondition(parent->id);
+        gate->kind = eg::ConditionKind::KeyPressed;
+        gate->key = eg::KeyCode::W;
+        eg::Event* child = sheet.AddChildEvent(parent->id);
+        eg::Action* action = sheet.AddAction(child->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        runtime.Tick(scene, 1.0F / 60.0F, input); // compile happened at Start
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand nested runtime ticks allocate nothing");
+    }
+}
+
 void TestMouseConditions()
 {
     std::string error;
@@ -4850,6 +5020,7 @@ int main()
     TestInputLatch();
     TestMouseLatch();
     TestEventRuntime();
+    TestEventHierarchyRuntime();
     TestMouseConditions();
     TestMousePicking();
     TestCursorLock();

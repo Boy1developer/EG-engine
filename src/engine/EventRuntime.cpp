@@ -231,9 +231,28 @@ void EventRuntime::Compile(Scene& scene)
     m_prewarmOverflow = false;
     m_derived.Reset(scene.Objects().size());
 
-    for (const Event& event : scene.Events().events) {
-        if (!event.enabled)
+    // Open parents (compiled indices) by depth: each compiled event learns
+    // where its subtree ends. Fixed size, no allocation, no recursion.
+    std::array<std::size_t, EventSheet::MaxEventDepth + 1> openParents{};
+    int openTop = -1;
+    const auto closeToDepth = [&openParents, &openTop, this](const std::uint8_t depth) {
+        while (openTop >= 0 && openTop >= static_cast<int>(depth)) {
+            const std::size_t open = openParents[static_cast<std::size_t>(openTop)];
+            if (open < m_sheet.events.size())
+                m_sheet.events[open].subtreeEnd =
+                    static_cast<std::uint32_t>(m_sheet.events.size());
+            --openTop;
+        }
+    };
+    const std::vector<Event>& rawEvents = scene.Events().events;
+    for (std::size_t eventIndex = 0; eventIndex < rawEvents.size(); ++eventIndex) {
+        const Event& event = rawEvents[eventIndex];
+        closeToDepth(event.depth);
+        if (!event.enabled) {
+            // A disabled event disables its whole subtree.
+            eventIndex = scene.Events().SubtreeEnd(eventIndex) - 1;
             continue;
+        }
         const auto conditionBegin = static_cast<std::uint32_t>(m_sheet.conditions.size());
         const auto actionBegin = static_cast<std::uint32_t>(m_sheet.actions.size());
         bool valid = true;
@@ -263,6 +282,8 @@ void EventRuntime::Compile(Scene& scene)
                 m_settings.logSink(m_settings.logContext,
                                    EventLogEntry{EventLogKind::DroppedRow, droppedRowId});
             ++m_droppedRows;
+            // The subtree goes with it: children only run after their parent.
+            eventIndex = scene.Events().SubtreeEnd(eventIndex) - 1;
             continue;
         }
         CompiledEvent compiled;
@@ -273,8 +294,11 @@ void EventRuntime::Compile(Scene& scene)
         compiled.actionCount =
             static_cast<std::uint16_t>(m_sheet.actions.size() - actionBegin);
         compiled.sourceId = event.id;
+        openParents[event.depth] = m_sheet.events.size();
+        openTop = event.depth;
         m_sheet.events.push_back(compiled);
     }
+    closeToDepth(0);
     m_logged.assign(m_sheet.actions.size(), false);
     m_conditionLogged.assign(m_sheet.conditions.size(), false);
     m_stats = EventRuntimeStats{};
@@ -2844,7 +2868,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     if (!m_edgeStates.empty())
         RollEdgeStates(context);
     UpdateMaterialTweens(scene, fixedDelta);
-    for (const CompiledEvent& event : m_sheet.events) {
+    for (std::size_t eventIndex = 0; eventIndex < m_sheet.events.size();) {
+        const CompiledEvent& event = m_sheet.events[eventIndex];
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
             const std::size_t conditionIndex = event.conditionBegin + index;
@@ -2854,14 +2879,19 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
                 break;
             }
         }
-        if (!passed)
+        if (!passed) {
+            // The subtree of a failed event never runs.
+            eventIndex = (std::max)(static_cast<std::size_t>(event.subtreeEnd),
+                                    eventIndex + 1);
             continue;
+        }
         if (m_debugTrace)
             m_firedEvents.push_back(event.sourceId);
         for (std::uint16_t index = 0; index < event.actionCount; ++index) {
             const std::size_t actionIndex = event.actionBegin + index;
             RunAction(actionIndex, m_sheet.actions[actionIndex], context);
         }
+        ++eventIndex;
     }
 }
 
