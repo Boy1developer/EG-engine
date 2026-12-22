@@ -148,4 +148,11 @@ std::optional<std::filesystem::path> SaveFileDialog(
     return path;
 }
 
+void ShowErrorMessageBox(const std::wstring_view title, const std::wstring_view message)
+{
+    const std::wstring titleText(title);
+    const std::wstring messageText(message);
+    MessageBoxW(nullptr, messageText.c_str(), titleText.c_str(), MB_ICONERROR | MB_OK);
+}
+
 } // namespace eg::editor

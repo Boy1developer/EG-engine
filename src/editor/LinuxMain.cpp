@@ -4,6 +4,7 @@
 // the editor loop under Xvfb.
 #include <eg/editor/EditorApp.hpp>
 #include <eg/editor/GlfwUiBackend.hpp>
+#include <eg/editor/NativeFileDialog.hpp>
 #include <eg/editor/NullUiBackend.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
 #include <eg/platform/IPlatform.hpp>
@@ -151,6 +152,8 @@ int main(const int argc, char** argv)
                        << diligent->InitializationError() << L'\n';
             std::cerr << "See the startup log at "
                       << eg::editor::StartupLogPath().string() << '\n';
+            // The window exists, so a display is there for the error box.
+            eg::editor::ShowErrorMessageBox(L"EG Engine", diligent->InitializationError());
             platform->Shutdown();
             return 1;
         }

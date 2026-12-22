@@ -502,6 +502,21 @@ if(NOT WIN32)
         EG_ENGINE_HAS_VULKAN=1)
     eg_engine_enable_strict_warnings(eg_engine_editor)
     set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+    # GTK3 gives the native file dialogs and the startup error box; without it
+    # the editor still builds and the dialogs report "cancelled".
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(GTK3 QUIET gtk+-3.0)
+    endif()
+    if(GTK3_FOUND)
+        target_compile_definitions(eg_engine_editor PRIVATE EG_ENGINE_HAS_GTK=1)
+        target_include_directories(eg_engine_editor PRIVATE ${GTK3_INCLUDE_DIRS})
+        target_link_directories(eg_engine_editor PRIVATE ${GTK3_LIBRARY_DIRS})
+        target_link_libraries(eg_engine_editor PRIVATE ${GTK3_LIBRARIES})
+        target_compile_options(eg_engine_editor PRIVATE ${GTK3_CFLAGS_OTHER})
+    else()
+        message(STATUS "EG Engine: GTK3 not found; the Linux file dialogs will be no-ops.")
+    endif()
     # Runtime assets (shaders) next to the executable, like the Windows editor.
     add_custom_command(TARGET eg_engine_editor POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
