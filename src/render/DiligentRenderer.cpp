@@ -983,11 +983,19 @@ public:
                 continue;
             wanted[wantedCount++] = lightId;
         }
+        // A light keeps its shadow map while it is still in a shadow slot,
+        // even when it is disabled or its shadows are off: a blinking light
+        // must not reallocate the texture every toggle. Removed lights (and
+        // lights beyond the 8 slots) release it; a quality change recreates
+        // it at the new size below, and a retained map whose key no longer
+        // matches the scene is re-rendered.
         for (auto it = shadowMaps.begin(); it != shadowMaps.end();) {
             bool keep = false;
-            for (std::size_t index = 0; index < wantedCount; ++index) {
-                if (wanted[index] == it->first)
+            for (std::size_t slot = 0; slot < lightSlotObjectIds.size(); ++slot) {
+                if (lightSlotObjectIds[slot] != 0 && lightSlotObjectIds[slot] == it->first) {
                     keep = true;
+                    break;
+                }
             }
             if (keep)
                 ++it;
