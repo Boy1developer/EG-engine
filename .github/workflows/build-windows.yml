@@ -32,7 +32,7 @@ jobs:
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
       - name: Build editor and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_editor eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests eg_engine_renderer_guard_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_engine_editor eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests eg_engine_event_clipboard_tests eg_engine_renderer_guard_tests --parallel
 
       - name: Run smoke tests
         run: ctest --test-dir build -C ${{ matrix.configuration }} --output-on-failure

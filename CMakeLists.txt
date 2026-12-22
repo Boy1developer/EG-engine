@@ -165,6 +165,14 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_material_property_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_material_property_tests)
     add_test(NAME eg_engine_material_property_tests COMMAND eg_engine_material_property_tests)
+
+    add_executable(eg_engine_event_clipboard_tests
+        tests/EventClipboardTests.cpp
+    )
+    target_link_libraries(eg_engine_event_clipboard_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_event_clipboard_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_event_clipboard_tests)
+    add_test(NAME eg_engine_event_clipboard_tests COMMAND eg_engine_event_clipboard_tests)
 endif()
 
 include(FetchContent)

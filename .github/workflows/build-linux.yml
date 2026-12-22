@@ -42,7 +42,7 @@ jobs:
         run: cmake --build build --config ${{ matrix.configuration }} --target Diligent-GraphicsEngineVk-static --parallel 2
 
       - name: Build engine and tests
-        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_diligent_renderer eg_imgui_diligent eg_engine_editor eg_engine_vulkan_tests eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build --config ${{ matrix.configuration }} --target eg_platform eg_editor_panels eg_null_renderer eg_diligent_renderer eg_imgui_diligent eg_engine_editor eg_engine_vulkan_tests eg_engine_platform_tests eg_engine_smoke_tests eg_engine_event_tests eg_engine_angle_tests eg_engine_math_safety_tests eg_engine_collision_tests eg_engine_material_property_tests eg_engine_event_clipboard_tests --parallel
 
       - name: Run smoke tests
         run: |
@@ -115,8 +115,8 @@ jobs:
         run: cmake -S . -B build-ubsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=undefined,float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all -O1"
 
       - name: Build engine and tests
-        run: cmake --build build-ubsan --target eg_engine_event_tests eg_engine_math_safety_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build-ubsan --target eg_engine_event_tests eg_engine_event_clipboard_tests eg_engine_math_safety_tests eg_engine_material_property_tests --parallel
 
       - name: Run under UndefinedBehaviorSanitizer
-        run: ctest --test-dir build-ubsan --output-on-failure -R "eg_engine_(event|math_safety|material_property)_tests"
+        run: ctest --test-dir build-ubsan --output-on-failure -R "eg_engine_(event|event_clipboard|math_safety|material_property)_tests"
 
