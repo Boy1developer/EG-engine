@@ -759,6 +759,49 @@ void ShadowQualityCombo(const char* id, std::uint8_t& mode)
     }
 }
 
+// One constant channel expression, or ok = false when it is not a constant.
+float ConstantValue(const std::string& text, bool& ok)
+{
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    ok = eg::CompileExpression(text, {}, expression, &error) && expression.isConstant;
+    return ok ? expression.constantValue : 0.0F;
+}
+
+std::string FormatConstant(const float value)
+{
+    char buffer[32] = {};
+    std::snprintf(buffer, sizeof(buffer), "%.4g", static_cast<double>(value));
+    return buffer;
+}
+
+// Color triple editors: a swatch that opens a picker and writes the three
+// channel expressions as constants, over the expression fields below.
+void ColorSwatch(const char* id, std::vector<std::string>& args)
+{
+    if (args.size() < 3)
+        return;
+    bool ok = true;
+    float channels[3] = {};
+    for (std::size_t index = 0; index < 3 && ok; ++index)
+        channels[index] = ConstantValue(args[index], ok);
+    const ImVec4 color{channels[0], channels[1], channels[2], 1.0F};
+    if (ImGui::ColorButton(id, color, ImGuiColorEditFlags_NoTooltip, ImVec2(64.0F, 0.0F)))
+        ImGui::OpenPopup(id);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(ok ? "Color" : "Color (expressions)");
+    const std::string popup = std::string(id) + "Picker";
+    if (ImGui::BeginPopup(popup.c_str())) {
+        float edited[4] = {channels[0], channels[1], channels[2], 1.0F};
+        if (ImGui::ColorPicker4("##picker", edited)) {
+            args[0] = FormatConstant(edited[0]);
+            args[1] = FormatConstant(edited[1]);
+            args[2] = FormatConstant(edited[2]);
+        }
+        ImGui::EndPopup();
+    }
+}
+
 bool MaterialTextField(std::string& text)
 {
     char buffer[EventSheet::MaxMaterialTextLength + 1] = {};
@@ -2148,6 +2191,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 MaterialRangeHint(MaterialPropertyIndex("opacity"));
             }
         }
+        if (draft.kind == ActionKind::SetLightColor ||
+            draft.kind == ActionKind::SetMaterialColor ||
+            draft.kind == ActionKind::TweenMaterialColor)
+            ColorSwatch("##colorSwatch", draft.args);
         const ArgumentLabelSet labels = LabelsFor(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {
             const char* label = index < labels.count ? labels.labels[index] : "Value";
