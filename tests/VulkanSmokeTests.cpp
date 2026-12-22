@@ -1,9 +1,12 @@
 // Vulkan smoke test: creates the platform window and brings up the Diligent
-// Vulkan renderer through the same code the editor uses, presents a few
-// cleared frames and shuts down. Runs under Xvfb with Mesa lavapipe in CI
-// (no real GPU needed).
+// Vulkan renderer through the same code the editor uses, renders a small
+// scene (geometry, PBR materials, directional shadows) for a few frames,
+// presents and shuts down. Runs under Xvfb with Mesa lavapipe in CI (no real
+// GPU needed); a visual check on real hardware is the owner's.
+#include <eg/editor/EditorCamera.hpp>
 #include <eg/platform/IPlatform.hpp>
 #include <eg/render/DiligentRenderer.hpp>
+#include <eg/engine/Scene.hpp>
 
 #include <imgui.h>
 
@@ -42,8 +45,18 @@ int main()
     std::cout << renderer.ActiveBackend() << " initialized on a " << width << 'x' << height
               << " window\n";
 
-    // Present a few cleared frames: BeginFrame/EndFrame around the ImGui
-    // frame that the Diligent integration owns.
+    // A small scene: two primitives, one directional light with its shadow
+    // map and a hemisphere light, seen from a fixed camera pose.
+    eg::Scene scene;
+    scene.AddObject(eg::ObjectType::Cube);
+    eg::SceneObject& sphere = scene.AddObject(eg::ObjectType::Sphere);
+    sphere.transform.position = {2.0F, 0.0F, 0.0F};
+    scene.AddDirectionalLight();
+    scene.AddHemisphereLight();
+    eg::editor::EditorCamera camera;
+    camera.SetPose({0.0F, 1.5F, 6.0F}, {0.0F, 0.0F, -1.0F});
+
+    // Render and present a few frames: the same sequence the editor uses.
     for (int frame = 0; frame < 6; ++frame) {
         platform->PumpEvents();
         // No ImGui platform backend yet (imgui_impl_glfw arrives with the
@@ -52,8 +65,12 @@ int main()
         ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
         renderer.BeginFrame();
         renderer.BeginUiFrame();
+        renderer.RenderScene(scene, camera);
         renderer.EndFrame();
     }
+    std::cout << renderer.ActiveBackend() << " rendered " << scene.Objects().size()
+              << " objects; draw calls in the last frame: " << renderer.Stats().drawCalls
+              << '\n';
 
     renderer.Shutdown();
     platform->Shutdown();
