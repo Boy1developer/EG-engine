@@ -324,7 +324,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 12") != std::string::npos,
+    Check(document.find("\"version\": 13") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 12";
+    const std::string version11 = "\"version\": 13";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1488,12 +1488,12 @@ void TestEventHierarchyRuntime()
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
         eg::EventSheet& sheet = scene.Events();
-        eg::Event* parent = sheet.AddEvent();
-        eg::Condition* gate = sheet.AddCondition(parent->id);
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Condition* gate = sheet.AddCondition(parent);
         gate->kind = eg::ConditionKind::KeyPressed;
         gate->key = eg::KeyCode::W;
-        eg::Event* child = sheet.AddChildEvent(parent->id);
-        eg::Action* action = sheet.AddAction(child->id);
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
         action->kind = eg::ActionKind::ObjectNumber;
         action->objectId = cubeId;
         action->property = eg::ObjectProperty::PositionX;
@@ -1522,14 +1522,14 @@ void TestEventHierarchyRuntime()
             action->modify = eg::ModifyOp::Add;
             action->args = {amount};
         };
-        eg::Event* parent = sheet.AddEvent();
-        addAction(parent->id, "1");
-        eg::Event* child = sheet.AddChildEvent(parent->id);
-        addAction(child->id, "10");
-        eg::Event* grandChild = sheet.AddChildEvent(child->id);
-        addAction(grandChild->id, "100");
-        eg::Event* secondChild = sheet.AddChildEvent(parent->id);
-        addAction(secondChild->id, "1000");
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        addAction(parent, "1");
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        addAction(child, "10");
+        const std::uint64_t grandChild = sheet.AddChildEvent(child)->id;
+        addAction(grandChild, "100");
+        const std::uint64_t secondChild = sheet.AddChildEvent(parent)->id;
+        addAction(secondChild, "1000");
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
@@ -1541,10 +1541,10 @@ void TestEventHierarchyRuntime()
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
         eg::EventSheet& sheet = scene.Events();
-        eg::Event* parent = sheet.AddEvent();
-        parent->enabled = false;
-        eg::Event* child = sheet.AddChildEvent(parent->id);
-        eg::Action* action = sheet.AddAction(child->id);
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        sheet.FindEvent(parent)->enabled = false;
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
         action->kind = eg::ActionKind::ObjectNumber;
         action->objectId = cubeId;
         action->property = eg::ObjectProperty::PositionX;
@@ -1561,13 +1561,13 @@ void TestEventHierarchyRuntime()
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
         eg::EventSheet& sheet = scene.Events();
-        eg::Event* parent = sheet.AddEvent();
-        eg::Condition* broken = sheet.AddCondition(parent->id);
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Condition* broken = sheet.AddCondition(parent);
         broken->kind = eg::ConditionKind::ObjectNumber;
         broken->objectId = cubeId;
         broken->value = "(";
-        eg::Event* child = sheet.AddChildEvent(parent->id);
-        eg::Action* action = sheet.AddAction(child->id);
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
         action->kind = eg::ActionKind::ObjectNumber;
         action->objectId = cubeId;
         action->property = eg::ObjectProperty::PositionX;
@@ -1585,21 +1585,21 @@ void TestEventHierarchyRuntime()
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
         eg::EventSheet& sheet = scene.Events();
-        eg::Event* parent = sheet.AddEvent();
-        eg::Action* setX = sheet.AddAction(parent->id);
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Action* setX = sheet.AddAction(parent);
         setX->kind = eg::ActionKind::ObjectNumber;
         setX->objectId = cubeId;
         setX->property = eg::ObjectProperty::PositionX;
         setX->modify = eg::ModifyOp::Set;
         setX->args = {"5"};
-        eg::Event* child = sheet.AddChildEvent(parent->id);
-        eg::Condition* seesX = sheet.AddCondition(child->id);
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Condition* seesX = sheet.AddCondition(child);
         seesX->kind = eg::ConditionKind::ObjectNumber;
         seesX->objectId = cubeId;
         seesX->property = eg::ObjectProperty::PositionX;
         seesX->compare = eg::CompareOp::Equal;
         seesX->value = "5";
-        eg::Action* bumpY = sheet.AddAction(child->id);
+        eg::Action* bumpY = sheet.AddAction(child);
         bumpY->kind = eg::ActionKind::ObjectNumber;
         bumpY->objectId = cubeId;
         bumpY->property = eg::ObjectProperty::PositionY;
@@ -1615,13 +1615,13 @@ void TestEventHierarchyRuntime()
     {
         eg::Scene scene;
         eg::EventSheet& sheet = scene.Events();
-        eg::Event* parent = sheet.AddEvent();
-        eg::Event* child = sheet.AddChildEvent(parent->id);
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
         eg::EventRuntime runtime;
         runtime.Start(scene, {});
         runtime.SetDebugTrace(true);
         runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
-        Check(runtime.FiredEvents() == std::vector<std::uint64_t>({parent->id, child->id}),
+        Check(runtime.FiredEvents() == std::vector<std::uint64_t>({parent, child}),
               "the trace lists the parent before its child");
     }
     // Nested ticks allocate nothing.
@@ -1629,12 +1629,12 @@ void TestEventHierarchyRuntime()
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
         eg::EventSheet& sheet = scene.Events();
-        eg::Event* parent = sheet.AddEvent();
-        eg::Condition* gate = sheet.AddCondition(parent->id);
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Condition* gate = sheet.AddCondition(parent);
         gate->kind = eg::ConditionKind::KeyPressed;
         gate->key = eg::KeyCode::W;
-        eg::Event* child = sheet.AddChildEvent(parent->id);
-        eg::Action* action = sheet.AddAction(child->id);
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
         action->kind = eg::ActionKind::ObjectNumber;
         action->objectId = cubeId;
         action->args = {"1"};

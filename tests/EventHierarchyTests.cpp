@@ -344,9 +344,9 @@ void TestSceneSerialization()
 
     // A v11 document (no depth fields) loads as a flat sheet.
     std::string oldDocument = StripDepths(document);
-    const std::size_t versionAt = oldDocument.find("\"version\": 12");
+    const std::size_t versionAt = oldDocument.find("\"version\": 13");
     Check(versionAt != std::string::npos, "the document carries the new version");
-    oldDocument.replace(versionAt, std::string("\"version\": 12").size(), "\"version\": 11");
+    oldDocument.replace(versionAt, std::string("\"version\": 13").size(), "\"version\": 11");
     Scene oldLoaded;
     Check(DeserializeScene(oldDocument, oldLoaded, &error),
           "an old document without depths loads: " + error);
@@ -425,7 +425,8 @@ void TestEventDropMath()
     drop = target(input);
     Check(drop.valid && drop.depth == 1, "the depth is clamped to the gap range");
 
-    // After b2: up to one level below b2.
+    // After b2: up to one level below b2 (the source must not sit at the gap).
+    input.sourceId = sample.a;
     input.hoveredIndex = sheet.IndexOf(sample.b2);
     input.verticalFraction = 0.8F;
     input.horizontalDepth = 2.0F;
