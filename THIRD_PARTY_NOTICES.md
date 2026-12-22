@@ -41,6 +41,22 @@ the pinned upstream source before redistributing those components.
 - License: MIT License.
 - Full license text: included in the pinned upstream `LICENSE` file.
 
+## GLFW
+
+- Project: GLFW (window and input on Linux).
+- Upstream: <https://github.com/glfw/glfw>
+- Version: 3.4 (pinned in CMake).
+- License: zlib/libpng License.
+- Full license text: included in the pinned upstream `LICENSE.md` file.
+
+## GTK 3 (optional)
+
+- Project: GTK 3 (Linux file dialogs; used only when found at build time).
+- Upstream: <https://gitlab.gnome.org/GNOME/gtk>
+- Version: the system package (not fetched by this repository).
+- License: GNU Lesser General Public License, version 2.1 or later.
+- Full license text: shipped with the system package.
+
 ## ufbx
 
 - Project: ufbx (single-file FBX importer library).

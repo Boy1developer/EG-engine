@@ -20,6 +20,8 @@
 #include <eg/engine/assets/ModelData.hpp>
 #include <eg/render/IRenderer.hpp>
 
+#include <DirectXMath.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -510,6 +512,73 @@ void TestWorldMatrix()
     }
     Check(rotationMatches,
           "the core rotation matrix matches DirectXMath's Euler order exactly");
+}
+
+// D6: on non-Windows DirectXMath runs its scalar reference path, and these
+// matrices have hand-computed expected values, so a wrong intrinsics path (or
+// a broken <sal.h> polyfill) fails loudly instead of silently skewing math.
+void TestDirectXMathMatrices()
+{
+#ifndef _WIN32
+#ifndef _XM_NO_INTRINSICS_
+#error "The portable build must define _XM_NO_INTRINSICS_ for DirectXMath."
+#endif
+#endif
+    using namespace DirectX;
+
+    // Scale(2, 3, 4) then rotate 90 degrees around Z then translate (1, 2, 3),
+    // applied to (1, 0, 0): scale -> (2, 0, 0), rotate -> (0, 2, 0),
+    // translate -> (1, 4, 3).
+    const XMMATRIX world = XMMatrixMultiply(
+        XMMatrixMultiply(XMMatrixScaling(2.0F, 3.0F, 4.0F), XMMatrixRotationZ(XM_PIDIV2)),
+        XMMatrixTranslation(1.0F, 2.0F, 3.0F));
+    XMFLOAT3 transformed{};
+    XMStoreFloat3(&transformed,
+                  XMVector3Transform(XMVectorSet(1.0F, 0.0F, 0.0F, 1.0F), world));
+    Check(NearlyEqual(transformed.x, 1.0F) && NearlyEqual(transformed.y, 4.0F) &&
+              NearlyEqual(transformed.z, 3.0F),
+          "world matrix transforms a point to the hand-computed position");
+    XMFLOAT4X4 worldValues{};
+    XMStoreFloat4x4(&worldValues, world);
+    Check(NearlyEqual(worldValues.m[3][0], 1.0F) && NearlyEqual(worldValues.m[3][1], 2.0F) &&
+              NearlyEqual(worldValues.m[3][2], 3.0F),
+          "world matrix keeps the translation row");
+
+    // Right-handed perspective, fovY 90 degrees, aspect 2, near 1, far 5:
+    // m00 = 0.5, m11 = 1, m22 = far / (near - far) = -1.25, m32 = -1.25.
+    XMFLOAT4X4 projection{};
+    XMStoreFloat4x4(&projection, XMMatrixPerspectiveFovRH(XM_PIDIV2, 2.0F, 1.0F, 5.0F));
+    Check(NearlyEqual(projection.m[0][0], 0.5F) && NearlyEqual(projection.m[1][1], 1.0F) &&
+              NearlyEqual(projection.m[2][2], -1.25F) &&
+              NearlyEqual(projection.m[3][2], -1.25F) && NearlyEqual(projection.m[3][3], 0.0F),
+          "perspective matrix matches hand-computed values");
+
+    // Looking down -Z from the origin with +Y up is the identity view.
+    XMFLOAT4X4 view{};
+    XMStoreFloat4x4(&view, XMMatrixLookAtRH(XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F),
+                                           XMVectorSet(0.0F, 0.0F, -1.0F, 1.0F),
+                                           XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F)));
+    bool viewIsIdentity = true;
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            viewIsIdentity = viewIsIdentity &&
+                NearlyEqual(view.m[row][column], row == column ? 1.0F : 0.0F);
+        }
+    }
+    Check(viewIsIdentity, "look-at view matrix is the identity for a -Z look direction");
+
+    // Inverse round trip: world * inverse(world) is the identity.
+    XMVECTOR determinant{};
+    XMFLOAT4X4 product{};
+    XMStoreFloat4x4(&product, XMMatrixMultiply(world, XMMatrixInverse(&determinant, world)));
+    bool productIsIdentity = true;
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            productIsIdentity = productIsIdentity &&
+                NearlyEqual(product.m[row][column], row == column ? 1.0F : 0.0F);
+        }
+    }
+    Check(productIsIdentity, "matrix inverse round trip is the identity");
 }
 
 void TestEventInputMap()
@@ -2232,6 +2301,7 @@ int main()
     TestModelObjects();
     TestLights();
     TestWorldMatrix();
+    TestDirectXMathMatrices();
     TestEventInputMap();
     TestViewportGroundIntersection();
     TestModelBoundsAndPicking();

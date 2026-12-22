@@ -78,6 +78,9 @@ public:
                                std::uint64_t cursorCalls);
     // Cursor mode the OS should apply this frame (from CursorLockPolicy).
     eg::CursorMode WantedCursorMode() const { return m_cursorLockDecision.effective; }
+    // Title the host should apply to its own window (the Win32 path sets it
+    // inside the panels; other hosts read it and set their window title).
+    const std::string& WindowTitle() const { return m_lastWindowTitle; }
     // True while a native file dialog is queued (the host releases the cursor
     // before opening one).
     bool HasPendingFileDialog() const { return !m_pendingFileDialogs.empty(); }

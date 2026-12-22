@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(EGEngine VERSION 0.1.1 LANGUAGES CXX)
+project(EGEngine VERSION 0.1.2 LANGUAGES CXX)
 enable_language(C)
 
 if(NOT WIN32)
-    message(STATUS "EG Engine: the editor requires Windows; building the portable engine and tests only.")
+    message(STATUS "EG Engine: building the Linux editor (Vulkan in progress, null renderer today), the portable engine, editor panels and tests.")
 endif()
 
 include(CTest)
@@ -94,6 +94,14 @@ eg_engine_enable_strict_warnings(eg_engine_core)
 add_library(eg_renderer_interface INTERFACE)
 target_include_directories(eg_renderer_interface INTERFACE include)
 target_link_libraries(eg_renderer_interface INTERFACE eg_engine_core)
+
+# A renderer that draws nothing: keeps the editor host loop usable without a
+# GPU (CI smoke runs) and on platforms before a real backend is wired.
+add_library(eg_null_renderer STATIC
+    src/render/NullRenderer.cpp
+)
+target_link_libraries(eg_null_renderer PUBLIC eg_renderer_interface)
+eg_engine_enable_strict_warnings(eg_null_renderer)
 
 if(BUILD_TESTING)
     add_executable(eg_engine_smoke_tests
@@ -185,20 +193,30 @@ add_library(ufbx STATIC ${ufbx_SOURCE_DIR}/ufbx.c)
 target_include_directories(ufbx PUBLIC ${ufbx_SOURCE_DIR})
 target_link_libraries(eg_engine_core PRIVATE ufbx)
 
-if(WIN32)
+# Diligent Engine: Direct3D on Windows, Vulkan on Linux (the only graphics
+# API available there). One renderer code base, one shader source.
 set(DILIGENT_BUILD_TOOLS ON CACHE BOOL "Build DiligentTools for the editor integration" FORCE)
 set(DILIGENT_BUILD_FX OFF CACHE BOOL "Do not build unused DiligentFX" FORCE)
 set(DILIGENT_BUILD_SAMPLES OFF CACHE BOOL "Do not build Diligent samples" FORCE)
 set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Do not build Diligent tests" FORCE)
-set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
-set(DILIGENT_NO_DIRECT3D12 OFF CACHE BOOL "Build the Diligent D3D12 backend" FORCE)
 set(DILIGENT_NO_OPENGL ON CACHE BOOL "Do not build the unused OpenGL backend" FORCE)
-set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend" FORCE)
+set(DILIGENT_NO_METAL ON CACHE BOOL "Do not build the unused Metal backend" FORCE)
 set(DILIGENT_NO_WEBGPU ON CACHE BOOL "Do not build the unused WebGPU backend" FORCE)
 set(DILIGENT_NO_ARCHIVER ON CACHE BOOL "Do not build the unused Diligent archiver" FORCE)
 set(DILIGENT_NO_RENDER_STATE_PACKAGER ON CACHE BOOL "Do not build the unused render-state packager" FORCE)
 set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "Do not install fetched DiligentCore" FORCE)
 set(DILIGENT_INSTALL_TOOLS OFF CACHE BOOL "Do not install fetched DiligentTools" FORCE)
+if(WIN32)
+    set(DILIGENT_NO_DIRECT3D11 OFF CACHE BOOL "Build the Diligent D3D11 backend" FORCE)
+    set(DILIGENT_NO_DIRECT3D12 OFF CACHE BOOL "Build the Diligent D3D12 backend" FORCE)
+    set(DILIGENT_NO_VULKAN ON CACHE BOOL "Do not build the unused Vulkan backend on Windows" FORCE)
+else()
+    set(DILIGENT_NO_DIRECT3D11 ON CACHE BOOL "Direct3D does not exist on Linux" FORCE)
+    set(DILIGENT_NO_DIRECT3D12 ON CACHE BOOL "Direct3D does not exist on Linux" FORCE)
+    set(DILIGENT_NO_VULKAN OFF CACHE BOOL "Build the Diligent Vulkan backend" FORCE)
+endif()
+# HLSL stays enabled (DILIGENT_NO_HLSL and DILIGENT_NO_GLSLANG default OFF):
+# the Vulkan backend consumes SPIR-V compiled from the same HLSL shader source.
 FetchContent_Declare(
     DiligentEngine
     GIT_REPOSITORY https://github.com/DiligentGraphics/DiligentEngine.git
@@ -207,6 +225,7 @@ FetchContent_Declare(
     GIT_SHALLOW FALSE
 )
 
+if(WIN32)
 # Diligent's default Release flags enable AVX2, which is unavailable on some supported x64 CPUs.
 # Keep its normal /O2 optimization while building the renderer for the baseline x64 instruction set.
 set(DILIGENT_MSVC_RELEASE_COMPILE_OPTIONS "" CACHE STRING
@@ -229,6 +248,16 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(directxmath)
+if(NOT WIN32)
+    # D6: the portable DirectXMath setup lives on the target itself so every
+    # consumer (engine, editor panels, renderer, tests) gets it from one place.
+    # <sal.h> comes from compat/sal outside the Windows SDK, and the SSE
+    # intrinsics path produces wrong matrix results under GCC, so the
+    # reference scalar path is used.
+    target_include_directories(DirectXMath INTERFACE
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/compat/sal>")
+    target_compile_definitions(DirectXMath INTERFACE _XM_NO_INTRINSICS_)
+endif()
 if(BUILD_TESTING)
     target_link_libraries(eg_engine_smoke_tests PRIVATE DirectXMath)
 endif()
@@ -256,19 +285,57 @@ add_library(imgui ALIAS eg_imgui)
 if(BUILD_TESTING)
     # SceneViewportRenderer.cpp (used by smoke tests) needs ImGui/ImGuizmo.
     target_link_libraries(eg_engine_smoke_tests PRIVATE eg_imgui imguizmo)
-    if(NOT WIN32)
-        # DirectXMath includes <sal.h>, which only the Windows SDK provides.
-        target_include_directories(eg_engine_smoke_tests PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/compat/sal")
-        # Its SSE intrinsics path produces wrong matrix results under GCC,
-        # so the portable test build uses the scalar reference path.
-        target_compile_definitions(eg_engine_smoke_tests PRIVATE _XM_NO_INTRINSICS_)
-    endif()
 endif()
-if(WIN32)
-FetchContent_MakeAvailable(DiligentEngine)
 
+# Platform abstraction: GLFW behind IPlatform. X11 only on Linux for now
+# (it also runs under XWayland); native Wayland is a separate later step.
+FetchContent_Declare(
+    glfw
+    GIT_REPOSITORY https://github.com/glfw/glfw.git
+    GIT_TAG 3.4
+    GIT_SHALLOW TRUE
+)
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "Do not build GLFW docs" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "Do not build GLFW tests" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "Do not build GLFW examples" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "Do not install GLFW" FORCE)
+if(NOT WIN32)
+    set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "X11 only for now" FORCE)
+    set(GLFW_BUILD_X11 ON CACHE BOOL "X11 only for now" FORCE)
+endif()
+FetchContent_MakeAvailable(glfw)
+
+add_library(eg_platform STATIC
+    src/platform/GlfwPlatform.cpp
+)
+target_include_directories(eg_platform PUBLIC include)
+target_link_libraries(eg_platform PUBLIC eg_engine_core glfw)
+eg_engine_enable_strict_warnings(eg_platform)
+
+# ImGui's GLFW backend lives in its own target so eg_platform stays free of
+# UI dependencies.
+add_library(eg_ui_glfw STATIC
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    src/platform/GlfwUiBackend.cpp
+)
+target_link_libraries(eg_ui_glfw PUBLIC eg_imgui eg_platform)
+# The ImGui backend must not pull in the OpenGL headers: the platform runs
+# GLFW_NO_API and the renderer owns the graphics API.
+target_compile_definitions(eg_ui_glfw PRIVATE GLFW_INCLUDE_NONE)
+target_include_directories(eg_ui_glfw PUBLIC ${imgui_SOURCE_DIR}/backends)
+eg_engine_enable_strict_warnings(eg_ui_glfw)
+
+if(BUILD_TESTING)
+    add_executable(eg_engine_platform_tests tests/PlatformTests.cpp)
+    target_link_libraries(eg_engine_platform_tests PRIVATE eg_platform)
+    target_include_directories(eg_engine_platform_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_platform_tests)
+    add_test(NAME eg_engine_platform_tests COMMAND eg_engine_platform_tests)
+endif()
+
+# The editor panels are portable UI code: they build on every platform.
 add_library(eg_editor_panels STATIC
+    src/editor/EditorApp.cpp
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
@@ -278,6 +345,7 @@ add_library(eg_editor_panels STATIC
     src/editor/EventSheetPanel.cpp
     src/editor/ModelCache.cpp
     src/editor/ModelImportDialog.cpp
+    src/editor/NullUiBackend.cpp
     src/editor/SceneViewportRenderer.cpp
 )
 target_include_directories(eg_editor_panels PUBLIC include)
@@ -286,23 +354,59 @@ target_compile_definitions(eg_editor_panels PRIVATE
 target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
 eg_engine_enable_strict_warnings(eg_editor_panels)
 
-add_library(eg_diligent_renderer STATIC src/render/DiligentRenderer.cpp)
+# Fetch Diligent after ImGui/GLFW: DiligentTools' ImGui integration links them.
+FetchContent_MakeAvailable(DiligentEngine)
+
+add_library(eg_diligent_renderer STATIC
+    src/render/DiligentRenderer.cpp
+)
 target_include_directories(eg_diligent_renderer
     PUBLIC include
-    PRIVATE
-        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Platforms/Win32/interface
-        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Common/interface
+    PRIVATE ${DiligentEngine_SOURCE_DIR}/DiligentCore/Common/interface
 )
-target_link_libraries(eg_diligent_renderer
-    PUBLIC eg_renderer_interface
-    PRIVATE
-        Diligent-GraphicsEngineD3D11-static
-        Diligent-GraphicsEngineD3D12-static
-        Diligent-Imgui
-        DirectXMath
-)
+target_link_libraries(eg_diligent_renderer PUBLIC eg_renderer_interface)
+if(WIN32)
+    target_sources(eg_diligent_renderer PRIVATE src/render/DiligentGlue_d3d.cpp)
+    target_include_directories(eg_diligent_renderer PRIVATE
+        ${DiligentEngine_SOURCE_DIR}/DiligentCore/Platforms/Win32/interface)
+    target_link_libraries(eg_diligent_renderer
+        PRIVATE
+            Diligent-GraphicsEngineD3D11-static
+            Diligent-GraphicsEngineD3D12-static
+            Diligent-Imgui
+            DirectXMath
+    )
+else()
+    # The ImGui renderer integration from DiligentTools without its stale X11/
+    # XCB platform files: the editor feeds ImGui input through imgui_impl_glfw.
+    add_library(eg_imgui_diligent STATIC
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/src/ImGuiDiligentRenderer.cpp
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/src/ImGuiImplDiligent.cpp
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/src/ImGuiUtils.cpp
+    )
+    target_include_directories(eg_imgui_diligent PUBLIC
+        ${DiligentEngine_SOURCE_DIR}/DiligentTools/Imgui/interface)
+    target_link_libraries(eg_imgui_diligent PUBLIC
+        eg_imgui
+        Diligent-Common
+        Diligent-PlatformInterface
+        Diligent-GraphicsEngineInterface
+        Diligent-GraphicsAccessories
+        Diligent-GraphicsTools)
+
+    target_sources(eg_diligent_renderer PRIVATE src/render/DiligentGlue_vulkan.cpp)
+    target_link_libraries(eg_diligent_renderer
+        PRIVATE
+            Diligent-GraphicsEngineVk-static
+            eg_imgui_diligent
+            DirectXMath
+            X11
+            X11-xcb
+    )
+endif()
 eg_engine_enable_strict_warnings(eg_diligent_renderer)
 
+if(WIN32)
 add_executable(eg_engine_editor WIN32
     src/editor/WinMain.cpp
     src/editor/NativeFileDialog_win32.cpp
@@ -317,7 +421,7 @@ target_link_libraries(eg_engine_editor PRIVATE
     shell32
 )
 target_compile_definitions(eg_diligent_renderer PRIVATE ImTextureID=void*)
-target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_definitions(eg_engine_editor PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN EG_ENGINE_HAS_D3D=1)
 eg_engine_enable_strict_warnings(eg_engine_editor)
 set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
 file(GLOB EG_ENGINE_SHADER_FILES CONFIGURE_DEPENDS
@@ -376,4 +480,77 @@ if(NOT EG_ENGINE_SHADER_FILES)
     message(FATAL_ERROR "No runtime shader sources were found under assets/shaders.")
 endif()
 endif() # WIN32: editor, Diligent renderer and the Windows-only tests.
+
+if(NOT WIN32)
+    # The Linux editor host: GLFW window, null renderer today (Diligent
+    # Vulkan arrives in the next steps of the Linux port).
+    add_executable(eg_engine_editor
+        src/editor/LinuxMain.cpp
+        src/editor/NativeFileDialog_linux.cpp
+    )
+    target_include_directories(eg_engine_editor PRIVATE include)
+    target_link_libraries(eg_engine_editor PRIVATE
+        eg_editor_panels
+        eg_diligent_renderer
+        eg_null_renderer
+        eg_platform
+        eg_ui_glfw
+        eg_imgui
+    )
+    target_compile_definitions(eg_engine_editor PRIVATE
+        EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}"
+        EG_ENGINE_HAS_VULKAN=1)
+    eg_engine_enable_strict_warnings(eg_engine_editor)
+    set_target_properties(eg_engine_editor PROPERTIES OUTPUT_NAME "EGEngine")
+    # GTK3 gives the native file dialogs and the startup error box; without it
+    # the editor still builds and the dialogs report "cancelled".
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(GTK3 QUIET gtk+-3.0)
+    endif()
+    if(GTK3_FOUND)
+        target_compile_definitions(eg_engine_editor PRIVATE EG_ENGINE_HAS_GTK=1)
+        target_include_directories(eg_engine_editor PRIVATE ${GTK3_INCLUDE_DIRS})
+        target_link_directories(eg_engine_editor PRIVATE ${GTK3_LIBRARY_DIRS})
+        target_link_libraries(eg_engine_editor PRIVATE ${GTK3_LIBRARIES})
+        target_compile_options(eg_engine_editor PRIVATE ${GTK3_CFLAGS_OTHER})
+    else()
+        message(STATUS "EG Engine: GTK3 not found; the Linux file dialogs will be no-ops.")
+    endif()
+    # Runtime assets (shaders) next to the executable, like the Windows editor.
+    add_custom_command(TARGET eg_engine_editor POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders"
+            "$<TARGET_FILE_DIR:eg_engine_editor>/assets/shaders"
+        VERBATIM
+    )
+
+    foreach(required_target IN ITEMS
+        Diligent-GraphicsEngineVk-static
+        eg_imgui_diligent
+        eg_diligent_renderer
+    )
+        if(NOT TARGET ${required_target})
+            message(FATAL_ERROR "Required Linux renderer target '${required_target}' is missing.")
+        endif()
+    endforeach()
+
+    if(BUILD_TESTING)
+        # Brings up the real Vulkan device and swap chain on the platform
+        # window and clears a few frames; runs under Xvfb with lavapipe in CI.
+        add_executable(eg_engine_vulkan_tests
+            tests/VulkanSmokeTests.cpp
+            src/editor/EditorCamera.cpp
+        )
+        target_include_directories(eg_engine_vulkan_tests PRIVATE include)
+        target_link_libraries(eg_engine_vulkan_tests PRIVATE
+            eg_diligent_renderer
+            eg_platform
+            eg_imgui
+        )
+        eg_engine_enable_strict_warnings(eg_engine_vulkan_tests)
+        add_test(NAME eg_engine_vulkan_tests COMMAND eg_engine_vulkan_tests)
+    endif()
+endif()
 
