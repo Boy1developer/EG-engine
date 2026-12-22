@@ -207,6 +207,12 @@ bool ReadEvent(const json::JsonValue& value, Event& result, std::string* error)
         json::SetError(error, "Event sheet event has an invalid enabled flag.");
         return false;
     }
+    int depth = result.depth;
+    if (!json::ReadOptionalInt(*object, "depth", depth, 0, EventSheet::MaxEventDepth)) {
+        json::SetError(error, "Event sheet event has an invalid depth.");
+        return false;
+    }
+    result.depth = static_cast<std::uint8_t>(depth);
     const json::JsonValue* conditionsValue = json::Find(*object, "conditions");
     const auto* conditions = conditionsValue == nullptr ? nullptr
         : std::get_if<json::JsonValue::Array>(&conditionsValue->value);
@@ -317,8 +323,10 @@ void WriteAction(std::ostream& stream, const Action& action)
 void WriteEvent(std::ostream& stream, const Event& event)
 {
     stream << "{\"id\": " << event.id
-           << ", \"enabled\": " << (event.enabled ? "true" : "false")
-           << ", \"conditions\": [";
+           << ", \"enabled\": " << (event.enabled ? "true" : "false");
+    if (event.depth != 0)
+        stream << ", \"depth\": " << static_cast<unsigned>(event.depth);
+    stream << ", \"conditions\": [";
     for (std::size_t conditionIndex = 0; conditionIndex < event.conditions.size();
          ++conditionIndex) {
         if (conditionIndex != 0)

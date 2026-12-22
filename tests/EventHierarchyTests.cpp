@@ -1,8 +1,11 @@
 #include <eg/engine/EventSheet.hpp>
+#include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneSerializer.hpp>
 
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -298,6 +301,92 @@ void TestEventLimits()
     Check(sheet == before, "the limit leaves the sheet untouched");
 }
 
+// Removes every written depth field (and its comma) from a scene document.
+std::string StripDepths(std::string text)
+{
+    std::size_t at = text.find("\"depth\": ");
+    while (at != std::string::npos) {
+        const std::size_t comma = text.rfind(',', at);
+        std::size_t end = at + 9;
+        while (end < text.size() && text[end] >= '0' && text[end] <= '9')
+            ++end;
+        text.erase(comma, end - comma);
+        at = text.find("\"depth\": ");
+    }
+    return text;
+}
+
+void TestSceneSerialization()
+{
+    Scene scene;
+    EventSheet& sheet = scene.Events();
+    sheet.AddEvent();
+    const std::uint64_t parent = sheet.AddEvent()->id;
+    sheet.AddChildEvent(parent);
+    sheet.AddChildEvent(sheet.events.back().id);
+    sheet.AddEvent();
+    std::string document;
+    std::string error;
+    Check(SerializeScene(scene, document, &error), "a nested sheet serializes: " + error);
+    Check(document.find("\"depth\": 1") != std::string::npos &&
+              document.find("\"depth\": 2") != std::string::npos,
+          "the document writes the non-zero depths");
+    Scene loaded;
+    Check(DeserializeScene(document, loaded, &error), "a nested sheet loads: " + error);
+    Check(loaded.Events() == scene.Events(), "the nesting round trips");
+    Check(ValidateEventSheet(loaded.Events()), "the loaded sheet is valid");
+
+    // A v11 document (no depth fields) loads as a flat sheet.
+    std::string oldDocument = StripDepths(document);
+    const std::size_t versionAt = oldDocument.find("\"version\": 12");
+    Check(versionAt != std::string::npos, "the document carries the new version");
+    oldDocument.replace(versionAt, std::string("\"version\": 12").size(), "\"version\": 11");
+    Scene oldLoaded;
+    Check(DeserializeScene(oldDocument, oldLoaded, &error),
+          "an old document without depths loads: " + error);
+    Check(oldLoaded.Events().events.size() == loaded.Events().events.size(),
+          "no event is lost when loading an old document");
+    for (const Event& event : oldLoaded.Events().events)
+        Check(event.depth == 0, "old documents load as a flat sheet");
+
+    // Invariant violations are rejected, not clamped.
+    Scene rejected;
+    std::string bad = document;
+    const std::size_t jump = bad.find("\"depth\": 2");
+    Check(jump != std::string::npos, "the deep event is in the document");
+    bad.replace(jump, std::string("\"depth\": 2").size(), "\"depth\": 3");
+    Check(!DeserializeScene(bad, rejected), "a depth jump is rejected by the loader");
+    bad = document;
+    const std::size_t fractional = bad.find("\"depth\": 1");
+    bad.replace(fractional, std::string("\"depth\": 1").size(), "\"depth\": 1.5");
+    Check(!DeserializeScene(bad, rejected), "a fractional depth is rejected by the loader");
+    bad = document;
+    const std::size_t tooDeep = bad.find("\"depth\": 2");
+    bad.replace(tooDeep, std::string("\"depth\": 2").size(), "\"depth\": 9");
+    Check(!DeserializeScene(bad, rejected), "a depth beyond the maximum is rejected");
+
+    // A large nested sheet still loads in bounded time.
+    Scene large;
+    EventSheet& largeSheet = large.Events();
+    largeSheet.AddEvent();
+    std::uint64_t chain = largeSheet.events.front().id;
+    for (std::uint8_t depth = 1; depth <= EventSheet::MaxEventDepth; ++depth)
+        chain = largeSheet.AddChildEvent(chain)->id;
+    while (largeSheet.events.size() < EventSheet::MaxEvents) {
+        if (largeSheet.events.back().depth == EventSheet::MaxEventDepth)
+            largeSheet.AddEvent();
+        else
+            largeSheet.AddChildEvent(largeSheet.events.back().id);
+    }
+    Check(ValidateEventSheet(largeSheet), "the large nested sheet is valid");
+    std::string largeDocument;
+    Check(SerializeScene(large, largeDocument, &error), "the large sheet serializes");
+    Scene largeLoaded;
+    Check(DeserializeScene(largeDocument, largeLoaded, &error),
+          "the large sheet loads: " + error);
+    Check(largeLoaded.Events() == large.Events(), "the large sheet round trips");
+}
+
 } // namespace
 
 int main()
@@ -313,6 +402,7 @@ int main()
     TestMoveSubtreeExhaustive();
     TestCopyAndInsertSubtree();
     TestEventLimits();
+    TestSceneSerialization();
     std::cout << "event hierarchy tests passed\n";
     return EXIT_SUCCESS;
 }
