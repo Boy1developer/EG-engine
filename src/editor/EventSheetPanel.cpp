@@ -1284,7 +1284,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         return output;
     }
     RefreshSentences(scene);
-    PruneSelection(sheet);
 
     // The cached clipboard is only kept while a popup is open; every menu
     // open or paste re-reads it once (never per frame).
