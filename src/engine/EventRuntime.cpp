@@ -1066,6 +1066,20 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             m_sheet.mouse.topMost = true;
         }
         break;
+    case ConditionKind::LightEnabled:
+    case ConditionKind::LightShadowsEnabled:
+    case ConditionKind::LightShadowQuality: {
+        compiled.opcode = condition.kind == ConditionKind::LightEnabled
+            ? ConditionOp::LightEnabled
+            : condition.kind == ConditionKind::LightShadowsEnabled
+            ? ConditionOp::LightShadowsEnabled
+            : ConditionOp::LightShadowQuality;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex ||
+            scene.Objects()[compiled.object].type != ObjectType::DirectionalLight)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1296,6 +1310,23 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         });
         break;
     }
+    case ActionKind::SetLightColor:
+    case ActionKind::SetLightEnabled:
+    case ActionKind::SetLightShadowsEnabled:
+    case ActionKind::SetLightShadowQuality: {
+        if (scene.Objects()[compiled.object].type != ObjectType::DirectionalLight)
+            return true; // a light action on anything else does nothing
+        compiled.opcode = action.kind == ActionKind::SetLightColor
+            ? ActionOp::SetLightColor
+            : action.kind == ActionKind::SetLightEnabled
+            ? ActionOp::SetLightEnabled
+            : action.kind == ActionKind::SetLightShadowsEnabled
+            ? ActionOp::SetLightShadowsEnabled
+            : ActionOp::SetLightShadowQuality;
+        compiled.mode = action.mode;
+        argumentCount = action.kind == ActionKind::SetLightColor ? 3 : 0;
+        break;
+    }
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -1404,6 +1435,22 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
     case ConditionOp::CursorLocked: result = context.input->mouse.locked; break;
+    case ConditionOp::LightEnabled: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        result = object.directionalLight.enabled;
+        break;
+    }
+    case ConditionOp::LightShadowsEnabled: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        result = object.directionalLight.shadowsEnabled;
+        break;
+    }
+    case ConditionOp::LightShadowQuality: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        result = static_cast<std::uint8_t>(object.directionalLight.shadowQuality) ==
+            condition.mode;
+        break;
+    }
     case ConditionOp::MouseOnGround: {
         float groundX = 0.0F;
         float groundZ = 0.0F;
@@ -2081,6 +2128,37 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     const auto invalidate = [&]() { context.derived->Invalidate(action.object); };
 
     switch (action.opcode) {
+    case ActionOp::SetLightColor: {
+        // All-or-nothing: every channel must be finite before any write.
+        const float red = argument(0);
+        const float green = argument(1);
+        const float blue = argument(2);
+        if (!std::isfinite(red) || !std::isfinite(green) || !std::isfinite(blue)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const float boundedRed = SafeClamp(red, 0.0F, 1.0F);
+        const float boundedGreen = SafeClamp(green, 0.0F, 1.0F);
+        const float boundedBlue = SafeClamp(blue, 0.0F, 1.0F);
+        if (boundedRed != red || boundedGreen != green || boundedBlue != blue)
+            ++m_stats.clampedWrites;
+        object.directionalLight.color = {boundedRed, boundedGreen, boundedBlue};
+        return; // the light is not part of the object bounds
+    }
+    case ActionOp::SetLightEnabled:
+    case ActionOp::SetLightShadowsEnabled: {
+        bool& flag = action.opcode == ActionOp::SetLightEnabled
+            ? object.directionalLight.enabled
+            : object.directionalLight.shadowsEnabled;
+        flag = action.mode == 2 ? !flag : action.mode == 1;
+        return;
+    }
+    case ActionOp::SetLightShadowQuality: {
+        const auto quality = static_cast<ShadowQuality>(action.mode);
+        if (object.directionalLight.shadowQuality != quality)
+            object.directionalLight.shadowQuality = quality;
+        return;
+    }
     case ActionOp::ObjectNumber: {
         const float value = argument(0);
         if (!std::isfinite(value)) {

@@ -76,6 +76,9 @@ enum class ConditionOp : std::uint8_t {
     ObjectClicked,  // button pressed while hovering the object
     ObjectDragging, // the press started on the object and the button is held
     CursorLocked,
+    LightEnabled,
+    LightShadowsEnabled,
+    LightShadowQuality,
     AlwaysFalse, // missing object reference: never true, even when negated
     Count,
 };
@@ -105,6 +108,10 @@ enum class ActionOp : std::uint8_t {
     TweenMaterialNumber,
     TweenMaterialColor,
     SetCursorMode,
+    SetLightColor,
+    SetLightEnabled,
+    SetLightShadowsEnabled,
+    SetLightShadowQuality,
     Count,
 };
 

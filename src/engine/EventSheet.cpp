@@ -473,6 +473,7 @@ int ConditionModeLimit(const ConditionKind kind)
     case ConditionKind::MaterialTexture: return 1;
     case ConditionKind::MouseWheel: return 1;
     case ConditionKind::MouseOverObject: return 1;
+    case ConditionKind::LightShadowQuality: return 2;
     default: return 0;
     }
 }
@@ -648,6 +649,15 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             case ActionKind::SetCursorMode:
                 if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
                     return fail("Event sheet cursor action has an invalid mode.");
+                break;
+            case ActionKind::SetLightEnabled:
+            case ActionKind::SetLightShadowsEnabled:
+                if (action.mode > 2)
+                    return fail("Event sheet light action has an invalid mode.");
+                break;
+            case ActionKind::SetLightShadowQuality:
+                if (action.mode > 2)
+                    return fail("Event sheet light action has an invalid shadow quality.");
                 break;
             default: break;
             }

@@ -114,6 +114,10 @@ enum class ConditionKind : std::uint8_t {
     ObjectClicked,  // button pressed while hovering the object
     ObjectDragging, // the press started on the object and the button is held
     CursorLocked,   // the game has the cursor locked (MouseSnapshot::locked)
+    // Directional light state (the object must be a light).
+    LightEnabled,
+    LightShadowsEnabled,
+    LightShadowQuality, // mode: ShadowQuality value
     Count,
 };
 
@@ -143,6 +147,11 @@ enum class ActionKind : std::uint8_t {
     ResetMaterialProperty,
     FadeOpacity,
     SetCursorMode, // mode = CursorMode (global action, no object)
+    // Directional light state (the object must be a light).
+    SetLightColor,          // args: R, G, B
+    SetLightEnabled,        // mode: 0 off, 1 on, 2 toggle
+    SetLightShadowsEnabled, // mode: 0 off, 1 on, 2 toggle
+    SetLightShadowQuality,  // mode: ShadowQuality value
     Count,
 };
 

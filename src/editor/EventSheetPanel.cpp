@@ -187,6 +187,14 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
         condition.kind == ConditionKind::MouseOnGround ||
         condition.kind == ConditionKind::CursorLocked)
         return {};
+    if (condition.kind == ConditionKind::LightEnabled ||
+        condition.kind == ConditionKind::LightShadowsEnabled ||
+        condition.kind == ConditionKind::LightShadowQuality) {
+        const SceneObject* object = scene.FindObject(condition.objectId);
+        if (object == nullptr || object->type != ObjectType::DirectionalLight)
+            return "This condition needs a light object.";
+        return {};
+    }
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
         condition.key == KeyCode::None)
@@ -219,6 +227,15 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
         if (object->type == ObjectType::DirectionalLight &&
             IsMaterialActionKind(action.kind))
             return "A light has no material.";
+    }
+    if (action.kind == ActionKind::SetLightColor ||
+        action.kind == ActionKind::SetLightEnabled ||
+        action.kind == ActionKind::SetLightShadowsEnabled ||
+        action.kind == ActionKind::SetLightShadowQuality) {
+        const SceneObject* object = scene.FindObject(action.objectId);
+        if (object == nullptr || object->type != ObjectType::DirectionalLight)
+            return "This action needs a light object.";
+        return {};
     }
     if (ActionNeedsOtherObject(action.kind) && action.otherObjectId == 0)
         return "No other object is selected.";

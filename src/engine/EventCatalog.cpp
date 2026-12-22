@@ -53,7 +53,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "mouse_button_pressed", "mouse_button_released", "mouse_wheel",
                         "mouse_moved", "mouse_in_viewport", "mouse_on_ground",
                         "mouse_over_object", "mouse_over_started", "mouse_over_ended",
-                        "object_clicked", "object_dragging", "cursor_locked"};
+                        "object_clicked", "object_dragging", "cursor_locked",
+                        "light_enabled", "light_shadows_enabled", "light_shadow_quality"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -62,7 +63,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
                      "rotate_toward_angle", "set_material_number", "set_material_color",
                      "set_material_choice", "set_material_texture", "tween_material_number",
                      "tween_material_color", "reset_material_property", "fade_opacity",
-                     "set_cursor_mode"};
+                     "set_cursor_mode", "set_light_color", "set_light_enabled",
+                     "set_light_shadows_enabled", "set_light_shadow_quality"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -179,6 +181,7 @@ std::size_t ActionArgumentCount(const ActionKind kind)
     case ActionKind::TweenMaterialColor: return 4;
     case ActionKind::ResetMaterialProperty: return 0;
     case ActionKind::FadeOpacity: return 2;
+    case ActionKind::SetLightColor: return 3;
     default: return 0;
     }
 }
@@ -483,6 +486,16 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
             std::string(ToString(condition.button)) + " mouse button";
         break;
     case ConditionKind::CursorLocked: sentence += "The mouse cursor is locked"; break;
+    case ConditionKind::LightEnabled:
+        sentence += ObjectName(scene, condition.objectId) + " light is on";
+        break;
+    case ConditionKind::LightShadowsEnabled:
+        sentence += ObjectName(scene, condition.objectId) + " light casts shadows";
+        break;
+    case ConditionKind::LightShadowQuality:
+        sentence += "Shadow quality of " + ObjectName(scene, condition.objectId) + " is " +
+            std::string(ShadowQualityName(static_cast<ShadowQuality>(condition.mode)));
+        break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;
@@ -588,6 +601,20 @@ std::string DescribeAction(const Scene& scene, const Action& action)
             Argument(action, 1) + " seconds" + EasingSuffix(action.mode);
     case ActionKind::SetCursorMode:
         return "Set mouse cursor to " + std::string(ToString(static_cast<CursorMode>(action.mode)));
+    case ActionKind::SetLightColor:
+        return "Set the light color of " + name + " to (" + Argument(action, 0) + ", " +
+            Argument(action, 1) + ", " + Argument(action, 2) + ")";
+    case ActionKind::SetLightEnabled:
+        return action.mode == 2 ? "Toggle " + name + " light"
+            : action.mode == 1 ? "Turn on " + name + " light"
+                               : "Turn off " + name + " light";
+    case ActionKind::SetLightShadowsEnabled:
+        return action.mode == 2 ? "Toggle shadows of " + name
+            : action.mode == 1 ? "Turn on shadows of " + name
+                               : "Turn off shadows of " + name;
+    case ActionKind::SetLightShadowQuality:
+        return "Set the shadow quality of " + name + " to " +
+            std::string(ShadowQualityName(static_cast<ShadowQuality>(action.mode)));
     default: return "Unknown action";
     }
 }
