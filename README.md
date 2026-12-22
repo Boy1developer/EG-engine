@@ -241,6 +241,7 @@ document and runs in Play mode only; it is read-only while playing. Use the
 | **Collision** | Colliding, started, stopped, inside (bounds, oriented box or mesh) | n/a |
 | **Transparency** | Opacity, alpha cutoff, transmission, surface type, transparency state | n/a |
 | **Material** | Any PBR property | Set (instant), tween, reset |
+| **Light** | Is on, casts shadows, shadow quality | Set color, on/off/toggle, shadows on/off/toggle, shadow quality |
 | **Cursor** | Cursor is locked | Set cursor mode |
 
 ### Expressions
@@ -252,6 +253,10 @@ to [-180, 180).
 
 Mouse variables: `MouseX`, `MouseY`, `MouseNX`, `MouseNY`, `MouseDX`,
 `MouseDY`, `MouseWheel`, `MouseGroundX`, `MouseGroundZ`.
+
+Directional light variables (on a light object): `LightIntensity`,
+`LightColorR`, `LightColorG`, `LightColorB`, `LightShadowStrength`,
+`LightShadowBias`.
 
 ### Material control
 
