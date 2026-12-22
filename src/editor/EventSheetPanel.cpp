@@ -24,6 +24,7 @@ constexpr float kEventPadding = 6.0F;
 constexpr float kNumberGutter = 28.0F;
 constexpr float kColumnGap = 8.0F;
 constexpr float kMinimumSplit = 0.2F;
+constexpr float kIndentWidth = 22.0F;
 
 int ImGuiId(const std::uint64_t id)
 {
@@ -258,6 +259,7 @@ void EventSheetPanel::Reset()
     m_nameSignature = 0;
     m_pending = PendingEdit{};
     ClearSelection();
+    m_collapsed.clear();
     m_statusMessage.clear();
 }
 
@@ -318,22 +320,62 @@ float EventSheetPanel::EventHeight(const Event& event, const float rowHeight,
 
 void EventSheetPanel::RebuildLayout(EventSheet& sheet, Scene& scene, const float usableWidth)
 {
-    // The columns are split exactly in the middle (the splitter can still be
-    // dragged); rows wrap instead of being clipped.
+    // One pass over the events: hierarchical numbers, collapsed-subtree
+    // hiding (hidden events keep a zero height so offsets stay monotonic and
+    // the binary search keeps working) and per-event widths from the indent.
     const float rowHeight = RowHeight();
-    const float conditionWidth = usableWidth * m_split - kColumnGap;
-    const float actionWidth = usableWidth - conditionWidth - kColumnGap;
     m_offsets.assign(sheet.events.size() + 1, 0.0F);
+    m_heights.assign(sheet.events.size(), 0.0F);
+    m_hidden.assign(sheet.events.size(), false);
+    m_hiddenCounts.assign(sheet.events.size(), 0);
     m_numbers.resize(sheet.events.size());
+    std::vector<int> counters;
+    int collapsedDepth = -1;
+    std::size_t collapsedIndex = EventSheet::npos;
     float total = 0.0F;
     for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        const Event& event = sheet.events[index];
+        if (collapsedDepth >= 0 && event.depth <= collapsedDepth)
+            collapsedDepth = -1;
+        const bool hidden = collapsedDepth >= 0;
+        m_hidden[index] = hidden;
         m_offsets[index] = total;
-        m_numbers[index] = std::to_string(index + 1);
-        total += EventHeight(sheet.events[index], rowHeight, conditionWidth, actionWidth,
-                             scene) +
-            4.0F;
+        // 1, 1.1, 1.2, 2, 2.1.1: one counter per level, no per-frame strings.
+        counters.resize(static_cast<std::size_t>(event.depth) + 1);
+        ++counters[event.depth];
+        counters.resize(static_cast<std::size_t>(event.depth) + 1);
+        std::string number;
+        for (std::size_t level = 0; level <= event.depth; ++level) {
+            if (level != 0)
+                number.push_back('.');
+            number += std::to_string(counters[level]);
+        }
+        m_numbers[index] = std::move(number);
+        if (hidden) {
+            if (collapsedIndex != EventSheet::npos)
+                ++m_hiddenCounts[collapsedIndex];
+            continue;
+        }
+        if (m_collapsed.contains(event.id)) {
+            collapsedDepth = event.depth;
+            collapsedIndex = index;
+        }
+        const float indent = static_cast<float>(event.depth) * kIndentWidth;
+        const float eventWidth = usableWidth - indent;
+        const float conditionWidth = eventWidth * m_split - kColumnGap;
+        const float actionWidth = eventWidth - conditionWidth - kColumnGap;
+        const float height =
+            EventHeight(event, rowHeight, conditionWidth, actionWidth, scene);
+        m_heights[index] = height;
+        total += height + 4.0F;
     }
     m_offsets.back() = total;
+    // Collapsed parents show how many events they hide; built here so the
+    // draw loop never formats a string.
+    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+        if (m_hiddenCounts[index] > 0)
+            m_numbers[index] += " (+" + std::to_string(m_hiddenCounts[index]) + ")";
+    }
 }
 
 void EventSheetPanel::RefreshSentences(Scene& scene)
@@ -607,6 +649,9 @@ void EventSheetPanel::PruneSelection(const EventSheet& sheet)
         return false;
     };
     std::erase_if(m_selectedIds, [&exists](const std::uint64_t id) { return !exists(id); });
+    std::erase_if(m_collapsed, [&sheet](const std::uint64_t id) {
+        return sheet.FindEvent(id) == nullptr;
+    });
     if (m_selectedIds.empty()) {
         m_selectionScope = SelectionScope::None;
         m_anchorId = 0;
@@ -814,6 +859,28 @@ void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput&
     case EditKind::None: return;
     case EditKind::AddEvent: sheet.AddEvent(); break;
     case EditKind::InsertEventAfter: sheet.InsertEventAfter(pending.eventId); break;
+    case EditKind::AddChildEvent: {
+        Event* child = sheet.AddChildEvent(pending.eventId);
+        if (child == nullptr) {
+            m_statusMessage = "Cannot add a sub-event: the depth limit is reached.";
+            return;
+        }
+        SelectOnly(SelectionScope::Events, child->id, child->id);
+        break;
+    }
+    case EditKind::IndentEvent:
+        if (!sheet.Indent(pending.eventId)) {
+            m_statusMessage =
+                "Cannot indent: there is no previous sibling, or the depth limit is reached.";
+            return;
+        }
+        break;
+    case EditKind::OutdentEvent:
+        if (!sheet.Outdent(pending.eventId)) {
+            m_statusMessage = "Only the last child can outdent; drag the event instead.";
+            return;
+        }
+        break;
     case EditKind::MoveEventUp: sheet.MoveEvent(pending.eventId, -1); break;
     case EditKind::MoveEventDown: sheet.MoveEvent(pending.eventId, 1); break;
     case EditKind::ToggleEvent:
@@ -1003,36 +1070,84 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     for (std::size_t index = firstVisible; index < sheet.events.size(); ++index) {
         if (m_offsets[index] > scrollY + viewHeight)
             break;
+        if (m_hidden[index])
+            continue;
         Event& event = sheet.events[index];
+        const float indent = static_cast<float>(event.depth) * kIndentWidth;
+        const float eventLeft = origin.x + indent;
+        const float eventWidth = width - indent;
         const float top = origin.y + m_offsets[index];
         const bool fired = context.firedEvents != nullptr &&
             std::find(context.firedEvents->begin(), context.firedEvents->end(), event.id) !=
                 context.firedEvents->end();
-        const float leftX = origin.x + kNumberGutter;
-        const float usable = width - kNumberGutter;
+        const float leftX = eventLeft + kNumberGutter;
+        const float usable = eventWidth - kNumberGutter;
         const float columnWidth = usable * m_split - kColumnGap;
         const float rightX = leftX + columnWidth + kColumnGap;
         const float rightWidth = usable - columnWidth - kColumnGap;
-        const float eventHeight =
-            EventHeight(event, rowHeight, columnWidth, rightWidth, scene);
+        // The layout pass already measured this event with the same widths.
+        const float eventHeight = m_heights[index];
 
-        drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
+        drawList->AddRectFilled({eventLeft, top}, {eventLeft + eventWidth, top + eventHeight},
                                 fired ? firedBackground
                                       : (event.enabled ? background : disabledBackground),
                                 4.0F);
         const ImVec2 mousePosition = io.MousePos;
-        if (mousePosition.x >= origin.x && mousePosition.x <= origin.x + width &&
-            mousePosition.y >= top && mousePosition.y <= top + eventHeight)
-            drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
+        const bool pointerOverEvent =
+            mousePosition.x >= eventLeft && mousePosition.x <= eventLeft + eventWidth &&
+            mousePosition.y >= top && mousePosition.y <= top + eventHeight;
+        if (pointerOverEvent)
+            drawList->AddRectFilled({eventLeft, top}, {eventLeft + eventWidth, top + eventHeight},
                                     rowHover, 4.0F);
         ImGui::PushID(ImGuiId(event.id));
         const std::size_t rowCount =
             (std::max)(event.conditions.size(), event.actions.size());
-        if (m_selectionScope == SelectionScope::Events && IsSelected(event.id))
-            AddDashedRect(drawList, {origin.x + 1.0F, top + 1.0F},
-                          {origin.x + width - 1.0F, top + eventHeight - 1.0F}, accentColor);
+        const bool eventSelected =
+            m_selectionScope == SelectionScope::Events && IsSelected(event.id);
+        if (eventSelected)
+            AddDashedRect(drawList, {eventLeft + 1.0F, top + 1.0F},
+                          {eventLeft + eventWidth - 1.0F, top + eventHeight - 1.0F}, accentColor);
+        // Connector: a vertical guide at the parent column and a tick into
+        // this event.
+        if (event.depth > 0) {
+            const float guideX = eventLeft - kIndentWidth * 0.5F;
+            const ImU32 guideColor = ImGui::GetColorU32(ImGuiCol_ButtonActive, 0.45F);
+            drawList->AddLine({guideX, top}, {guideX, top + eventHeight}, guideColor);
+            drawList->AddLine({guideX, top + rowHeight * 0.5F}, {eventLeft, top + rowHeight * 0.5F},
+                              guideColor);
+        }
+        // Collapse triangle (only events with children) and the number.
+        const bool hasChildren = event.depth < EventSheet::MaxEventDepth &&
+            index + 1 < sheet.events.size() && sheet.events[index + 1].depth > event.depth;
+        float numberX = 6.0F;
+        if (hasChildren) {
+            const bool collapsed = m_collapsed.contains(event.id);
+            const ImVec2 center{eventLeft + 10.0F, top + kEventPadding + rowHeight * 0.5F};
+            const float size = 4.0F;
+            if (collapsed)
+                drawList->AddTriangleFilled({center.x - size * 0.5F, center.y - size},
+                                            {center.x - size * 0.5F, center.y + size},
+                                            {center.x + size * 0.5F, center.y}, dimTextColor);
+            else
+                drawList->AddTriangleFilled({center.x - size, center.y - size * 0.5F},
+                                            {center.x + size, center.y - size * 0.5F},
+                                            {center.x, center.y + size * 0.5F}, dimTextColor);
+            numberX = 20.0F;
+        }
         const std::string& number = m_numbers[index];
-        drawList->AddText({origin.x + 6.0F, top + kEventPadding}, dimTextColor, number.c_str());
+        drawList->AddText({eventLeft + numberX, top + kEventPadding}, dimTextColor,
+                          number.c_str());
+        if (hasChildren) {
+            ImGui::PushID(-4);
+            ImGui::SetCursorScreenPos({eventLeft + 4.0F, top + kEventPadding});
+            ImGui::InvisibleButton("##collapse", ImVec2(14.0F, rowHeight));
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                if (m_collapsed.erase(event.id) == 0)
+                    m_collapsed.insert(event.id);
+                m_layoutDirty = true;
+            }
+            ImGui::PopID();
+        }
 
         bool rowHovered = false;
         float rowY = top + kEventPadding;
@@ -1252,6 +1367,21 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             ImGui::EndPopup();
         }
         ImGui::PopID();
+        // "+ Add sub-event" on the actions side, muted; only while the event
+        // is hovered or selected so the table stays quiet.
+        if (event.depth < EventSheet::MaxEventDepth &&
+            (pointerOverEvent || eventSelected)) {
+            const char* link = "+ Add sub-event";
+            const float linkX = rightX + ImGui::CalcTextSize("+ Add action").x + 16.0F;
+            drawList->AddText({linkX, addY}, dimTextColor, link);
+            ImGui::PushID(-3);
+            ImGui::SetCursorScreenPos({linkX, addY});
+            ImGui::InvisibleButton("##addSubEvent",
+                                   ImVec2(ImGui::CalcTextSize(link).x + 8.0F, rowHeight));
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                RequestEdit(EditKind::AddChildEvent, event.id);
+            ImGui::PopID();
+        }
         // The event-wide hit area comes last so the row and add-bar text win
         // the mouse inside it; everything else is event space.
         ImGui::SetCursorScreenPos({origin.x, top});
@@ -1279,6 +1409,20 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         }
         if (!context.readOnly && ImGui::BeginPopup("##eventMenu")) {
             const EventClipboardPayload* clipboard = CachedClipboard();
+            const std::size_t subtreeEnd = sheet.SubtreeEnd(index);
+            const bool lastChild = event.depth > 0 &&
+                (subtreeEnd >= sheet.events.size() ||
+                 sheet.events[subtreeEnd].depth < event.depth);
+            bool hasPreviousSibling = false;
+            for (std::size_t previous = index; previous > 0;) {
+                --previous;
+                if (sheet.events[previous].depth == event.depth) {
+                    hasPreviousSibling = true;
+                    break;
+                }
+                if (sheet.events[previous].depth < event.depth)
+                    break;
+            }
             if (ImGui::MenuItem("Copy event", "Ctrl+C"))
                 CopySelection(scene);
             if (ImGui::MenuItem("Cut event", "Ctrl+X", false, !context.readOnly))
@@ -1299,6 +1443,34 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             ImGui::Separator();
             if (ImGui::MenuItem("Add event below"))
                 RequestEdit(EditKind::InsertEventAfter, event.id);
+            if (ImGui::MenuItem("Add sub-event", nullptr, false,
+                                event.depth < EventSheet::MaxEventDepth))
+                RequestEdit(EditKind::AddChildEvent, event.id);
+            if (ImGui::MenuItem("Indent", "Tab", false,
+                                hasPreviousSibling &&
+                                    event.depth < EventSheet::MaxEventDepth))
+                RequestEdit(EditKind::IndentEvent, event.id);
+            if (ImGui::MenuItem("Outdent", "Shift+Tab", false, lastChild))
+                RequestEdit(EditKind::OutdentEvent, event.id);
+            if (hasChildren) {
+                if (ImGui::MenuItem(m_collapsed.contains(event.id) ? "Expand" : "Collapse",
+                                    "Left/Right")) {
+                    if (m_collapsed.erase(event.id) == 0)
+                        m_collapsed.insert(event.id);
+                    m_layoutDirty = true;
+                }
+            }
+            if (ImGui::MenuItem("Collapse all")) {
+                for (std::size_t row = 0; row + 1 < sheet.events.size(); ++row) {
+                    if (sheet.events[row + 1].depth > sheet.events[row].depth)
+                        m_collapsed.insert(sheet.events[row].id);
+                }
+                m_layoutDirty = true;
+            }
+            if (ImGui::MenuItem("Expand all")) {
+                m_collapsed.clear();
+                m_layoutDirty = true;
+            }
             if (ImGui::MenuItem("Duplicate event", "Ctrl+D", false, !context.readOnly))
                 DuplicateSelection();
             if (ImGui::MenuItem(event.enabled ? "Disable event" : "Enable event"))
@@ -1413,13 +1585,57 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 selected = static_cast<std::ptrdiff_t>(index);
         }
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && !sheet.events.empty()) {
-            const auto next = selected < 0
-                ? 0
-                : (std::min)(static_cast<std::size_t>(selected + 1), sheet.events.size() - 1);
-            SelectOnly(SelectionScope::Events, sheet.events[next].id, sheet.events[next].id);
-        } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && selected > 0) {
-            SelectOnly(SelectionScope::Events, sheet.events[static_cast<std::size_t>(selected - 1)].id,
-                       sheet.events[static_cast<std::size_t>(selected - 1)].id);
+            std::size_t next = selected < 0 ? 0 : static_cast<std::size_t>(selected) + 1;
+            while (next < sheet.events.size() && m_hidden[next])
+                ++next;
+            if (next < sheet.events.size())
+                SelectOnly(SelectionScope::Events, sheet.events[next].id, sheet.events[next].id);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+            std::size_t previous =
+                selected < 0 ? sheet.events.size() : static_cast<std::size_t>(selected);
+            while (previous > 0) {
+                --previous;
+                if (!m_hidden[previous]) {
+                    SelectOnly(SelectionScope::Events, sheet.events[previous].id,
+                               sheet.events[previous].id);
+                    break;
+                }
+            }
+        } else if (m_selectionScope == SelectionScope::Events &&
+                   selected != static_cast<std::ptrdiff_t>(-1)) {
+            const std::size_t selectedIndex = static_cast<std::size_t>(selected);
+            const std::uint64_t selectedId = sheet.events[selectedIndex].id;
+            const bool expanded = !m_collapsed.contains(selectedId);
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) {
+                if (expanded && sheet.ChildCount(selectedIndex) > 0) {
+                    m_collapsed.insert(selectedId);
+                    m_layoutDirty = true;
+                } else {
+                    m_collapsed.erase(selectedId);
+                    m_layoutDirty = true;
+                    const std::size_t parent = sheet.ParentIndex(selectedIndex);
+                    if (parent != EventSheet::npos)
+                        SelectOnly(SelectionScope::Events, sheet.events[parent].id,
+                                   sheet.events[parent].id);
+                }
+            } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) {
+                if (!expanded) {
+                    m_collapsed.erase(selectedId);
+                    m_layoutDirty = true;
+                } else if (selectedIndex + 1 < sheet.events.size() &&
+                           sheet.events[selectedIndex + 1].depth >
+                               sheet.events[selectedIndex].depth) {
+                    SelectOnly(SelectionScope::Events, sheet.events[selectedIndex + 1].id,
+                               sheet.events[selectedIndex + 1].id);
+                }
+            }
+        }
+        if (m_selectionScope == SelectionScope::Events && m_selectedEventId != 0 &&
+            ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+            if (io.KeyShift)
+                RequestEdit(EditKind::OutdentEvent, m_selectedEventId);
+            else
+                RequestEdit(EditKind::IndentEvent, m_selectedEventId);
         }
     }
 

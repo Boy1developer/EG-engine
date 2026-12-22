@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace eg {
@@ -70,8 +71,11 @@ private:
         None,
         AddEvent,
         InsertEventAfter,
+        AddChildEvent,
         MoveEventUp,
         MoveEventDown,
+        IndentEvent,
+        OutdentEvent,
         ToggleEvent,
         MoveConditionUp,
         MoveConditionDown,
@@ -145,7 +149,12 @@ private:
     float m_lastUsableWidth = -1.0F;
     bool m_layoutDirty = true;
     std::vector<float> m_offsets; // one entry per event plus the total height
-    std::vector<std::string> m_numbers; // precomputed gutter labels
+    std::vector<float> m_heights; // per event; 0 when hidden under a collapsed parent
+    std::vector<bool> m_hidden;   // per event: inside a collapsed subtree
+    std::vector<int> m_hiddenCounts; // per collapsed event: its hidden descendants
+    std::vector<std::string> m_numbers; // precomputed hierarchical labels
+    // Collapsed events are UI-only state: never saved and not part of undo.
+    std::unordered_set<std::uint64_t> m_collapsed;
     std::unordered_map<std::uint64_t, CachedRow> m_rows;
     std::size_t m_nameSignature = 0;
     PendingEdit m_pending;
