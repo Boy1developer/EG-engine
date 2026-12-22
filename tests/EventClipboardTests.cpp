@@ -207,33 +207,34 @@ void TestFreshIds()
 void TestPastePositions()
 {
     EventSheet sheet = SheetWithEvent();
-    Event& event = sheet.events.front();
+    // Keep the event id by value: every insert may rebuild the sheet.
+    const std::uint64_t eventId = sheet.events.front().id;
     for (int index = 0; index < 2; ++index) {
         Condition row;
         row.id = sheet.AllocateId();
-        event.conditions.push_back(row);
+        sheet.events.front().conditions.push_back(row);
     }
-    const std::uint64_t first = event.conditions[0].id;
-    const std::uint64_t second = event.conditions[1].id;
+    const std::uint64_t first = sheet.events.front().conditions[0].id;
+    const std::uint64_t second = sheet.events.front().conditions[1].id;
 
     EventClipboardPayload payload;
     payload.kind = EventClipboardKind::Condition;
     payload.conditions = {MakeCondition(sheet, ConditionKind::AnyKeyPressed),
                           MakeCondition(sheet, ConditionKind::AnyMouseButtonPressed)};
 
-    auto appended = InsertConditions(sheet, event.id, 0, payload, ObjectContext(""));
+    auto appended = InsertConditions(sheet, eventId, 0, payload, ObjectContext(""));
     Check(appended.ok, "appending at the end of the column succeeds");
     Check(sheet.events.front().conditions.back().id == appended.createdIds.back(),
           "an appended row lands at the end");
 
-    auto inserted = InsertConditions(sheet, event.id, first, payload, ObjectContext(""));
+    auto inserted = InsertConditions(sheet, eventId, first, payload, ObjectContext(""));
     Check(inserted.ok, "inserting after a row succeeds");
     const auto& rows = sheet.events.front().conditions;
     Check(rows[1].id == inserted.createdIds.front() && rows[2].id == inserted.createdIds.back(),
           "pasted rows follow the target row in payload order");
     Check(rows[3].id == second, "the rest of the column keeps its order");
 
-    auto missing = InsertConditions(sheet, event.id, 999999, payload, ObjectContext(""));
+    auto missing = InsertConditions(sheet, eventId, 999999, payload, ObjectContext(""));
     Check(!missing.ok, "pasting after a missing row is rejected");
     auto noEvent = InsertConditions(sheet, 999999, 0, payload, ObjectContext(""));
     Check(!noEvent.ok, "pasting into a missing event is rejected");
