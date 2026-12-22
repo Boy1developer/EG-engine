@@ -69,6 +69,7 @@ add_library(eg_engine_core
     src/engine/SceneSerializer.cpp
     src/engine/EventRowSerialization.cpp
     src/engine/EventClipboard.cpp
+    src/engine/EventDropMath.cpp
     src/engine/ImageData.cpp
     src/engine/ModelImporter.cpp
     src/engine/ProjectPaths.cpp

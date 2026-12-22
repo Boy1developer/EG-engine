@@ -1,3 +1,4 @@
+#include <eg/engine/EventDropMath.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
@@ -392,6 +393,119 @@ void TestSceneSerialization()
     Check(largeLoaded.Events() == large.Events(), "the large sheet round trips");
 }
 
+void TestEventDropMath()
+{
+    const Sample sample = MakeSample();
+    const EventSheet& sheet = sample.sheet;
+    const auto target = [&sheet](const EventDropInput& input) {
+        return ComputeEventDropTarget(sheet, input);
+    };
+    EventDropInput input;
+    input.sourceId = sample.c;
+
+    // Top of the table: only depth 0, whatever the horizontal position.
+    input.hoveredIndex = 0;
+    input.verticalFraction = 0.2F;
+    input.horizontalDepth = 5.0F;
+    EventDropTarget drop = target(input);
+    Check(drop.valid && drop.insertIndex == 0 && drop.depth == 0,
+          "the top gap only takes a top-level event");
+
+    // Between b and b1: depth 0..1, chosen by the horizontal position.
+    input.hoveredIndex = sheet.IndexOf(sample.b1);
+    input.verticalFraction = 0.2F;
+    input.horizontalDepth = 0.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.b1) && drop.depth == 0,
+          "the gap before a child accepts its parent's depth");
+    input.horizontalDepth = 1.2F;
+    drop = target(input);
+    Check(drop.valid && drop.depth == 1, "the horizontal position picks the depth");
+    input.horizontalDepth = 50.0F;
+    drop = target(input);
+    Check(drop.valid && drop.depth == 1, "the depth is clamped to the gap range");
+
+    // After b2: up to one level below b2.
+    input.hoveredIndex = sheet.IndexOf(sample.b2);
+    input.verticalFraction = 0.8F;
+    input.horizontalDepth = 2.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.c) && drop.depth == 2,
+          "a gap inside a subtree accepts deeper depths");
+
+    // Below the last event.
+    input.hoveredIndex = EventSheet::npos;
+    input.horizontalDepth = 0.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.events.size() && drop.depth == 0,
+          "the end of the sheet accepts a top-level event");
+
+    // A drop never lands inside the dragged subtree...
+    input.sourceId = sample.b;
+    input.hoveredIndex = sheet.IndexOf(sample.b1);
+    input.verticalFraction = 0.2F;
+    input.horizontalDepth = 1.0F;
+    drop = target(input);
+    Check(!drop.valid && !drop.reason.empty(), "a drop inside the dragged subtree is rejected");
+    // ...but a copy may go there.
+    input.copy = true;
+    drop = target(input);
+    Check(drop.valid, "a copied event may be dropped inside the source subtree");
+    input.copy = false;
+
+    // Hidden events (a collapsed parent) are skipped by the gap search.
+    std::vector<bool> hidden(sheet.events.size(), false);
+    hidden[sheet.IndexOf(sample.b1)] = true;
+    hidden[sheet.IndexOf(sample.b1x)] = true;
+    hidden[sheet.IndexOf(sample.b2)] = true;
+    input.sourceId = sample.a;
+    input.hoveredIndex = sheet.IndexOf(sample.b);
+    input.verticalFraction = 0.8F;
+    input.horizontalDepth = 0.0F;
+    input.hidden = &hidden;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.c),
+          "the gap after a collapsed event is after its whole subtree");
+
+    // The depth limit is enforced for the whole dragged subtree.
+    EventSheet deep;
+    const std::uint64_t nested = deep.AddEvent()->id;
+    deep.AddChildEvent(nested); // relative deepest = 1
+    std::uint64_t chain = deep.AddEvent()->id;
+    for (std::uint8_t depth = 1; depth <= EventSheet::MaxEventDepth; ++depth)
+        chain = deep.AddChildEvent(chain)->id;
+    EventDropInput deepInput;
+    deepInput.sourceId = nested;
+    deepInput.hoveredIndex = deep.IndexOf(chain);
+    deepInput.verticalFraction = 0.8F; // below the deepest event
+    deepInput.horizontalDepth = static_cast<float>(EventSheet::MaxEventDepth);
+    EventDropTarget deepDrop = ComputeEventDropTarget(deep, deepInput);
+    Check(!deepDrop.valid, "a drop that would exceed the depth limit is rejected");
+    deepInput.horizontalDepth = static_cast<float>(EventSheet::MaxEventDepth - 1);
+    deepDrop = ComputeEventDropTarget(deep, deepInput);
+    Check(deepDrop.valid, "the deepest legal drop is accepted");
+
+    // A missing source is reported, not crashed.
+    EventDropInput missingSource;
+    missingSource.sourceId = 999999;
+    Check(!ComputeEventDropTarget(sheet, missingSource).valid,
+          "a missing dragged event is rejected");
+
+    // A few accepted targets really apply.
+    EventSheet applied = sample.sheet;
+    EventDropInput applyInput;
+    applyInput.sourceId = sample.c;
+    applyInput.hoveredIndex = applied.IndexOf(sample.b1);
+    applyInput.verticalFraction = 0.2F;
+    applyInput.horizontalDepth = 1.0F;
+    const EventDropTarget applyTarget = ComputeEventDropTarget(applied, applyInput);
+    Check(applyTarget.valid, "the applied target is valid");
+    Check(applied.MoveSubtree(applyInput.sourceId, applyTarget.insertIndex,
+                              applyTarget.depth) != EventSheet::npos,
+          "an accepted drop applies through MoveSubtree");
+    Check(ValidateEventSheet(applied), "the sheet is valid after the applied drop");
+}
+
 } // namespace
 
 int main()
@@ -408,6 +522,7 @@ int main()
     TestCopyAndInsertSubtree();
     TestEventLimits();
     TestSceneSerialization();
+    TestEventDropMath();
     std::cout << "event hierarchy tests passed\n";
     return EXIT_SUCCESS;
 }
