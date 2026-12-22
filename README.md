@@ -56,6 +56,19 @@ renderer.
 | **UI** | Dear ImGui + ImGuizmo |
 | **License** | [AGPL-3.0](LICENSE) |
 
+### Platform support
+
+| | Windows | Linux |
+| --- | --- | --- |
+| **Editor** | Yes | Yes |
+| **Graphics backend** | Direct3D 11 (default), Direct3D 12 (optional) | Vulkan (the only backend) |
+| **Backend picker** | Yes (startup picker, --renderer, env var) | No |
+| **Window and input** | Win32 | GLFW on X11 (runs under XWayland; native Wayland is not supported yet) |
+| **File dialogs** | Native Win32 | GTK 3 when available at build time |
+| **User files** | %APPDATA%\EGEngine, %TEMP%\EGEngine-startup.log | $XDG_CONFIG_HOME/EGEngine, $XDG_STATE_HOME/EGEngine/startup.log |
+
+Every editor feature is the same code on both platforms; only the graphics API, the windowing layer and the file dialogs differ.
+
 
 ---
 
@@ -551,7 +564,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
 - [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events and mouse input (conditions, picking, expressions)
-- [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe), pixel probes and a validation gate
+- [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe) with pixel probes
 
 **Next**
 
