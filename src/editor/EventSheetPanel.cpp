@@ -1,5 +1,6 @@
 #include <eg/editor/EventSheetPanel.hpp>
 
+#include <eg/editor/EditorInputGuards.hpp>
 #include <eg/engine/EventAnalysis.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -254,8 +256,18 @@ void EventSheetPanel::Reset()
     m_layoutDirty = true;
     m_rows.clear();
     m_nameSignature = 0;
-    m_selectedEventId = 0;
     m_pending = PendingEdit{};
+    ClearSelection();
+    m_statusMessage.clear();
+}
+
+void EventSheetPanel::RefreshAfterHistory(const EventSheet& sheet)
+{
+    m_layoutDirty = true;
+    m_rows.clear();
+    m_nameSignature = 0;
+    m_pending = PendingEdit{};
+    PruneSelection(sheet);
 }
 
 float EventSheetPanel::RowHeight() const
@@ -389,34 +401,427 @@ void EventSheetPanel::RequestEdit(const EditKind kind, const std::uint64_t event
     m_pending = {kind, eventId, rowId};
 }
 
+namespace {
+
+std::size_t PayloadCount(const EventClipboardPayload& payload)
+{
+    switch (payload.kind) {
+    case EventClipboardKind::Condition: return payload.conditions.size();
+    case EventClipboardKind::Action: return payload.actions.size();
+    case EventClipboardKind::Event: return payload.events.size();
+    }
+    return 0;
+}
+
+const char* PayloadNoun(const EventClipboardPayload& payload)
+{
+    switch (payload.kind) {
+    case EventClipboardKind::Condition: return "condition";
+    case EventClipboardKind::Action: return "action";
+    case EventClipboardKind::Event: return "event";
+    }
+    return "row";
+}
+
+std::string PasteStatus(const EventClipboardPayload& payload,
+                        const EventClipboardEditResult& edit)
+{
+    const std::size_t count = PayloadCount(payload);
+    std::string message = "Pasted " + std::to_string(count) + " " + PayloadNoun(payload) +
+        (count == 1 ? "" : "s");
+    if (edit.remappedObjects == 0 && edit.clearedObjects == 0)
+        return message;
+    message += " (";
+    if (edit.clearedObjects != 0) {
+        message += std::to_string(edit.clearedObjects) + " object reference" +
+            (edit.clearedObjects == 1 ? " was" : "s were") + " cleared";
+        if (edit.remappedObjects != 0)
+            message += ", ";
+    }
+    if (edit.remappedObjects != 0)
+        message += std::to_string(edit.remappedObjects) + " object reference" +
+            (edit.remappedObjects == 1 ? " was" : "s were") + " remapped";
+    message += ")";
+    return message;
+}
+
+} // namespace
+
+bool EventSheetPanel::IsSelected(const std::uint64_t id) const
+{
+    return std::find(m_selectedIds.begin(), m_selectedIds.end(), id) !=
+        m_selectedIds.end();
+}
+
+void EventSheetPanel::ClearSelection()
+{
+    m_selectionScope = SelectionScope::None;
+    m_selectedIds.clear();
+    m_anchorId = 0;
+}
+
+void EventSheetPanel::SetSelection(const SelectionScope scope,
+                                   std::vector<std::uint64_t> ids)
+{
+    m_selectionScope = ids.empty() ? SelectionScope::None : scope;
+    m_anchorId = ids.empty() ? 0 : ids.front();
+    m_selectedIds = std::move(ids);
+}
+
+void EventSheetPanel::SelectOnly(const SelectionScope scope, const std::uint64_t eventId,
+                                 const std::uint64_t id)
+{
+    m_selectionScope = scope;
+    m_selectedIds.assign(1, id);
+    m_anchorId = id;
+    if (eventId != 0)
+        m_selectedEventId = eventId;
+}
+
+void EventSheetPanel::ToggleSelection(const SelectionScope scope,
+                                      const std::uint64_t eventId,
+                                      const std::uint64_t id)
+{
+    if (m_selectionScope != scope) {
+        SelectOnly(scope, eventId, id);
+        return;
+    }
+    const auto found = std::find(m_selectedIds.begin(), m_selectedIds.end(), id);
+    if (found == m_selectedIds.end())
+        m_selectedIds.push_back(id);
+    else
+        m_selectedIds.erase(found);
+    m_anchorId = id;
+    if (m_selectedIds.empty())
+        m_selectionScope = SelectionScope::None;
+    if (eventId != 0)
+        m_selectedEventId = eventId;
+}
+
+void EventSheetPanel::SelectRange(EventSheet& sheet, const SelectionScope scope,
+                                  const std::uint64_t eventId, const std::uint64_t id)
+{
+    if (m_selectionScope != scope || m_anchorId == 0) {
+        SelectOnly(scope, eventId, id);
+        return;
+    }
+    if (scope == SelectionScope::Events) {
+        std::size_t anchor = sheet.events.size();
+        std::size_t target = sheet.events.size();
+        for (std::size_t index = 0; index < sheet.events.size(); ++index) {
+            if (sheet.events[index].id == m_anchorId)
+                anchor = index;
+            if (sheet.events[index].id == id)
+                target = index;
+        }
+        if (anchor == sheet.events.size() || target == sheet.events.size()) {
+            SelectOnly(scope, eventId, id);
+            return;
+        }
+        m_selectedIds.clear();
+        for (std::size_t index = (std::min)(anchor, target);
+             index <= (std::max)(anchor, target); ++index)
+            m_selectedIds.push_back(sheet.events[index].id);
+        m_selectedEventId = eventId;
+        return;
+    }
+    Event* event = sheet.FindEvent(eventId);
+    if (event == nullptr) {
+        SelectOnly(scope, eventId, id);
+        return;
+    }
+    std::vector<std::uint64_t> column;
+    if (scope == SelectionScope::Conditions)
+        for (const Condition& condition : event->conditions)
+            column.push_back(condition.id);
+    else
+        for (const Action& action : event->actions)
+            column.push_back(action.id);
+    std::size_t anchor = column.size();
+    std::size_t target = column.size();
+    for (std::size_t index = 0; index < column.size(); ++index) {
+        if (column[index] == m_anchorId)
+            anchor = index;
+        if (column[index] == id)
+            target = index;
+    }
+    if (anchor == column.size() || target == column.size()) {
+        SelectOnly(scope, eventId, id);
+        return;
+    }
+    m_selectedIds.clear();
+    for (std::size_t index = (std::min)(anchor, target);
+         index <= (std::max)(anchor, target); ++index)
+        m_selectedIds.push_back(column[index]);
+    m_selectedEventId = eventId;
+}
+
+void EventSheetPanel::SelectAll(const EventSheet& sheet)
+{
+    m_selectedIds.clear();
+    if (m_selectionScope == SelectionScope::Conditions ||
+        m_selectionScope == SelectionScope::Actions) {
+        const Event* event = sheet.FindEvent(m_selectedEventId);
+        if (event != nullptr) {
+            if (m_selectionScope == SelectionScope::Conditions)
+                for (const Condition& condition : event->conditions)
+                    m_selectedIds.push_back(condition.id);
+            else
+                for (const Action& action : event->actions)
+                    m_selectedIds.push_back(action.id);
+        }
+        if (m_selectedIds.empty()) {
+            m_selectionScope = SelectionScope::None;
+            m_anchorId = 0;
+            return;
+        }
+    } else {
+        m_selectionScope = SelectionScope::Events;
+        for (const Event& event : sheet.events)
+            m_selectedIds.push_back(event.id);
+        if (!sheet.events.empty())
+            m_selectedEventId = sheet.events.back().id;
+    }
+    m_anchorId = m_selectedIds.front();
+}
+
+void EventSheetPanel::PruneSelection(const EventSheet& sheet)
+{
+    const auto exists = [&sheet, this](const std::uint64_t id) {
+        switch (m_selectionScope) {
+        case SelectionScope::Events: return sheet.FindEvent(id) != nullptr;
+        case SelectionScope::Conditions:
+            for (const Event& event : sheet.events)
+                for (const Condition& condition : event.conditions)
+                    if (condition.id == id)
+                        return true;
+            return false;
+        case SelectionScope::Actions:
+            for (const Event& event : sheet.events)
+                for (const Action& action : event.actions)
+                    if (action.id == id)
+                        return true;
+            return false;
+        case SelectionScope::None: return false;
+        }
+        return false;
+    };
+    std::erase_if(m_selectedIds, [&exists](const std::uint64_t id) { return !exists(id); });
+    if (m_selectedIds.empty()) {
+        m_selectionScope = SelectionScope::None;
+        m_anchorId = 0;
+    } else if (!exists(m_anchorId)) {
+        m_anchorId = 0;
+    }
+    if (m_selectedEventId != 0 && sheet.FindEvent(m_selectedEventId) == nullptr)
+        m_selectedEventId = 0;
+    if (m_selectionScope == SelectionScope::Events && m_selectedEventId == 0 &&
+        !m_selectedIds.empty())
+        m_selectedEventId = m_selectedIds.back();
+}
+
+std::string EventSheetPanel::ReadClipboardText() const
+{
+    // ImGui returns null when the host has no clipboard callbacks (headless
+    // runs); the in-memory copy is the fallback.
+    if (const char* text = ImGui::GetClipboardText())
+        return text;
+    return m_localClipboardText;
+}
+
+void EventSheetPanel::WriteClipboardText(const std::string& text)
+{
+    m_localClipboardText = text;
+    ImGui::SetClipboardText(text.c_str());
+}
+
+const EventClipboardPayload* EventSheetPanel::CachedClipboard()
+{
+    if (!m_clipboardCached) {
+        m_clipboardCached = true;
+        m_clipboardError.clear();
+        m_clipboard = ParseEventClipboard(ReadClipboardText(), &m_clipboardError);
+    }
+    return m_clipboard ? &*m_clipboard : nullptr;
+}
+
+void EventSheetPanel::InvalidateClipboardCache()
+{
+    m_clipboardCached = false;
+    m_clipboard.reset();
+    m_clipboardError.clear();
+}
+
+EventClipboardObjectContext EventSheetPanel::ObjectContext(Scene& scene) const
+{
+    EventClipboardObjectContext context;
+    context.destinationOrigin = m_sceneOrigin;
+    for (const SceneObject& object : scene.Objects())
+        context.objects.emplace(object.id, object.name);
+    return context;
+}
+
+void EventSheetPanel::CopySelection(Scene& scene)
+{
+    if (m_selectionScope == SelectionScope::None || m_selectedIds.empty())
+        return;
+    std::map<std::uint64_t, std::string> objectNames;
+    for (const SceneObject& object : scene.Objects())
+        objectNames.emplace(object.id, object.name);
+    EventClipboardPayload payload;
+    switch (m_selectionScope) {
+    case SelectionScope::Events:
+        payload = CopyEvents(scene.Events(), m_selectedIds, m_sceneOrigin, objectNames);
+        break;
+    case SelectionScope::Conditions:
+        payload = CopyConditions(scene.Events(), m_selectedIds, m_sceneOrigin, objectNames);
+        break;
+    case SelectionScope::Actions:
+        payload = CopyActions(scene.Events(), m_selectedIds, m_sceneOrigin, objectNames);
+        break;
+    case SelectionScope::None: return;
+    }
+    if (PayloadCount(payload) == 0)
+        return;
+    WriteClipboardText(SerializeEventClipboard(payload));
+    InvalidateClipboardCache();
+    m_statusMessage = "Copied " + std::to_string(PayloadCount(payload)) + " " +
+        PayloadNoun(payload) + (PayloadCount(payload) == 1 ? "" : "s");
+}
+
+void EventSheetPanel::CutSelection(Scene& scene)
+{
+    if (m_selectionScope == SelectionScope::None || m_selectedIds.empty())
+        return;
+    CopySelection(scene);
+    RemoveSelection();
+}
+
+void EventSheetPanel::PasteSelection(Scene& scene, const std::uint64_t eventId,
+                                     const std::uint64_t afterRowId)
+{
+    if (m_pending.kind != EditKind::None)
+        return;
+    const EventClipboardPayload* payload = CachedClipboard();
+    if (payload == nullptr) {
+        m_statusMessage = m_clipboardError.empty() ? "The clipboard is empty."
+                                                   : m_clipboardError;
+        return;
+    }
+    if (payload->kind == EventClipboardKind::Event) {
+        PasteEventSelection(scene, m_selectionScope == SelectionScope::Events &&
+                !m_selectedIds.empty() ? m_selectedIds.back() : eventId);
+        return;
+    }
+    if (eventId == 0) {
+        m_statusMessage = "Select an event or a row to paste into";
+        return;
+    }
+    PendingEdit pending;
+    pending.kind = EditKind::PasteRows;
+    pending.eventId = eventId;
+    pending.rowId = afterRowId;
+    pending.payload = *payload;
+    pending.objectContext = ObjectContext(scene);
+    m_pending = std::move(pending);
+}
+
+void EventSheetPanel::PasteEventSelection(Scene& scene, const std::uint64_t afterEventId)
+{
+    if (m_pending.kind != EditKind::None)
+        return;
+    const EventClipboardPayload* payload = CachedClipboard();
+    if (payload == nullptr) {
+        m_statusMessage = m_clipboardError.empty() ? "The clipboard is empty."
+                                                   : m_clipboardError;
+        return;
+    }
+    if (payload->kind != EventClipboardKind::Event) {
+        m_statusMessage = "The clipboard does not hold events.";
+        return;
+    }
+    PendingEdit pending;
+    pending.kind = EditKind::PasteEvents;
+    pending.eventId = afterEventId;
+    pending.payload = *payload;
+    pending.objectContext = ObjectContext(scene);
+    m_pending = std::move(pending);
+}
+
+void EventSheetPanel::DuplicateSelection()
+{
+    if (m_selectionScope == SelectionScope::None || m_selectedIds.empty() ||
+        m_pending.kind != EditKind::None)
+        return;
+    PendingEdit pending;
+    pending.kind = EditKind::DuplicateSelection;
+    pending.eventId = m_selectedEventId;
+    pending.ids = m_selectedIds;
+    m_pending = std::move(pending);
+}
+
+void EventSheetPanel::RemoveSelection()
+{
+    if (m_selectionScope == SelectionScope::None || m_selectedIds.empty() ||
+        m_pending.kind != EditKind::None)
+        return;
+    PendingEdit pending;
+    pending.kind = EditKind::RemoveSelection;
+    pending.eventId = m_selectedEventId;
+    pending.ids = m_selectedIds;
+    m_pending = std::move(pending);
+}
+
+void EventSheetPanel::OpenPrimaryRow(Scene& scene)
+{
+    if (m_selectionScope != SelectionScope::Conditions &&
+        m_selectionScope != SelectionScope::Actions)
+        return;
+    if (m_selectedIds.empty())
+        return;
+    const std::uint64_t rowId = m_selectedIds.back();
+    Event* event = scene.Events().FindEvent(m_selectedEventId);
+    if (event == nullptr)
+        return;
+    if (m_selectionScope == SelectionScope::Conditions) {
+        for (Condition& condition : event->conditions) {
+            if (condition.id == rowId) {
+                m_picker.OpenForCondition(event->id, condition);
+                return;
+            }
+        }
+    } else {
+        for (Action& action : event->actions) {
+            if (action.id == rowId) {
+                m_picker.OpenForAction(event->id, action);
+                return;
+            }
+        }
+    }
+}
+
 void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output)
 {
     const PendingEdit pending = m_pending;
     m_pending = PendingEdit{};
+    const auto commit = [this, &sheet, &output]() {
+        output.changed = true;
+        output.after = sheet;
+        m_layoutDirty = true;
+        m_rows.clear();
+    };
     switch (pending.kind) {
     case EditKind::None: return;
     case EditKind::AddEvent: sheet.AddEvent(); break;
     case EditKind::InsertEventAfter: sheet.InsertEventAfter(pending.eventId); break;
-    case EditKind::RemoveEvent:
-        if (m_selectedEventId == pending.eventId)
-            m_selectedEventId = 0;
-        sheet.RemoveEvent(pending.eventId);
-        break;
     case EditKind::MoveEventUp: sheet.MoveEvent(pending.eventId, -1); break;
     case EditKind::MoveEventDown: sheet.MoveEvent(pending.eventId, 1); break;
-    case EditKind::DuplicateEvent: sheet.DuplicateEvent(pending.eventId); break;
     case EditKind::ToggleEvent:
         if (Event* event = sheet.FindEvent(pending.eventId))
             event->enabled = !event->enabled;
         break;
-    case EditKind::RemoveCondition:
-        sheet.RemoveCondition(pending.eventId, pending.rowId);
-        break;
     case EditKind::MoveConditionUp: sheet.MoveCondition(pending.eventId, pending.rowId, -1); break;
     case EditKind::MoveConditionDown: sheet.MoveCondition(pending.eventId, pending.rowId, 1); break;
-    case EditKind::DuplicateCondition:
-        sheet.DuplicateCondition(pending.eventId, pending.rowId);
-        break;
     case EditKind::InvertCondition:
         if (Event* event = sheet.FindEvent(pending.eventId)) {
             for (Condition& condition : event->conditions) {
@@ -425,27 +830,135 @@ void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput&
             }
         }
         break;
-    case EditKind::RemoveAction: sheet.RemoveAction(pending.eventId, pending.rowId); break;
     case EditKind::MoveActionUp: sheet.MoveAction(pending.eventId, pending.rowId, -1); break;
     case EditKind::MoveActionDown: sheet.MoveAction(pending.eventId, pending.rowId, 1); break;
-    case EditKind::DuplicateAction: sheet.DuplicateAction(pending.eventId, pending.rowId); break;
+    case EditKind::RemoveSelection: {
+        std::size_t removed = 0;
+        if (m_selectionScope == SelectionScope::Events)
+            removed = RemoveEvents(sheet, pending.ids);
+        else if (m_selectionScope == SelectionScope::Conditions)
+            removed = RemoveConditions(sheet, pending.eventId, pending.ids);
+        else if (m_selectionScope == SelectionScope::Actions)
+            removed = RemoveActions(sheet, pending.eventId, pending.ids);
+        if (removed == 0)
+            return;
+        const char* noun = m_selectionScope == SelectionScope::Events ? "event"
+            : m_selectionScope == SelectionScope::Conditions ? "condition" : "action";
+        m_statusMessage = "Deleted " + std::to_string(removed) + " " + noun +
+            (removed == 1 ? "" : "s");
+        ClearSelection();
+        break;
     }
-    output.changed = true;
-    output.after = sheet;
-    m_layoutDirty = true;
-    m_rows.clear();
+    case EditKind::DuplicateSelection: {
+        EventSheet candidate = sheet;
+        std::vector<std::uint64_t> created;
+        bool ok = true;
+        std::string error;
+        if (m_selectionScope == SelectionScope::Events) {
+            EventClipboardEditResult edit = DuplicateEvents(candidate, pending.ids);
+            ok = edit.ok;
+            error = std::move(edit.error);
+            created = std::move(edit.createdIds);
+        } else if (m_selectionScope == SelectionScope::Conditions ||
+                   m_selectionScope == SelectionScope::Actions) {
+            for (const Event& event : sheet.events) {
+                std::vector<std::uint64_t> ids;
+                for (const std::uint64_t id : pending.ids) {
+                    const bool inEvent = m_selectionScope == SelectionScope::Conditions
+                        ? std::any_of(event.conditions.begin(), event.conditions.end(),
+                                      [id](const Condition& row) { return row.id == id; })
+                        : std::any_of(event.actions.begin(), event.actions.end(),
+                                      [id](const Action& row) { return row.id == id; });
+                    if (inEvent)
+                        ids.push_back(id);
+                }
+                if (ids.empty())
+                    continue;
+                EventClipboardEditResult edit =
+                    m_selectionScope == SelectionScope::Conditions
+                    ? DuplicateConditions(candidate, event.id, ids)
+                    : DuplicateActions(candidate, event.id, ids);
+                if (!edit.ok) {
+                    ok = false;
+                    error = std::move(edit.error);
+                    break;
+                }
+                created.insert(created.end(), edit.createdIds.begin(),
+                               edit.createdIds.end());
+            }
+        }
+        if (!ok) {
+            m_statusMessage = error;
+            return;
+        }
+        sheet = std::move(candidate);
+        if (!created.empty()) {
+            m_selectedIds = created;
+            if (m_selectionScope == SelectionScope::Events)
+                m_selectedEventId = created.back();
+        }
+        const std::size_t count = created.empty() ? pending.ids.size() : created.size();
+        const char* noun = m_selectionScope == SelectionScope::Events ? "event"
+            : m_selectionScope == SelectionScope::Conditions ? "condition" : "action";
+        m_statusMessage = "Duplicated " + std::to_string(count) + " " + noun +
+            (count == 1 ? "" : "s");
+        break;
+    }
+    case EditKind::PasteRows: {
+        const EventClipboardEditResult edit =
+            pending.payload.kind == EventClipboardKind::Condition
+            ? InsertConditions(sheet, pending.eventId, pending.rowId, pending.payload,
+                               pending.objectContext)
+            : InsertActions(sheet, pending.eventId, pending.rowId, pending.payload,
+                            pending.objectContext);
+        if (!edit.ok) {
+            m_statusMessage = edit.error;
+            return;
+        }
+        SetSelection(pending.payload.kind == EventClipboardKind::Condition
+                ? SelectionScope::Conditions : SelectionScope::Actions,
+            edit.createdIds);
+        m_statusMessage = PasteStatus(pending.payload, edit);
+        break;
+    }
+    case EditKind::PasteEvents: {
+        const EventClipboardEditResult edit =
+            InsertEvents(sheet, pending.eventId, pending.payload, pending.objectContext);
+        if (!edit.ok) {
+            m_statusMessage = edit.error;
+            return;
+        }
+        SetSelection(SelectionScope::Events, edit.createdIds);
+        if (!edit.createdIds.empty())
+            m_selectedEventId = edit.createdIds.back();
+        m_statusMessage = PasteStatus(pending.payload, edit);
+        break;
+    }
+    }
+    commit();
 }
 
 EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelContext& context)
 {
     EventSheetPanelOutput output;
+    m_sceneOrigin = context.sceneOrigin;
     EventSheet& sheet = scene.Events();
     if (sheet.events.empty()) {
         m_layoutDirty = true;
+        ClearSelection();
+        output.statusMessage = std::exchange(m_statusMessage, std::string());
         return output;
     }
     RefreshSentences(scene);
+    PruneSelection(sheet);
 
+    // The cached clipboard is only kept while a popup is open; every menu
+    // open or paste re-reads it once (never per frame).
+    if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        InvalidateClipboardCache();
+
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool command = io.KeyCtrl || io.KeySuper;
     const ImGuiStyle& style = ImGui::GetStyle();
     const float rowHeight = RowHeight();
     ImGui::BeginChild("##EventTable", ImVec2(0.0F, 0.0F));
@@ -484,6 +997,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     const ImU32 background = ImGui::GetColorU32(ImGuiCol_FrameBg, 0.35F);
     const ImU32 disabledBackground = ImGui::GetColorU32(ImGuiCol_FrameBg, 0.15F);
     const ImU32 rowHover = ImGui::GetColorU32(ImGuiCol_HeaderHovered, 0.4F);
+    const ImU32 selectedFill = ImGui::GetColorU32(ImGuiCol_HeaderActive, 0.3F);
     const ImU32 firedBackground = ImGui::GetColorU32(ImGuiCol_ButtonActive, 0.22F);
 
     for (std::size_t index = firstVisible; index < sheet.events.size(); ++index) {
@@ -491,7 +1005,6 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             break;
         Event& event = sheet.events[index];
         const float top = origin.y + m_offsets[index];
-        const bool selected = event.id == m_selectedEventId;
         const bool fired = context.firedEvents != nullptr &&
             std::find(context.firedEvents->begin(), context.firedEvents->end(), event.id) !=
                 context.firedEvents->end();
@@ -507,7 +1020,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                 fired ? firedBackground
                                       : (event.enabled ? background : disabledBackground),
                                 4.0F);
-        const ImVec2 mousePosition = ImGui::GetIO().MousePos;
+        const ImVec2 mousePosition = io.MousePos;
         if (mousePosition.x >= origin.x && mousePosition.x <= origin.x + width &&
             mousePosition.y >= top && mousePosition.y <= top + eventHeight)
             drawList->AddRectFilled({origin.x, top}, {origin.x + width, top + eventHeight},
@@ -515,7 +1028,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         ImGui::PushID(ImGuiId(event.id));
         const std::size_t rowCount =
             (std::max)(event.conditions.size(), event.actions.size());
-        if (selected)
+        if (m_selectionScope == SelectionScope::Events && IsSelected(event.id))
             AddDashedRect(drawList, {origin.x + 1.0F, top + 1.0F},
                           {origin.x + width - 1.0F, top + eventHeight - 1.0F}, accentColor);
         const std::string& number = m_numbers[index];
@@ -539,6 +1052,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             if (row < event.conditions.size()) {
                 Condition& condition = event.conditions[row];
                 const CachedRow& cached = *conditionRow;
+                const bool selectedRow = IsSelected(condition.id);
                 drawList->PushClipRect({leftX, rowY - 1.0F},
                                        {leftX + columnWidth, rowY + rowBlockHeight}, true);
                 drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {leftX, rowY},
@@ -561,34 +1075,55 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                    m_selectedEventId = event.id;
-                    m_selectedRowId = condition.id;
-                    if (!context.readOnly)
-                        m_picker.OpenForCondition(event.id, condition);
+                    if (io.KeyShift)
+                        SelectRange(sheet, SelectionScope::Conditions, event.id, condition.id);
+                    else if (io.KeyCtrl || io.KeySuper)
+                        ToggleSelection(SelectionScope::Conditions, event.id, condition.id);
+                    else
+                        SelectOnly(SelectionScope::Conditions, event.id, condition.id);
                 }
-                if (m_selectedRowId == condition.id)
+                if (hovered && !context.readOnly &&
+                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    m_picker.OpenForCondition(event.id, condition);
+                if (selectedRow) {
+                    drawList->AddRectFilled({leftX, rowY - 1.0F},
+                                            {leftX + columnWidth, rowY + rowBlockHeight},
+                                            selectedFill, 3.0F);
                     AddDashedRect(drawList, {leftX - 2.0F, rowY - 1.0F},
                                   {leftX + columnWidth, rowY + rowBlockHeight}, accentColor);
+                }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
                 else if (hovered && !cached.warning.empty())
                     ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > conditionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
+                if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !selectedRow)
+                    SelectOnly(SelectionScope::Conditions, event.id, condition.id);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##conditionMenu")) {
-                    if (ImGui::MenuItem("Edit"))
+                    if (ImGui::MenuItem("Edit", "Enter"))
                         m_picker.OpenForCondition(event.id, condition);
+                    if (ImGui::MenuItem("Copy", "Ctrl+C"))
+                        CopySelection(scene);
+                    if (ImGui::MenuItem("Cut", "Ctrl+X", false, !context.readOnly))
+                        CutSelection(scene);
+                    const EventClipboardPayload* clipboard = CachedClipboard();
+                    const bool canPaste = clipboard != nullptr &&
+                        clipboard->kind == EventClipboardKind::Condition;
+                    if (ImGui::MenuItem("Paste", "Ctrl+V", false,
+                                        canPaste && !context.readOnly))
+                        PasteSelection(scene, event.id, condition.id);
+                    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !context.readOnly))
+                        DuplicateSelection();
                     if (ImGui::MenuItem("Invert condition"))
                         RequestEdit(EditKind::InvertCondition, event.id, condition.id);
-                    if (ImGui::MenuItem("Duplicate"))
-                        RequestEdit(EditKind::DuplicateCondition, event.id, condition.id);
                     if (ImGui::MenuItem("Move up", nullptr, false, row > 0))
                         RequestEdit(EditKind::MoveConditionUp, event.id, condition.id);
                     if (ImGui::MenuItem("Move down", nullptr, false,
                                         row + 1 < event.conditions.size()))
                         RequestEdit(EditKind::MoveConditionDown, event.id, condition.id);
-                    if (ImGui::MenuItem("Delete"))
-                        RequestEdit(EditKind::RemoveCondition, event.id, condition.id);
+                    if (ImGui::MenuItem("Delete", "Del", false, !context.readOnly))
+                        RemoveSelection();
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
@@ -596,6 +1131,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             if (row < event.actions.size()) {
                 Action& action = event.actions[row];
                 const CachedRow& cached = *actionRow;
+                const bool selectedRow = IsSelected(action.id);
                 drawList->PushClipRect({rightX, rowY - 1.0F},
                                        {rightX + rightWidth, rowY + rowBlockHeight}, true);
                 drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {rightX, rowY},
@@ -616,32 +1152,53 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                    m_selectedEventId = event.id;
-                    m_selectedRowId = action.id;
-                    if (!context.readOnly)
-                        m_picker.OpenForAction(event.id, action);
+                    if (io.KeyShift)
+                        SelectRange(sheet, SelectionScope::Actions, event.id, action.id);
+                    else if (io.KeyCtrl || io.KeySuper)
+                        ToggleSelection(SelectionScope::Actions, event.id, action.id);
+                    else
+                        SelectOnly(SelectionScope::Actions, event.id, action.id);
                 }
-                if (m_selectedRowId == action.id)
+                if (hovered && !context.readOnly &&
+                    ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    m_picker.OpenForAction(event.id, action);
+                if (selectedRow) {
+                    drawList->AddRectFilled({rightX, rowY - 1.0F},
+                                            {rightX + rightWidth, rowY + rowBlockHeight},
+                                            selectedFill, 3.0F);
                     AddDashedRect(drawList, {rightX - 2.0F, rowY - 1.0F},
                                   {rightX + rightWidth, rowY + rowBlockHeight}, accentColor);
+                }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
                 else if (hovered && !cached.warning.empty())
                     ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > actionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
+                if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !selectedRow)
+                    SelectOnly(SelectionScope::Actions, event.id, action.id);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {
-                    if (ImGui::MenuItem("Edit"))
+                    if (ImGui::MenuItem("Edit", "Enter"))
                         m_picker.OpenForAction(event.id, action);
-                    if (ImGui::MenuItem("Duplicate"))
-                        RequestEdit(EditKind::DuplicateAction, event.id, action.id);
+                    if (ImGui::MenuItem("Copy", "Ctrl+C"))
+                        CopySelection(scene);
+                    if (ImGui::MenuItem("Cut", "Ctrl+X", false, !context.readOnly))
+                        CutSelection(scene);
+                    const EventClipboardPayload* clipboard = CachedClipboard();
+                    const bool canPaste = clipboard != nullptr &&
+                        clipboard->kind == EventClipboardKind::Action;
+                    if (ImGui::MenuItem("Paste", "Ctrl+V", false,
+                                        canPaste && !context.readOnly))
+                        PasteSelection(scene, event.id, action.id);
+                    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !context.readOnly))
+                        DuplicateSelection();
                     if (ImGui::MenuItem("Move up", nullptr, false, row > 0))
                         RequestEdit(EditKind::MoveActionUp, event.id, action.id);
                     if (ImGui::MenuItem("Move down", nullptr, false,
                                         row + 1 < event.actions.size()))
                         RequestEdit(EditKind::MoveActionDown, event.id, action.id);
-                    if (ImGui::MenuItem("Delete"))
-                        RequestEdit(EditKind::RemoveAction, event.id, action.id);
+                    if (ImGui::MenuItem("Delete", "Del", false, !context.readOnly))
+                        RemoveSelection();
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
@@ -670,6 +1227,14 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewCondition(event.id);
+        if (!context.readOnly && ImGui::BeginPopupContextItem("##addConditionMenu")) {
+            const EventClipboardPayload* clipboard = CachedClipboard();
+            if (ImGui::MenuItem("Paste condition", "Ctrl+V", false,
+                                clipboard != nullptr &&
+                                    clipboard->kind == EventClipboardKind::Condition))
+                PasteSelection(scene, event.id, 0);
+            ImGui::EndPopup();
+        }
         ImGui::PopID();
         ImGui::PushID(-2);
         ImGui::SetCursorScreenPos({rightX, addY});
@@ -678,35 +1243,72 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         if (!context.readOnly && ImGui::IsItemHovered() &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             m_picker.OpenForNewAction(event.id);
+        if (!context.readOnly && ImGui::BeginPopupContextItem("##addActionMenu")) {
+            const EventClipboardPayload* clipboard = CachedClipboard();
+            if (ImGui::MenuItem("Paste action", "Ctrl+V", false,
+                                clipboard != nullptr &&
+                                    clipboard->kind == EventClipboardKind::Action))
+                PasteSelection(scene, event.id, 0);
+            ImGui::EndPopup();
+        }
         ImGui::PopID();
         // The event-wide hit area comes last so the row and add-bar text win
         // the mouse inside it; everything else is event space.
         ImGui::SetCursorScreenPos({origin.x, top});
         ImGui::InvisibleButton("##event", ImVec2(width, eventHeight));
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
-            m_selectedEventId = event.id;
-        if (!context.readOnly && !rowHovered && ImGui::IsItemHovered() &&
+        const bool eventHovered = ImGui::IsItemHovered();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            if (io.KeyShift)
+                SelectRange(sheet, SelectionScope::Events, event.id, event.id);
+            else if (io.KeyCtrl || io.KeySuper)
+                ToggleSelection(SelectionScope::Events, event.id, event.id);
+            else
+                SelectOnly(SelectionScope::Events, event.id, event.id);
+        }
+        if (!context.readOnly && !rowHovered && eventHovered &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-            RequestEdit(EditKind::DuplicateEvent, event.id);
+            DuplicateSelection();
         // A right click over a row belongs to that row. Overlapping items all
         // report themselves as hovered, so the event menu is gated explicitly
         // instead of relying on hover priority.
-        if (!context.readOnly && !rowHovered && ImGui::IsItemHovered() &&
-            ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        if (!context.readOnly && !rowHovered && eventHovered &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+            if (!(m_selectionScope == SelectionScope::Events && IsSelected(event.id)))
+                SelectOnly(SelectionScope::Events, event.id, event.id);
             ImGui::OpenPopup("##eventMenu");
+        }
         if (!context.readOnly && ImGui::BeginPopup("##eventMenu")) {
+            const EventClipboardPayload* clipboard = CachedClipboard();
+            if (ImGui::MenuItem("Copy event", "Ctrl+C"))
+                CopySelection(scene);
+            if (ImGui::MenuItem("Cut event", "Ctrl+X", false, !context.readOnly))
+                CutSelection(scene);
+            if (ImGui::MenuItem("Paste event below", "Ctrl+V", false,
+                                clipboard != nullptr &&
+                                    clipboard->kind == EventClipboardKind::Event))
+                PasteEventSelection(scene, event.id);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Paste condition", nullptr, false,
+                                clipboard != nullptr &&
+                                    clipboard->kind == EventClipboardKind::Condition))
+                PasteSelection(scene, event.id, 0);
+            if (ImGui::MenuItem("Paste action", nullptr, false,
+                                clipboard != nullptr &&
+                                    clipboard->kind == EventClipboardKind::Action))
+                PasteSelection(scene, event.id, 0);
+            ImGui::Separator();
             if (ImGui::MenuItem("Add event below"))
                 RequestEdit(EditKind::InsertEventAfter, event.id);
-            if (ImGui::MenuItem("Duplicate event"))
-                RequestEdit(EditKind::DuplicateEvent, event.id);
+            if (ImGui::MenuItem("Duplicate event", "Ctrl+D", false, !context.readOnly))
+                DuplicateSelection();
             if (ImGui::MenuItem(event.enabled ? "Disable event" : "Enable event"))
                 RequestEdit(EditKind::ToggleEvent, event.id);
             if (ImGui::MenuItem("Move up", nullptr, false, index > 0))
                 RequestEdit(EditKind::MoveEventUp, event.id);
             if (ImGui::MenuItem("Move down", nullptr, false, index + 1 < sheet.events.size()))
                 RequestEdit(EditKind::MoveEventDown, event.id);
-            if (ImGui::MenuItem("Delete event"))
-                RequestEdit(EditKind::RemoveEvent, event.id);
+            if (ImGui::MenuItem("Delete event", "Del", false, !context.readOnly))
+                RemoveSelection();
             ImGui::EndPopup();
         }
         ImGui::PopID();
@@ -725,6 +1327,14 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         drawList->AddText({origin.x + kNumberGutter, top}, accentColor, "+ Add event");
         if (!context.readOnly && ImGui::IsItemClicked(ImGuiMouseButton_Left))
             RequestEdit(EditKind::AddEvent, 0);
+        if (!context.readOnly && ImGui::BeginPopupContextItem("##addEventMenu")) {
+            const EventClipboardPayload* clipboard = CachedClipboard();
+            if (ImGui::MenuItem("Paste event", "Ctrl+V", false,
+                                clipboard != nullptr &&
+                                    clipboard->kind == EventClipboardKind::Event))
+                PasteEventSelection(scene, 0);
+            ImGui::EndPopup();
+        }
     }
 
     // Draggable column split, drawn last so it wins the mouse in its strip.
@@ -742,11 +1352,61 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
     if (ImGui::IsItemHovered() || ImGui::IsItemActive())
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 
+    // Selection count in the panel footer.
+    if (!m_selectedIds.empty()) {
+        const char* noun = m_selectionScope == SelectionScope::Events ? "event"
+            : m_selectionScope == SelectionScope::Conditions ? "condition" : "action";
+        const std::string label = std::to_string(m_selectedIds.size()) + " " + noun +
+            (m_selectedIds.size() == 1 ? "" : "s") + " selected";
+        const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+        const ImVec2 windowPosition = ImGui::GetWindowPos();
+        const ImVec2 position{windowPosition.x + 8.0F,
+            windowPosition.y + ImGui::GetWindowHeight() - textSize.y - 6.0F};
+        drawList->AddRectFilled({position.x - 4.0F, position.y - 2.0F},
+                                {position.x + textSize.x + 4.0F,
+                                 position.y + textSize.y + 2.0F},
+                                ImGui::GetColorU32(ImGuiCol_PopupBg, 0.85F), 3.0F);
+        drawList->AddText(position, dimTextColor, label.c_str());
+    }
+
     ImGui::EndChild();
 
-    // Keyboard navigation and Delete on the selected event.
-    if (!context.readOnly && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-        !ImGui::GetIO().WantTextInput && m_pending.kind == EditKind::None) {
+    // Keyboard shortcuts and event navigation.
+    const bool panelFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    const bool popupOpen =
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    if (AllowEventSheetShortcuts(panelFocused, io.WantTextInput, popupOpen, context.readOnly)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            ClearSelection();
+        if (command && ImGui::IsKeyPressed(ImGuiKey_A, false))
+            SelectAll(sheet);
+        if (command && ImGui::IsKeyPressed(ImGuiKey_C, false))
+            CopySelection(scene);
+        if (!context.readOnly && command && ImGui::IsKeyPressed(ImGuiKey_X, false))
+            CutSelection(scene);
+        if (!context.readOnly && command && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+            if (m_selectionScope == SelectionScope::Events && !m_selectedIds.empty()) {
+                PasteEventSelection(scene, m_selectedIds.back());
+            } else {
+                std::uint64_t after = 0;
+                if (const EventClipboardPayload* payload = CachedClipboard()) {
+                    if ((payload->kind == EventClipboardKind::Condition &&
+                         m_selectionScope == SelectionScope::Conditions) ||
+                        (payload->kind == EventClipboardKind::Action &&
+                         m_selectionScope == SelectionScope::Actions))
+                        after = m_selectedIds.empty() ? 0 : m_selectedIds.back();
+                }
+                PasteSelection(scene, m_selectedEventId, after);
+            }
+        }
+        if (!context.readOnly && command && ImGui::IsKeyPressed(ImGuiKey_D, false))
+            DuplicateSelection();
+        if (!context.readOnly && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+            RemoveSelection();
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
+            OpenPrimaryRow(scene);
+
         std::ptrdiff_t selected = -1;
         for (std::size_t index = 0; index < sheet.events.size(); ++index) {
             if (sheet.events[index].id == m_selectedEventId)
@@ -756,17 +1416,17 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             const auto next = selected < 0
                 ? 0
                 : (std::min)(static_cast<std::size_t>(selected + 1), sheet.events.size() - 1);
-            m_selectedEventId = sheet.events[next].id;
+            SelectOnly(SelectionScope::Events, sheet.events[next].id, sheet.events[next].id);
         } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && selected > 0) {
-            m_selectedEventId = sheet.events[static_cast<std::size_t>(selected - 1)].id;
-        } else if (ImGui::IsKeyPressed(ImGuiKey_Delete) && selected >= 0) {
-            RequestEdit(EditKind::RemoveEvent, m_selectedEventId);
+            SelectOnly(SelectionScope::Events, sheet.events[static_cast<std::size_t>(selected - 1)].id,
+                       sheet.events[static_cast<std::size_t>(selected - 1)].id);
         }
     }
 
     if (m_pending.kind != EditKind::None) {
         output.before = sheet;
         ApplyPendingEdit(sheet, output);
+        PruneSelection(sheet);
     }
 
     if (context.browsedTexturePath != nullptr)
@@ -779,11 +1439,13 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     const std::uint64_t id = condition->id;
                     *condition = picked->conditionValue;
                     condition->id = id;
+                    SelectOnly(SelectionScope::Conditions, picked->eventId, id);
                 }
             } else if (Action* action = sheet.AddAction(picked->eventId)) {
                 const std::uint64_t id = action->id;
                 *action = picked->actionValue;
                 action->id = id;
+                SelectOnly(SelectionScope::Actions, picked->eventId, id);
             }
         } else if (Event* event = sheet.FindEvent(picked->eventId)) {
             const std::uint64_t rowId = picked->rowId;
@@ -809,6 +1471,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
         m_rows.clear();
     }
     output.textureBrowseRequested = m_picker.TakeTextureBrowseRequest();
+    output.statusMessage = std::exchange(m_statusMessage, std::string());
     return output;
 }
 
