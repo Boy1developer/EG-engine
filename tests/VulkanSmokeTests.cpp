@@ -220,6 +220,46 @@ int main(const int argc, char** argv)
     }
     std::cout << "shadow probe finished\n";
 
+    // Winding probe: with the camera inside a cube, the culled result must be
+    // identical for a normal and a mirrored (negative determinant) scale -
+    // a mirror must not turn the object inside-out.
+    eg::Scene insideScene;
+    const std::uint64_t insideId = insideScene.AddObject(eg::ObjectType::Cube).id;
+    insideScene.FindObject(insideId)->transform.scale = {2.0F, 2.0F, 2.0F};
+    insideScene.AddHemisphereLight();
+    eg::editor::EditorCamera insideCamera;
+    insideCamera.SetPose({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F});
+    eg::render::RenderTargetHandle insideTarget = renderer.CreateRenderTarget(160, 90);
+    if (insideTarget == eg::render::InvalidRenderTargetHandle) {
+        std::cerr << "FAIL: winding probe target creation\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+    renderer.RenderScene(insideScene, insideCamera, insideTarget);
+    std::vector<std::uint8_t> insideNormal;
+    renderer.ReadRenderTargetImage(insideTarget, insideNormal);
+    insideScene.FindObject(insideId)->transform.scale = {-2.0F, 2.0F, 2.0F};
+    renderer.RenderScene(insideScene, insideCamera, insideTarget);
+    std::vector<std::uint8_t> insideMirrored;
+    renderer.ReadRenderTargetImage(insideTarget, insideMirrored);
+    renderer.DestroyRenderTarget(insideTarget);
+    int windingDifferences = 0;
+    for (std::size_t index = 0; index + 3 < insideNormal.size() &&
+                               index + 3 < insideMirrored.size(); index += 4) {
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            if (std::abs(insideNormal[index + channel] - insideMirrored[index + channel]) > 2)
+                ++windingDifferences;
+        }
+    }
+    std::cout << "winding probe: differing channels " << windingDifferences << std::endl;
+    if (insideNormal.empty() || insideMirrored.empty() || windingDifferences != 0) {
+        std::cerr << "FAIL: a mirrored object renders differently from the normal one\n";
+        renderer.Shutdown();
+        platform->Shutdown();
+        return EXIT_FAILURE;
+    }
+
     // Window resize: the swap chain follows the platform window, the next
     // frame renders at the new size.
     platform->SetWindowSize(800, 480);

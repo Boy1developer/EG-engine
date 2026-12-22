@@ -426,6 +426,23 @@ int SurfaceVariantIndex(const eg::Material& material)
         SurfaceCullIndex(material.renderFace);
 }
 
+// A mirrored (negative determinant) world matrix flips the triangle winding,
+// so the cull mode must flip with it - otherwise the object renders
+// inside-out (the interior shows when the camera is inside and the exterior
+// is culled).
+int WindingAdjustedVariantIndex(const eg::SceneObject& object, const eg::Material& material)
+{
+    const int variantIndex = SurfaceVariantIndex(material);
+    const int cullIndex = variantIndex % 3;
+    if (cullIndex == 2)
+        return variantIndex;
+    const float determinant = XMVectorGetX(
+        XMMatrixDeterminant(eg::editor::WorldMatrix(object.transform)));
+    if (determinant >= 0.0F)
+        return variantIndex;
+    return variantIndex - cullIndex + (cullIndex == 0 ? 1 : 0);
+}
+
 bool SurfaceIsTransparent(const eg::SurfaceType surfaceType)
 {
     return surfaceType == eg::SurfaceType::Fade ||
@@ -2262,7 +2279,7 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
         const float dy = object.transform.position.y - cameraPosition.y;
         const float dz = object.transform.position.z - cameraPosition.z;
         items.push_back({&object, &material, &mesh, firstIndex, indexCount,
-                         dx * dx + dy * dy + dz * dz, SurfaceVariantIndex(material),
+                         dx * dx + dy * dy + dz * dz, WindingAdjustedVariantIndex(object, material),
                          SurfaceIsTransparent(material.surfaceType)});
     };
     for (const eg::SceneObject& object : scene.Objects()) {
