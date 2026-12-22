@@ -28,12 +28,13 @@ void Check(const bool condition, const std::string_view message)
     }
 }
 
-// First enum value whose stable name round trips, so the tests exercise real
-// names without hardcoding the catalog.
+// First non-default enum value whose stable name round trips, so the tests
+// exercise real names without hardcoding the catalog. Index 0 is skipped:
+// it is the default (None) and some kinds need a real key or button.
 template <typename Enum, typename FromString>
 Enum RoundTrippingValue(FromString fromString)
 {
-    for (std::size_t index = 0; index < static_cast<std::size_t>(Enum::Count); ++index) {
+    for (std::size_t index = 1; index < static_cast<std::size_t>(Enum::Count); ++index) {
         const Enum value = static_cast<Enum>(index);
         if (fromString(eg::ToString(value)) == value)
             return value;
@@ -54,7 +55,8 @@ Condition MakeCondition(const EventSheet& sheet, const ConditionKind kind)
     condition.button = RoundTrippingValue<MouseButton>(eg::MouseButtonFromString);
     condition.compare = RoundTrippingValue<CompareOp>(eg::CompareOpFromString);
     condition.axis = 2;
-    condition.mode = 2;
+    // mode stays 0: ValidateEventSheet checks the per-kind mode limit on
+    // insert, and most kinds do not accept a nonzero mode.
     condition.materialProperty = eg::MaterialPropertyAt(1) != nullptr ? 1 : 0;
     condition.slot = 3;
     condition.text = "textures/row.png";
@@ -114,8 +116,8 @@ void TestRowRoundTrips()
 {
     EventSheet sheet;
     for (std::size_t index = 0; index < static_cast<std::size_t>(ConditionKind::Count); ++index) {
-        const Condition source =
-            MakeCondition(sheet, static_cast<ConditionKind>(index));
+        Condition source = MakeCondition(sheet, static_cast<ConditionKind>(index));
+        source.mode = 2; // the row reader accepts 0..3 and must preserve it
         Condition parsed;
         std::string error;
         Check(DeserializeConditionRow(SerializeConditionRow(source), parsed, &error),
