@@ -871,6 +871,167 @@ void TestObjectMetrics()
           "invalidating recomputes the derived data");
 }
 
+void TestDirectionalLightEvents()
+{
+    const eg::BoundsProvider noProvider;
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    eg::DirectionalLight& settings = light.directionalLight;
+
+    // Every light number reads its field.
+    settings.intensity = 2.5F;
+    settings.color = {0.25F, 0.5F, 0.75F};
+    settings.shadowStrength = 0.4F;
+    settings.shadowBias = 0.02F;
+    float value = 0.0F;
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightIntensity, noProvider, value) &&
+              NearlyEqual(value, 2.5F), "light intensity reads from the light");
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightColorR, noProvider, value) &&
+              NearlyEqual(value, 0.25F) &&
+              eg::ReadObjectProperty(light, eg::ObjectProperty::LightColorG, noProvider, value) &&
+              NearlyEqual(value, 0.5F) &&
+              eg::ReadObjectProperty(light, eg::ObjectProperty::LightColorB, noProvider, value) &&
+              NearlyEqual(value, 0.75F),
+          "the color channels read from the light color");
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightShadowStrength, noProvider,
+                                 value) && NearlyEqual(value, 0.4F),
+          "the shadow strength reads from the light");
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightShadowBias, noProvider,
+                                 value) && NearlyEqual(value, 0.02F),
+          "the shadow bias reads from the light");
+
+    // Writes clamp to the documented ranges and say when they did.
+    bool clamped = false;
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  1.0e9F, noProvider, &clamped) && clamped &&
+              NearlyEqual(settings.intensity, 16.0F),
+          "intensity clamps at 16");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  -5.0F, noProvider, &clamped) && clamped &&
+              NearlyEqual(settings.intensity, 0.0F),
+          "intensity clamps at 0");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightColorG, eg::ModifyOp::Set,
+                                  2.0F, noProvider) && NearlyEqual(settings.color.y, 1.0F),
+          "a color channel clamps at 1");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightShadowBias, eg::ModifyOp::Set,
+                                  1.0F, noProvider) && NearlyEqual(settings.shadowBias, 0.1F),
+          "the shadow bias clamps at 0.1");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  3.0F, noProvider, &clamped) && !clamped,
+          "an in-range write is not reported as clamped");
+
+    // Modifications combine with the current value.
+    settings.intensity = 2.0F;
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Add,
+                                  3.0F, noProvider) && NearlyEqual(settings.intensity, 5.0F),
+          "add modifies the intensity");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity,
+                                  eg::ModifyOp::Multiply, 2.0F, noProvider) &&
+              NearlyEqual(settings.intensity, 10.0F),
+          "multiply modifies the intensity");
+
+    // Invalid results leave the value unchanged.
+    const float before = settings.intensity;
+    Check(!eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity,
+                                   eg::ModifyOp::Divide, 0.0F, noProvider),
+          "dividing a light value by zero is refused");
+    Check(!eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                   std::numeric_limits<float>::quiet_NaN(), noProvider),
+          "a NaN light write is refused");
+    Check(NearlyEqual(settings.intensity, before), "refused light writes leave the value");
+
+    // Non-light objects never see the unused light member.
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    Check(!eg::ReadObjectProperty(cube, eg::ObjectProperty::LightIntensity, noProvider, value),
+          "a cube has no light intensity");
+    Check(!eg::WriteObjectProperty(cube, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                   1.0F, noProvider),
+          "a cube cannot write a light intensity");
+
+    // An event writes the light and another event's expression reads it.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Action* setIntensity = sheet.AddAction(event->id);
+        setIntensity->kind = eg::ActionKind::ObjectNumber;
+        setIntensity->objectId = lightId;
+        setIntensity->property = eg::ObjectProperty::LightIntensity;
+        setIntensity->modify = eg::ModifyOp::Set;
+        setIntensity->args = {"4"};
+        eg::Event* reader = sheet.AddEvent();
+        eg::Condition* readBack = sheet.AddCondition(reader->id);
+        readBack->kind = eg::ConditionKind::ObjectNumber;
+        readBack->objectId = cubeId;
+        readBack->property = eg::ObjectProperty::PositionX;
+        readBack->compare = eg::CompareOp::Less;
+        readBack->value = "obj(" + std::to_string(lightId) + ").LightIntensity";
+        eg::Action* fire = sheet.AddAction(reader->id);
+        fire->kind = eg::ActionKind::ObjectNumber;
+        fire->objectId = cubeId;
+        fire->property = eg::ObjectProperty::PositionX;
+        fire->modify = eg::ModifyOp::Set;
+        fire->args = {"7"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(lightId)->directionalLight.intensity, 4.0F),
+              "an event writes the light intensity");
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 7.0F),
+              "an expression reads the light intensity");
+    }
+
+    // The row survives save/load.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectNumber;
+        condition->objectId = lightId;
+        condition->property = eg::ObjectProperty::LightShadowBias;
+        condition->compare = eg::CompareOp::Less;
+        condition->value = "0.05";
+        condition->key = eg::KeyCode::W; // existing sheet validation rule
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "a light row serializes: " + error);
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "a light row loads: " + error);
+        Check(loaded.Events() == scene.Events(), "the light row round trips");
+    }
+
+    // Stop restores the edit scene.
+    {
+        eg::Scene edit;
+        const std::uint64_t lightId = edit.AddDirectionalLight();
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* action = edit.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = lightId;
+        action->property = eg::ObjectProperty::LightIntensity;
+        action->modify = eg::ModifyOp::Set;
+        action->args = {"9"};
+        const float editValue = edit.FindObject(lightId)->directionalLight.intensity;
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(NearlyEqual(session.RuntimeScene()->FindObject(lightId)->directionalLight.intensity,
+                          9.0F),
+              "the runtime scene applies the light action");
+        session.Stop();
+        Check(NearlyEqual(edit.FindObject(lightId)->directionalLight.intensity, editValue),
+              "Stop keeps the edit light unchanged");
+    }
+}
+
 void TestInputLatch()
 {
     for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
@@ -5040,6 +5201,7 @@ int main()
     TestMouseExpressions();
     TestExpressionNames();
     TestObjectMetrics();
+    TestDirectionalLightEvents();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

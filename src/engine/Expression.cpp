@@ -148,6 +148,12 @@ constexpr std::array kExpressionProperties{
     PropertyName{"Pitch", ObjectProperty::RotationX},
     PropertyName{"Yaw", ObjectProperty::RotationY},
     PropertyName{"Roll", ObjectProperty::RotationZ},
+    PropertyName{"LightIntensity", ObjectProperty::LightIntensity},
+    PropertyName{"LightColorR", ObjectProperty::LightColorR},
+    PropertyName{"LightColorG", ObjectProperty::LightColorG},
+    PropertyName{"LightColorB", ObjectProperty::LightColorB},
+    PropertyName{"LightShadowStrength", ObjectProperty::LightShadowStrength},
+    PropertyName{"LightShadowBias", ObjectProperty::LightShadowBias},
 };
 
 std::optional<ObjectProperty> PropertyFromName(const std::string_view name)

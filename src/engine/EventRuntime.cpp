@@ -61,6 +61,9 @@ bool ReadObjectValue(TickContext& context, const std::uint32_t index,
     if (index == kNoObjectIndex || index >= context.scene->Objects().size())
         return false;
     const SceneObject& object = context.scene->Objects()[index];
+    // Light numbers never need the object bounds (a light has none).
+    if (IsLightProperty(property))
+        return ReadObjectProperty(object, property, context.bounds, result);
     const DerivedObject& derived = context.derived->Get(index, object, context.bounds);
     switch (property) {
     case ObjectProperty::CenterX: result = derived.center.x; return derived.valid;
@@ -2084,8 +2087,9 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
+        bool clamped = false;
         if (!WriteObjectProperty(object, action.property, action.modify, value,
-                                 context.bounds)) {
+                                 context.bounds, &clamped)) {
             if (action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon))
                 skip(EventLogKind::DivideByZero);
             else if (!std::isfinite(value))
@@ -2104,7 +2108,11 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                 skip(EventLogKind::UnsupportedWrite);
             return;
         }
-        invalidate();
+        if (clamped)
+            ++m_stats.clampedWrites;
+        // Light numbers do not move the object: the derived bounds stay valid.
+        if (!IsLightProperty(action.property))
+            invalidate();
         break;
     }
     case ActionOp::SetPosition: {

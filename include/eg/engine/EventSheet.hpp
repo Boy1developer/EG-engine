@@ -63,6 +63,15 @@ enum class ObjectProperty : std::uint8_t {
     Opacity,      // effective opacity, 0..1 (read only)
     AlphaCutoff,  // material alpha cutoff, 0..1 (read only)
     Transmission, // material transmission, 0..1 (read only)
+    // Directional light numbers: intensity 0..16, color channels and shadow
+    // strength 0..1, shadow bias 0..0.1. They read and write the light, never
+    // the object bounds.
+    LightIntensity,
+    LightColorR,
+    LightColorG,
+    LightColorB,
+    LightShadowStrength,
+    LightShadowBias,
     Count,
 };
 

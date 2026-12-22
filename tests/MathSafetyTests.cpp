@@ -773,6 +773,54 @@ void TestRuntimeWriteDomains()
     }
 }
 
+void TestLightPropertyDomains()
+{
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    eg::DirectionalLight& settings = light.directionalLight;
+
+    // The clamping ranges are the ones the expression analysis sees.
+    Check(eg::PropertyRange(eg::ObjectProperty::LightIntensity).lo == 0.0F &&
+              eg::PropertyRange(eg::ObjectProperty::LightIntensity).hi == 16.0F,
+          "the intensity range is [0, 16]");
+    Check(eg::PropertyRange(eg::ObjectProperty::LightShadowBias).hi == 0.1F,
+          "the shadow bias range ends at 0.1");
+
+    bool clamped = false;
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  100.0F, {}, &clamped) && clamped &&
+              settings.intensity == 16.0F,
+          "an out-of-range intensity is clamped, never written raw");
+    settings.shadowBias = 0.05F;
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightShadowBias, eg::ModifyOp::Add,
+                                  1.0F, {}, &clamped) && clamped &&
+              NearlyEqual(settings.shadowBias, 0.1F),
+          "an out-of-range shadow bias add is clamped");
+
+    // A non-finite value or an invalid operation is refused, not clamped.
+    const float before = settings.intensity;
+    Check(!eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                   kNaN, {}),
+          "NaN light writes are refused");
+    Check(!eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity,
+                                   eg::ModifyOp::Divide, 0.0F, {}),
+          "light divides by zero are refused");
+    Check(settings.intensity == before, "refused light writes leave the value unchanged");
+
+    // A comparison that the range makes impossible is flagged.
+    eg::Scene scene;
+    eg::Condition condition;
+    condition.kind = eg::ConditionKind::ObjectNumber;
+    condition.property = eg::ObjectProperty::LightIntensity;
+    condition.compare = eg::CompareOp::Equal;
+    condition.value = "20";
+    Check(!eg::AnalyzeCondition(scene, condition).empty(),
+          "an intensity equal to 20 is flagged");
+    condition.value = "8";
+    Check(eg::AnalyzeCondition(scene, condition).empty(),
+          "a possible intensity is quiet");
+}
+
 void TestRowAnalysis()
 {
     eg::Scene scene;
@@ -1243,6 +1291,7 @@ int main()
     TestDroppedRowIsReported();
     TestObjectWriteDomains();
     TestRuntimeWriteDomains();
+    TestLightPropertyDomains();
     TestNoFastMath();
     TestFuzz();
     TestSoak();

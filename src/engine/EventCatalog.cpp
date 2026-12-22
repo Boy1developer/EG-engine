@@ -37,7 +37,9 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ObjectProperty::
         "bounds_left", "bounds_right", "bounds_bottom", "bounds_top", "bounds_back",
         "bounds_front", "bounds_center_x", "bounds_center_y", "bounds_center_z",
         "width", "height", "depth", "scale", "scale_x", "scale_y", "scale_z",
-        "rotation_x", "rotation_y", "rotation_z", "opacity", "alpha_cutoff", "transmission"};
+        "rotation_x", "rotation_y", "rotation_z", "opacity", "alpha_cutoff", "transmission",
+        "light_intensity", "light_color_r", "light_color_g", "light_color_b",
+        "light_shadow_strength", "light_shadow_bias"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::Count)>
     kConditionKindNames{"any_key_pressed", "any_key_released", "key_just_pressed",
                         "key_pressed", "key_released", "object_number", "object_distance",
@@ -207,6 +209,8 @@ std::string_view ObjectPropertyLabel(const ObjectProperty property)
         "Rotation on X axis (pitch)", "Rotation on Y axis (yaw)",
         "Rotation on Z axis (roll)",
         "Opacity", "Alpha cutoff", "Transmission",
+        "Light intensity", "Light color R", "Light color G", "Light color B",
+        "Light shadow strength", "Light shadow bias",
     });
     static_assert(labels.size() == static_cast<std::size_t>(ObjectProperty::Count));
     return NameOf(property, labels);

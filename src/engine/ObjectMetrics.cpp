@@ -3,6 +3,7 @@
 #include <eg/engine/AngleMath.hpp>
 #include <eg/engine/EventNumeric.hpp>
 #include <eg/engine/MaterialQuery.hpp>
+#include <eg/engine/ValueRange.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -133,9 +134,38 @@ bool WorldBounds(const SceneObject& object, const BoundsProvider& provider, Deri
     return true;
 }
 
+bool IsLightProperty(const ObjectProperty property)
+{
+    switch (property) {
+    case ObjectProperty::LightIntensity:
+    case ObjectProperty::LightColorR:
+    case ObjectProperty::LightColorG:
+    case ObjectProperty::LightColorB:
+    case ObjectProperty::LightShadowStrength:
+    case ObjectProperty::LightShadowBias: return true;
+    default: return false;
+    }
+}
+
 bool ReadObjectProperty(const SceneObject& object, const ObjectProperty property,
                         const BoundsProvider& provider, float& result)
 {
+    if (IsLightProperty(property)) {
+        // A non-light object has no light values: fail instead of returning
+        // the defaults of its unused light member.
+        if (object.type != ObjectType::DirectionalLight)
+            return false;
+        const DirectionalLight& light = object.directionalLight;
+        switch (property) {
+        case ObjectProperty::LightIntensity: result = light.intensity; return true;
+        case ObjectProperty::LightColorR: result = light.color.x; return true;
+        case ObjectProperty::LightColorG: result = light.color.y; return true;
+        case ObjectProperty::LightColorB: result = light.color.z; return true;
+        case ObjectProperty::LightShadowStrength: result = light.shadowStrength; return true;
+        case ObjectProperty::LightShadowBias: result = light.shadowBias; return true;
+        default: return false;
+        }
+    }
     const Transform& transform = object.transform;
     switch (property) {
     case ObjectProperty::PositionX: result = transform.position.x; return true;
@@ -194,8 +224,33 @@ bool ReadObjectProperty(const SceneObject& object, const ObjectProperty property
 
 bool WriteObjectProperty(SceneObject& object, const ObjectProperty property,
                          const ModifyOp modify, const float value,
-                         const BoundsProvider& provider)
+                         const BoundsProvider& provider, bool* clamped)
 {
+    if (IsLightProperty(property)) {
+        if (object.type != ObjectType::DirectionalLight)
+            return false;
+        DirectionalLight& light = object.directionalLight;
+        float* field = nullptr;
+        switch (property) {
+        case ObjectProperty::LightIntensity: field = &light.intensity; break;
+        case ObjectProperty::LightColorR: field = &light.color.x; break;
+        case ObjectProperty::LightColorG: field = &light.color.y; break;
+        case ObjectProperty::LightColorB: field = &light.color.z; break;
+        case ObjectProperty::LightShadowStrength: field = &light.shadowStrength; break;
+        case ObjectProperty::LightShadowBias: field = &light.shadowBias; break;
+        default: return false;
+        }
+        const float target = ApplyModify(*field, modify, value);
+        if (!std::isfinite(target))
+            return false;
+        const ValueRange range = PropertyRange(property);
+        const float bounded = SafeClamp(target, range.lo, range.hi);
+        if (!std::isfinite(bounded))
+            return false;
+        if (clamped != nullptr)
+            *clamped = bounded != target;
+        return CheckedWrite(*field, bounded);
+    }
     Transform& transform = object.transform;
     switch (property) {
     case ObjectProperty::Opacity:
