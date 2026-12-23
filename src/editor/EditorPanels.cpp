@@ -1855,10 +1855,10 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
     if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Z)) {
         if (io.KeyShift) m_history.Redo(scene);
         else m_history.Undo(scene);
-        m_eventSheetPanel.Reset();
+        m_eventSheetPanel.RefreshAfterHistory(scene.Events());
     } else if (shortcutAllowed && command && ImGui::IsKeyPressed(ImGuiKey_Y)) {
         m_history.Redo(scene);
-        m_eventSheetPanel.Reset();
+        m_eventSheetPanel.RefreshAfterHistory(scene.Events());
     }
     if (scene.FindObject(m_selectedObjectId) == nullptr) {
         m_selectedObjectId = 0;
@@ -2622,10 +2622,15 @@ void EditorPanels::DrawEventSheet(Scene& scene)
         EventSheetPanelContext context;
         context.readOnly = readOnly;
         context.firedEvents = &m_eventRuntime.FiredEvents();
+        context.sceneOrigin = m_hasProject
+            ? eg::PathToUtf8(m_project.rootPath) + "|" + CurrentSceneName()
+            : "unsaved:" + CurrentSceneName();
         if (m_pendingEventTexturePath)
             context.browsedTexturePath = &*m_pendingEventTexturePath;
         const EventSheetPanelOutput output = m_eventSheetPanel.Draw(scene, context);
         m_pendingEventTexturePath.reset();
+        if (!output.statusMessage.empty())
+            SetStatus(output.statusMessage);
         if (output.textureBrowseRequested)
             QueueFileDialog(FileDialogPurpose::EventTexturePath);
         if (output.changed)

@@ -5,6 +5,7 @@
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/MathKernel.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/ValueRange.hpp>
 
@@ -321,6 +322,11 @@ std::vector<RowDiagnostic> AnalyzeAction(const Scene& scene, const Action& actio
             argument(0, value) && std::abs(value) > kMaximumTransformValue) {
             Add(diagnostics, RowDiagnosticSeverity::Error,
                 "Position values are limited to ±10,000,000.");
+        }
+        if (IsLightProperty(action.property) && action.modify == ModifyOp::Set &&
+            argument(0, value) && !PropertyRange(action.property).Contains(value)) {
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                "The light value is clamped to its allowed range.");
         }
         break;
     }

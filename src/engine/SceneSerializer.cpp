@@ -4,6 +4,9 @@
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
 
+#include "EventRowJson.hpp"
+#include "JsonText.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -32,313 +35,27 @@
 namespace eg {
 namespace {
 
+// The JSON document parser and the generic JSON helpers live in JsonText.hpp
+// so the event clipboard parses with the same implementation.
+using json::Find;
+using json::JsonParser;
+using json::JsonValue;
+using json::ReadId;
+using json::ReadOptionalBool;
+using json::ReadOptionalInt;
+using json::ReadString;
+using json::SetError;
+using json::WriteEscaped;
+
+// v13: adds the directional light numbers and the light condition/action
+//      kinds to event rows.
+// v12: adds the optional event "depth" (sub-events).
 // v11: adds the optional mouse fields to event sheet rows ("button").
 // v10: adds the optional "eventSheet" key (per-scene visual logic).
 // v9: stored asset paths are relative to the project root. The loader keeps
 // reading v1-v8, whose paths stay relative to the scene file as before.
-constexpr std::uint64_t kSceneFormatVersion = 11;
+constexpr std::uint64_t kSceneFormatVersion = 13;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
-
-struct JsonValue {
-    using Array = std::vector<JsonValue>;
-    using Object = std::map<std::string, JsonValue, std::less<>>;
-    std::variant<std::nullptr_t, bool, double, std::string, Array, Object> value;
-};
-
-class JsonParser {
-public:
-    explicit JsonParser(const std::string_view input) : m_input(input) {}
-
-    bool Parse(JsonValue& result, std::string& error)
-    {
-        SkipWhitespace();
-        if (!ParseValue(result, 0)) {
-            error = m_error;
-            return false;
-        }
-        SkipWhitespace();
-        if (m_position != m_input.size()) {
-            Fail("Unexpected characters after the JSON document");
-            error = m_error;
-            return false;
-        }
-        return true;
-    }
-
-private:
-    void SkipWhitespace()
-    {
-        while (m_position < m_input.size()) {
-            const char c = m_input[m_position];
-            if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
-                break;
-            ++m_position;
-        }
-    }
-
-    bool Fail(const char* message)
-    {
-        if (m_error.empty()) {
-            m_error = message;
-            m_error += " at byte ";
-            m_error += std::to_string(m_position);
-        }
-        return false;
-    }
-
-    bool Consume(const char expected)
-    {
-        if (m_position >= m_input.size() || m_input[m_position] != expected)
-            return Fail("Unexpected character");
-        ++m_position;
-        return true;
-    }
-
-    bool ParseValue(JsonValue& result, const unsigned depth)
-    {
-        if (depth > 64)
-            return Fail("JSON nesting exceeds the supported limit");
-        SkipWhitespace();
-        if (m_position >= m_input.size())
-            return Fail("Unexpected end of JSON input");
-        switch (m_input[m_position]) {
-        case '{': return ParseObject(result, depth + 1);
-        case '[': return ParseArray(result, depth + 1);
-        case '"': {
-            std::string value;
-            if (!ParseString(value)) return false;
-            result.value = std::move(value);
-            return true;
-        }
-        case 't': return ParseLiteral("true", JsonValue{true}, result);
-        case 'f': return ParseLiteral("false", JsonValue{false}, result);
-        case 'n': return ParseLiteral("null", JsonValue{nullptr}, result);
-        default: return ParseNumber(result);
-        }
-    }
-
-    bool ParseLiteral(const std::string_view literal, JsonValue value, JsonValue& result)
-    {
-        if (m_input.substr(m_position, literal.size()) != literal)
-            return Fail("Invalid JSON literal");
-        m_position += literal.size();
-        result = std::move(value);
-        return true;
-    }
-
-    static void AppendUtf8(std::string& output, const std::uint32_t codepoint)
-    {
-        if (codepoint <= 0x7fU) {
-            output.push_back(static_cast<char>(codepoint));
-        } else if (codepoint <= 0x7ffU) {
-            output.push_back(static_cast<char>(0xc0U | (codepoint >> 6U)));
-            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
-        } else if (codepoint <= 0xffffU) {
-            output.push_back(static_cast<char>(0xe0U | (codepoint >> 12U)));
-            output.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3fU)));
-            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
-        } else {
-            output.push_back(static_cast<char>(0xf0U | (codepoint >> 18U)));
-            output.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3fU)));
-            output.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3fU)));
-            output.push_back(static_cast<char>(0x80U | (codepoint & 0x3fU)));
-        }
-    }
-
-    bool ParseHex4(std::uint32_t& value)
-    {
-        value = 0;
-        if (m_input.size() - m_position < 4)
-            return Fail("Incomplete Unicode escape");
-        for (unsigned i = 0; i < 4; ++i) {
-            const char c = m_input[m_position++];
-            unsigned digit = 0;
-            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
-            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A' + 10);
-            else return Fail("Invalid Unicode escape");
-            value = (value << 4U) | digit;
-        }
-        return true;
-    }
-
-    bool ParseString(std::string& result)
-    {
-        if (!Consume('"')) return false;
-        while (m_position < m_input.size()) {
-            const unsigned char c = static_cast<unsigned char>(m_input[m_position++]);
-            if (c == '"') return true;
-            if (c < 0x20U) return Fail("Unescaped control character in JSON string");
-            if (c != '\\') {
-                result.push_back(static_cast<char>(c));
-                continue;
-            }
-            if (m_position >= m_input.size()) return Fail("Incomplete JSON escape");
-            const char escaped = m_input[m_position++];
-            switch (escaped) {
-            case '"': result.push_back('"'); break;
-            case '\\': result.push_back('\\'); break;
-            case '/': result.push_back('/'); break;
-            case 'b': result.push_back('\b'); break;
-            case 'f': result.push_back('\f'); break;
-            case 'n': result.push_back('\n'); break;
-            case 'r': result.push_back('\r'); break;
-            case 't': result.push_back('\t'); break;
-            case 'u': {
-                std::uint32_t codepoint = 0;
-                if (!ParseHex4(codepoint)) return false;
-                if (codepoint >= 0xd800U && codepoint <= 0xdbffU) {
-                    if (m_input.size() - m_position < 6 || m_input[m_position] != '\\' ||
-                        m_input[m_position + 1] != 'u')
-                        return Fail("Missing low surrogate in Unicode escape");
-                    m_position += 2;
-                    std::uint32_t low = 0;
-                    if (!ParseHex4(low)) return false;
-                    if (low < 0xdc00U || low > 0xdfffU)
-                        return Fail("Invalid low surrogate in Unicode escape");
-                    codepoint = 0x10000U + ((codepoint - 0xd800U) << 10U) + (low - 0xdc00U);
-                } else if (codepoint >= 0xdc00U && codepoint <= 0xdfffU) {
-                    return Fail("Unexpected low surrogate in Unicode escape");
-                }
-                AppendUtf8(result, codepoint);
-                break;
-            }
-            default: return Fail("Invalid JSON string escape");
-            }
-        }
-        return Fail("Unterminated JSON string");
-    }
-
-    bool ParseNumber(JsonValue& result)
-    {
-        const std::size_t start = m_position;
-        if (m_position < m_input.size() && m_input[m_position] == '-') ++m_position;
-        if (m_position >= m_input.size()) return Fail("Incomplete JSON number");
-        if (m_input[m_position] == '0') {
-            ++m_position;
-        } else if (m_input[m_position] >= '1' && m_input[m_position] <= '9') {
-            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
-                   m_input[m_position] <= '9') ++m_position;
-        } else {
-            return Fail("Invalid JSON number");
-        }
-        if (m_position < m_input.size() && m_input[m_position] == '.') {
-            ++m_position;
-            const std::size_t fractionStart = m_position;
-            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
-                   m_input[m_position] <= '9') ++m_position;
-            if (fractionStart == m_position) return Fail("Invalid JSON fraction");
-        }
-        if (m_position < m_input.size() && (m_input[m_position] == 'e' || m_input[m_position] == 'E')) {
-            ++m_position;
-            if (m_position < m_input.size() && (m_input[m_position] == '+' || m_input[m_position] == '-'))
-                ++m_position;
-            const std::size_t exponentStart = m_position;
-            while (m_position < m_input.size() && m_input[m_position] >= '0' &&
-                   m_input[m_position] <= '9') ++m_position;
-            if (exponentStart == m_position) return Fail("Invalid JSON exponent");
-        }
-        std::string token(m_input.substr(start, m_position - start));
-        char* end = nullptr;
-        const double value = std::strtod(token.c_str(), &end);
-        if (end != token.c_str() + token.size() || !std::isfinite(value))
-            return Fail("JSON number is not finite or representable");
-        result.value = value;
-        return true;
-    }
-
-    bool ParseArray(JsonValue& result, const unsigned depth)
-    {
-        ++m_position;
-        JsonValue::Array array;
-        SkipWhitespace();
-        if (m_position < m_input.size() && m_input[m_position] == ']') {
-            ++m_position;
-            result.value = std::move(array);
-            return true;
-        }
-        for (;;) {
-            JsonValue item;
-            if (!ParseValue(item, depth)) return false;
-            array.push_back(std::move(item));
-            SkipWhitespace();
-            if (m_position >= m_input.size()) return Fail("Unterminated JSON array");
-            if (m_input[m_position] == ']') {
-                ++m_position;
-                result.value = std::move(array);
-                return true;
-            }
-            if (m_input[m_position++] != ',') return Fail("Expected comma in JSON array");
-        }
-    }
-
-    bool ParseObject(JsonValue& result, const unsigned depth)
-    {
-        ++m_position;
-        JsonValue::Object object;
-        SkipWhitespace();
-        if (m_position < m_input.size() && m_input[m_position] == '}') {
-            ++m_position;
-            result.value = std::move(object);
-            return true;
-        }
-        for (;;) {
-            SkipWhitespace();
-            if (m_position >= m_input.size() || m_input[m_position] != '"')
-                return Fail("Expected string key in JSON object");
-            std::string key;
-            if (!ParseString(key)) return false;
-            SkipWhitespace();
-            if (m_position >= m_input.size() || m_input[m_position++] != ':')
-                return Fail("Expected colon after JSON object key");
-            JsonValue item;
-            if (!ParseValue(item, depth)) return false;
-            if (!object.emplace(std::move(key), std::move(item)).second)
-                return Fail("Duplicate key in JSON object");
-            SkipWhitespace();
-            if (m_position >= m_input.size()) return Fail("Unterminated JSON object");
-            if (m_input[m_position] == '}') {
-                ++m_position;
-                result.value = std::move(object);
-                return true;
-            }
-            if (m_input[m_position++] != ',') return Fail("Expected comma in JSON object");
-        }
-    }
-
-    std::string_view m_input;
-    std::size_t m_position = 0;
-    std::string m_error;
-};
-
-void SetError(std::string* error, std::string message)
-{
-    if (error != nullptr) *error = std::move(message);
-}
-
-void WriteEscaped(std::ostream& stream, const std::string& value)
-{
-    constexpr char digits[] = "0123456789abcdef";
-    stream.put('"');
-    for (const unsigned char c : value) {
-        switch (c) {
-        case '"': stream << "\\\""; break;
-        case '\\': stream << "\\\\"; break;
-        case '\b': stream << "\\b"; break;
-        case '\f': stream << "\\f"; break;
-        case '\n': stream << "\\n"; break;
-        case '\r': stream << "\\r"; break;
-        case '\t': stream << "\\t"; break;
-        default:
-            if (c < 0x20U) {
-                stream << "\\u00" << digits[c >> 4U] << digits[c & 0x0fU];
-            } else {
-                stream.put(static_cast<char>(c));
-            }
-        }
-    }
-    stream.put('"');
-}
 
 bool WriteFloat(std::ostream& stream, const float value)
 {
@@ -359,8 +76,6 @@ bool WriteVec3(std::ostream& stream, const Vec3& value)
     return static_cast<bool>(stream);
 }
 
-const JsonValue* Find(const JsonValue::Object& object, std::string_view key);
-
 bool ReadFloat(const JsonValue::Object& object, const std::string_view key, float& result,
                const float minimum, const float maximum)
 {
@@ -373,23 +88,6 @@ bool ReadFloat(const JsonValue::Object& object, const std::string_view key, floa
     result = static_cast<float>(*number);
     return std::isfinite(result);
 }
-
-const JsonValue* Find(const JsonValue::Object& object, const std::string_view key)
-{
-    const auto it = object.find(key);
-    return it == object.end() ? nullptr : &it->second;
-}
-
-bool ReadString(const JsonValue::Object& object, const std::string_view key, std::string& result)
-{
-    const JsonValue* value = Find(object, key);
-    if (value == nullptr) return false;
-    const auto* text = std::get_if<std::string>(&value->value);
-    if (text == nullptr) return false;
-    result = *text;
-    return true;
-}
-
 bool ReadOptionalString(const JsonValue::Object& object, const std::string_view key,
                         std::string& result)
 {
@@ -428,31 +126,6 @@ bool ReadOptionalFloat(const JsonValue::Object& object, const std::string_view k
     if (Find(object, key) == nullptr) return true;
     return ReadFloat(object, key, result, minimum, maximum);
 }
-
-bool ReadOptionalBool(const JsonValue::Object& object, const std::string_view key,
-                      bool& result)
-{
-    const JsonValue* value = Find(object, key);
-    if (value == nullptr) return true;
-    const auto* boolean = std::get_if<bool>(&value->value);
-    if (boolean == nullptr) return false;
-    result = *boolean;
-    return true;
-}
-
-bool ReadOptionalInt(const JsonValue::Object& object, const std::string_view key,
-                     int& result, const int minimum, const int maximum)
-{
-    const JsonValue* value = Find(object, key);
-    if (value == nullptr) return true;
-    const auto* number = std::get_if<double>(&value->value);
-    if (number == nullptr || !std::isfinite(*number) || *number < minimum ||
-        *number > maximum || *number != std::floor(*number))
-        return false;
-    result = static_cast<int>(*number);
-    return true;
-}
-
 bool ReadOptionalVec3(const JsonValue::Object& object, const std::string_view key,
                       Vec3& result)
 {
@@ -695,286 +368,6 @@ bool ReadHemisphereLight(const JsonValue& value, HemisphereLight& result)
     return true;
 }
 
-// --- Event sheet document (v10) ---
-
-// Event sheet ids are JSON numbers, so they must stay exactly representable.
-constexpr double kMaximumExactJsonInteger = 9007199254740992.0; // 2^53
-
-bool ReadEventSheetId(const JsonValue::Object& object, const std::string_view key,
-                      std::uint64_t& result, const bool required)
-{
-    const JsonValue* value = Find(object, key);
-    if (value == nullptr)
-        return !required;
-    const auto* number = std::get_if<double>(&value->value);
-    if (number == nullptr || !std::isfinite(*number) || *number < 0.0 ||
-        *number > kMaximumExactJsonInteger || *number != std::floor(*number))
-        return false;
-    result = static_cast<std::uint64_t>(*number);
-    return true;
-}
-
-template <typename Enum, typename FromString>
-bool ReadEventSheetEnum(const JsonValue::Object& object, const std::string_view key,
-                        Enum& result, FromString fromString, const char* what,
-                        const bool required, std::string* error)
-{
-    const JsonValue* value = Find(object, key);
-    if (value == nullptr) {
-        if (!required)
-            return true;
-        SetError(error, std::string("Event sheet is missing its ") + what + ".");
-        return false;
-    }
-    const auto* text = std::get_if<std::string>(&value->value);
-    if (text == nullptr) {
-        SetError(error, std::string("Event sheet ") + what + " must be a string.");
-        return false;
-    }
-    const auto parsed = fromString(*text);
-    if (!parsed) {
-        SetError(error, std::string("Unknown event sheet ") + what + " '" + *text + "'.");
-        return false;
-    }
-    result = *parsed;
-    return true;
-}
-
-bool ReadCondition(const JsonValue& value, Condition& result, std::string* error)
-{
-    const auto* object = std::get_if<JsonValue::Object>(&value.value);
-    if (object == nullptr) {
-        SetError(error, "Event sheet condition must be an object.");
-        return false;
-    }
-    if (!ReadEventSheetId(*object, "id", result.id, true) || result.id == 0) {
-        SetError(error, "Event sheet condition has an invalid id.");
-        return false;
-    }
-    if (!ReadEventSheetEnum(*object, "type", result.kind, ConditionKindFromString,
-                            "condition type", true, error))
-        return false;
-    if (!ReadOptionalBool(*object, "negate", result.negate) ||
-        !ReadEventSheetId(*object, "object", result.objectId, false) ||
-        !ReadEventSheetId(*object, "other", result.otherObjectId, false)) {
-        SetError(error, "Event sheet condition has an invalid field.");
-        return false;
-    }
-    if (!ReadEventSheetEnum(*object, "property", result.property, ObjectPropertyFromString,
-                            "property", false, error) ||
-        !ReadEventSheetEnum(*object, "key", result.key, KeyCodeFromString, "key", false,
-                            error) ||
-        !ReadEventSheetEnum(*object, "button", result.button, MouseButtonFromString,
-                            "mouse button", false, error) ||
-        !ReadEventSheetEnum(*object, "op", result.compare, CompareOpFromString,
-                            "compare operator", false, error))
-        return false;
-    int axis = result.axis;
-    if (!ReadOptionalInt(*object, "axis", axis, 0, 2)) {
-        SetError(error, "Event sheet condition has an invalid axis.");
-        return false;
-    }
-    result.axis = static_cast<std::uint8_t>(axis);
-    int mode = result.mode;
-    if (!ReadOptionalInt(*object, "mode", mode, 0, 3)) {
-        SetError(error, "Event sheet condition has an invalid mode.");
-        return false;
-    }
-    result.mode = static_cast<std::uint8_t>(mode);
-    if (const JsonValue* propertyValue = Find(*object, "materialProperty")) {
-        const auto* propertyText = std::get_if<std::string>(&propertyValue->value);
-        if (propertyText == nullptr) {
-            SetError(error, "Event sheet material property must be a string.");
-            return false;
-        }
-        result.materialProperty = MaterialPropertyIndex(*propertyText);
-        if (result.materialProperty == 0) {
-            SetError(error, "Unknown event sheet material property '" + *propertyText + "'.");
-            return false;
-        }
-    }
-    int slot = result.slot;
-    if (!ReadOptionalInt(*object, "slot", slot, 0, 255)) {
-        SetError(error, "Event sheet condition has an invalid material slot.");
-        return false;
-    }
-    result.slot = static_cast<std::uint8_t>(slot);
-    if (Find(*object, "text") != nullptr && !ReadString(*object, "text", result.text)) {
-        SetError(error, "Event sheet condition text must be a string.");
-        return false;
-    }
-    if (Find(*object, "value") != nullptr && !ReadString(*object, "value", result.value)) {
-        SetError(error, "Event sheet condition value must be a string.");
-        return false;
-    }
-    return true;
-}
-
-bool ReadAction(const JsonValue& value, Action& result, std::string* error)
-{
-    const auto* object = std::get_if<JsonValue::Object>(&value.value);
-    if (object == nullptr) {
-        SetError(error, "Event sheet action must be an object.");
-        return false;
-    }
-    if (!ReadEventSheetId(*object, "id", result.id, true) || result.id == 0) {
-        SetError(error, "Event sheet action has an invalid id.");
-        return false;
-    }
-    if (!ReadEventSheetEnum(*object, "type", result.kind, ActionKindFromString,
-                            "action type", true, error))
-        return false;
-    if (!ReadEventSheetId(*object, "object", result.objectId, false) ||
-        !ReadEventSheetId(*object, "other", result.otherObjectId, false)) {
-        SetError(error, "Event sheet action has an invalid object reference.");
-        return false;
-    }
-    if (!ReadEventSheetEnum(*object, "property", result.property, ObjectPropertyFromString,
-                            "property", false, error) ||
-        !ReadEventSheetEnum(*object, "modify", result.modify, ModifyOpFromString,
-                            "modification operator", false, error))
-        return false;
-    int axis = result.localAxis;
-    if (!ReadOptionalInt(*object, "axis", axis, 0, 2)) {
-        SetError(error, "Event sheet action has an invalid local axis.");
-        return false;
-    }
-    result.localAxis = static_cast<std::uint8_t>(axis);
-    if (const JsonValue* argsValue = Find(*object, "args")) {
-        const auto* args = std::get_if<JsonValue::Array>(&argsValue->value);
-        if (args == nullptr || args->size() > EventSheet::MaxArgsPerAction) {
-            SetError(error, "Event sheet action has an invalid argument list.");
-            return false;
-        }
-        for (const JsonValue& argument : *args) {
-            const auto* text = std::get_if<std::string>(&argument.value);
-            if (text == nullptr) {
-                SetError(error, "Event sheet action arguments must be strings.");
-                return false;
-            }
-            result.args.push_back(*text);
-        }
-    }
-    int mode = result.mode;
-    if (!ReadOptionalInt(*object, "mode", mode, 0, 255)) {
-        SetError(error, "Event sheet action has an invalid mode.");
-        return false;
-    }
-    result.mode = static_cast<std::uint8_t>(mode);
-    if (const JsonValue* propertyValue = Find(*object, "materialProperty")) {
-        const auto* propertyText = std::get_if<std::string>(&propertyValue->value);
-        if (propertyText == nullptr) {
-            SetError(error, "Event sheet material property must be a string.");
-            return false;
-        }
-        result.materialProperty = MaterialPropertyIndex(*propertyText);
-        if (result.materialProperty == 0) {
-            SetError(error, "Unknown event sheet material property '" + *propertyText + "'.");
-            return false;
-        }
-    }
-    int slot = result.slot;
-    if (!ReadOptionalInt(*object, "slot", slot, 0, 255)) {
-        SetError(error, "Event sheet action has an invalid material slot.");
-        return false;
-    }
-    result.slot = static_cast<std::uint8_t>(slot);
-    if (Find(*object, "text") != nullptr && !ReadString(*object, "text", result.text)) {
-        SetError(error, "Event sheet action text must be a string.");
-        return false;
-    }
-    return true;
-}
-
-bool ReadEvent(const JsonValue& value, Event& result, std::string* error)
-{
-    const auto* object = std::get_if<JsonValue::Object>(&value.value);
-    if (object == nullptr) {
-        SetError(error, "Event sheet event must be an object.");
-        return false;
-    }
-    if (!ReadEventSheetId(*object, "id", result.id, true) || result.id == 0) {
-        SetError(error, "Event sheet event has an invalid id.");
-        return false;
-    }
-    if (!ReadOptionalBool(*object, "enabled", result.enabled)) {
-        SetError(error, "Event sheet event has an invalid enabled flag.");
-        return false;
-    }
-    const JsonValue* conditionsValue = Find(*object, "conditions");
-    const auto* conditions = conditionsValue == nullptr ? nullptr
-        : std::get_if<JsonValue::Array>(&conditionsValue->value);
-    if (conditions != nullptr && conditions->size() > EventSheet::MaxConditionsPerEvent) {
-        SetError(error, "Event has too many conditions.");
-        return false;
-    }
-    if (conditionsValue != nullptr && conditions == nullptr) {
-        SetError(error, "Event sheet conditions must be an array.");
-        return false;
-    }
-    if (conditions != nullptr) {
-        result.conditions.reserve(conditions->size());
-        for (const JsonValue& conditionValue : *conditions) {
-            Condition condition;
-            if (!ReadCondition(conditionValue, condition, error))
-                return false;
-            result.conditions.push_back(std::move(condition));
-        }
-    }
-    const JsonValue* actionsValue = Find(*object, "actions");
-    const auto* actions = actionsValue == nullptr ? nullptr
-        : std::get_if<JsonValue::Array>(&actionsValue->value);
-    if (actions != nullptr && actions->size() > EventSheet::MaxActionsPerEvent) {
-        SetError(error, "Event has too many actions.");
-        return false;
-    }
-    if (actionsValue != nullptr && actions == nullptr) {
-        SetError(error, "Event sheet actions must be an array.");
-        return false;
-    }
-    if (actions != nullptr) {
-        result.actions.reserve(actions->size());
-        for (const JsonValue& actionValue : *actions) {
-            Action action;
-            if (!ReadAction(actionValue, action, error))
-                return false;
-            result.actions.push_back(std::move(action));
-        }
-    }
-    return true;
-}
-
-bool ReadEventSheet(const JsonValue& value, EventSheet& result, std::string* error)
-{
-    const auto* object = std::get_if<JsonValue::Object>(&value.value);
-    if (object == nullptr) {
-        SetError(error, "Scene eventSheet must be an object.");
-        return false;
-    }
-    if (!ReadEventSheetId(*object, "nextId", result.nextId, false)) {
-        SetError(error, "Event sheet has an invalid id counter.");
-        return false;
-    }
-    const JsonValue* eventsValue = Find(*object, "events");
-    const auto* events = eventsValue == nullptr ? nullptr
-        : std::get_if<JsonValue::Array>(&eventsValue->value);
-    if (events == nullptr) {
-        SetError(error, "Scene eventSheet is missing its events array.");
-        return false;
-    }
-    if (events->size() > EventSheet::MaxEvents) {
-        SetError(error, "Event sheet has too many events.");
-        return false;
-    }
-    result.events.reserve(events->size());
-    for (const JsonValue& eventValue : *events) {
-        Event event;
-        if (!ReadEvent(eventValue, event, error))
-            return false;
-        result.events.push_back(std::move(event));
-    }
-    return ValidateEventSheet(result, error);
-}
 
 } // namespace
 
@@ -1174,103 +567,6 @@ bool WriteSerializedObject(std::ostringstream& stream, const SceneObject& object
     return static_cast<bool>(stream);
 }
 
-void WriteCondition(std::ostringstream& stream, const Condition& condition)
-{
-    stream << "{\"id\": " << condition.id << ", \"type\": \"" << ToString(condition.kind)
-           << "\", \"negate\": " << (condition.negate ? "true" : "false")
-           << ", \"object\": " << condition.objectId;
-    if (condition.otherObjectId != 0)
-        stream << ", \"other\": " << condition.otherObjectId;
-    stream << ", \"property\": \"" << ToString(condition.property) << '"';
-    if (condition.key != KeyCode::None)
-        stream << ", \"key\": \"" << ToString(condition.key) << '"';
-    if (condition.button != MouseButton::None)
-        stream << ", \"button\": \"" << ToString(condition.button) << '"';
-    if (condition.axis != 0)
-        stream << ", \"axis\": " << static_cast<unsigned>(condition.axis);
-    if (condition.mode != 0)
-        stream << ", \"mode\": " << static_cast<unsigned>(condition.mode);
-    stream << ", \"op\": \"" << ToString(condition.compare) << '"';
-    if (!condition.value.empty()) {
-        stream << ", \"value\": ";
-        WriteEscaped(stream, condition.value);
-    }
-    if (const MaterialPropertyInfo* material = MaterialPropertyAt(condition.materialProperty))
-        stream << ", \"materialProperty\": \"" << material->id << '"';
-    if (condition.slot != 0)
-        stream << ", \"slot\": " << static_cast<unsigned>(condition.slot);
-    if (!condition.text.empty()) {
-        stream << ", \"text\": ";
-        WriteEscaped(stream, condition.text);
-    }
-    stream.put('}');
-}
-
-void WriteAction(std::ostringstream& stream, const Action& action)
-{
-    stream << "{\"id\": " << action.id << ", \"type\": \"" << ToString(action.kind)
-           << "\", \"object\": " << action.objectId;
-    if (action.otherObjectId != 0)
-        stream << ", \"other\": " << action.otherObjectId;
-    stream << ", \"property\": \"" << ToString(action.property)
-           << "\", \"modify\": \"" << ToString(action.modify) << '"';
-    if (action.localAxis != 0)
-        stream << ", \"axis\": " << static_cast<unsigned>(action.localAxis);
-    if (!action.args.empty()) {
-        stream << ", \"args\": [";
-        for (std::size_t index = 0; index < action.args.size(); ++index) {
-            if (index != 0)
-                stream.put(',');
-            WriteEscaped(stream, action.args[index]);
-        }
-        stream.put(']');
-    }
-    if (action.mode != 0)
-        stream << ", \"mode\": " << static_cast<unsigned>(action.mode);
-    if (const MaterialPropertyInfo* material = MaterialPropertyAt(action.materialProperty))
-        stream << ", \"materialProperty\": \"" << material->id << '"';
-    if (action.slot != 0)
-        stream << ", \"slot\": " << static_cast<unsigned>(action.slot);
-    if (!action.text.empty()) {
-        stream << ", \"text\": ";
-        WriteEscaped(stream, action.text);
-    }
-    stream.put('}');
-}
-
-bool WriteEventSheet(std::ostringstream& stream, const EventSheet& sheet, std::string* error)
-{
-    std::string validationError;
-    if (!ValidateEventSheet(sheet, &validationError)) {
-        SetError(error, std::move(validationError));
-        return false;
-    }
-    stream << "{\"nextId\": " << sheet.nextId << ", \"events\": [";
-    for (std::size_t index = 0; index < sheet.events.size(); ++index) {
-        const Event& event = sheet.events[index];
-        if (index != 0)
-            stream.put(',');
-        stream << "\n    {\"id\": " << event.id
-               << ", \"enabled\": " << (event.enabled ? "true" : "false")
-               << ", \"conditions\": [";
-        for (std::size_t conditionIndex = 0; conditionIndex < event.conditions.size();
-             ++conditionIndex) {
-            if (conditionIndex != 0)
-                stream.put(',');
-            WriteCondition(stream, event.conditions[conditionIndex]);
-        }
-        stream << "], \"actions\": [";
-        for (std::size_t actionIndex = 0; actionIndex < event.actions.size(); ++actionIndex) {
-            if (actionIndex != 0)
-                stream.put(',');
-            WriteAction(stream, event.actions[actionIndex]);
-        }
-        stream << "]}";
-    }
-    stream << "\n  ]}";
-    return static_cast<bool>(stream);
-}
-
 } // namespace
 
 bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
@@ -1374,7 +670,7 @@ bool SerializeScene(const Scene& scene, std::string& output, std::string* error)
            << ", \"light\": " << scene.NextLightId() << "}";
     if (!scene.Events().events.empty()) {
         stream << ",\n  \"eventSheet\": ";
-        if (!WriteEventSheet(stream, scene.Events(), error))
+        if (!eventjson::WriteEventSheet(stream, scene.Events(), error))
             return false;
     }
     stream << "\n}\n";
@@ -1517,7 +813,7 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
     EventSheet eventSheet;
     if (*version >= 10.0) {
         if (const JsonValue* sheetValue = Find(*object, "eventSheet")) {
-            if (!ReadEventSheet(*sheetValue, eventSheet, error))
+            if (!eventjson::ReadEventSheet(*sheetValue, eventSheet, error))
                 return false;
         }
     }
@@ -1530,9 +826,9 @@ bool DeserializeScene(const std::string_view input, Scene& scene, std::string* e
         if (const JsonValue* nextIdsValue = Find(*object, "nextIds")) {
             const auto* nextIds = std::get_if<JsonValue::Object>(&nextIdsValue->value);
             if (nextIds == nullptr ||
-                !ReadEventSheetId(*nextIds, "object", nextObjectId, false) ||
-                !ReadEventSheetId(*nextIds, "template", nextTemplateId, false) ||
-                !ReadEventSheetId(*nextIds, "light", nextLightId, false)) {
+                !ReadId(*nextIds, "object", nextObjectId, false) ||
+                !ReadId(*nextIds, "template", nextTemplateId, false) ||
+                !ReadId(*nextIds, "light", nextLightId, false)) {
                 SetError(error, "Scene nextIds is invalid.");
                 return false;
             }

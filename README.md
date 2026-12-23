@@ -212,8 +212,22 @@ document and runs in Play mode only; it is read-only while playing. Use the
 
 - An **event** is a set of conditions (all must pass) and a list of actions
   that run in order.
-- Click a row to edit it. `+ Add condition`, `+ Add action` and `+ Add event`
-  open the picker. Long rows wrap, and the selected row is outlined.
+- Click a row to select it; double-click, Enter or **Edit** opens the picker.
+  `+ Add condition`, `+ Add action` and `+ Add event` open it directly. Long
+  rows wrap, and selected rows are highlighted.
+- **Sub-events:** an event can have child events (`+ Add sub-event`, the event
+  menu, or by dragging an event deeper). A child runs only when its parent's
+  conditions passed, after the parent's actions, in order. Events nest up to 8
+  levels with hierarchical numbers (1, 1.1, 2.1.1), indentation, connector
+  lines and collapse (the triangle, Left/Right arrows, the event menu).
+- **Editing many rows:** Ctrl+click toggles, Shift+click selects a range,
+  Ctrl+A selects the column, Esc clears. Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D and
+  Delete copy, cut, paste, duplicate and delete the selection, with the same
+  items in the right-click menus. The clipboard is real text, so it works
+  across events, scenes, projects and editor restarts; pasted rows get fresh
+  ids and object references are remapped by name.
+- **Dragging:** drag an event to reorder or nest it (Ctrl copies), or drag a
+  condition/action to another event or position (Ctrl copies). Esc cancels.
 - Every value is a number or an [expression](#expressions), validated as you
   type, with autocomplete and an fx palette.
 
@@ -227,6 +241,7 @@ document and runs in Play mode only; it is read-only while playing. Use the
 | **Collision** | Colliding, started, stopped, inside (bounds, oriented box or mesh) | n/a |
 | **Transparency** | Opacity, alpha cutoff, transmission, surface type, transparency state | n/a |
 | **Material** | Any PBR property | Set (instant), tween, reset |
+| **Light** | Is on, casts shadows, shadow quality | Set color, on/off/toggle, shadows on/off/toggle, shadow quality |
 | **Cursor** | Cursor is locked | Set cursor mode |
 
 ### Expressions
@@ -238,6 +253,10 @@ to [-180, 180).
 
 Mouse variables: `MouseX`, `MouseY`, `MouseNX`, `MouseNY`, `MouseDX`,
 `MouseDY`, `MouseWheel`, `MouseGroundX`, `MouseGroundZ`.
+
+Directional light variables (on a light object): `LightIntensity`,
+`LightColorR`, `LightColorG`, `LightColorB`, `LightShadowStrength`,
+`LightShadowBias`.
 
 ### Material control
 
@@ -478,7 +497,7 @@ CI runs every binary on each push to `main`, on Windows and Linux.
 | Renderer guard | Renderer backend naming |
 | Platform tests | GLFW window/input layer: window creation, native handles, clipboard, cursor modes, backend availability |
 | Vulkan tests *(Linux)* | Real Diligent Vulkan device and swap chain, scene rendering with shadows, offscreen render targets and resize, shadow pixel probe |
-| Event tests | Event sheet data model, expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection |
+| Event tests | Event sheet data model (sub-event hierarchy and subtree operations), expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick, parent gating), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection, event clipboard (copy/paste/duplicate, hostile input), drop math |
 | Material property tests | PBR registry, allocation-free binding keys, binding LRU |
 | Angle tests | Shared rotation math: wrapping, Euler extraction, look-at, azimuth, elevation |
 | Math safety tests | Strict numeric kernel, value-range analysis, invalid-condition and invalid-write semantics, fuzz and soak pass |
@@ -563,7 +582,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
-- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including full PBR material control from events and mouse input (conditions, picking, expressions)
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including sub-events, copy/paste and drag & drop, full PBR material control from events and mouse input (conditions, picking, expressions)
 - [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe) with pixel probes
 
 **Next**

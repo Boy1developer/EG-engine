@@ -120,6 +120,15 @@ inline ValueRange PropertyRange(const ObjectProperty property)
     case ObjectProperty::AlphaCutoff:
     case ObjectProperty::Transmission:
         return {0.0F, 1.0F};
+    case ObjectProperty::LightIntensity:
+        return {0.0F, 16.0F};
+    case ObjectProperty::LightColorR:
+    case ObjectProperty::LightColorG:
+    case ObjectProperty::LightColorB:
+    case ObjectProperty::LightShadowStrength:
+        return {0.0F, 1.0F};
+    case ObjectProperty::LightShadowBias:
+        return {0.0F, 0.1F};
     default: return ValueRange::Unbounded();
     }
 }

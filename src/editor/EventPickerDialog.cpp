@@ -6,7 +6,9 @@
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MaterialProperties.hpp>
+#include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/ValueRange.hpp>
 
 #include <imgui.h>
 
@@ -626,6 +628,7 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     case ActionKind::RotateTowardAngle: return {towardAngle, 2};
     case ActionKind::SetMaterialNumber: return {value, 1};
     case ActionKind::SetMaterialColor: return {color, 3};
+    case ActionKind::SetLightColor: return {color, 3};
     case ActionKind::TweenMaterialNumber: return {targetSeconds, 2};
     case ActionKind::TweenMaterialColor: return {colorSeconds, 4};
     case ActionKind::FadeOpacity: return {targetSeconds, 2};
@@ -742,6 +745,68 @@ void EasingCombo(const char* id, std::uint8_t& easing)
 
 // Text field for a material text value (a texture path today). Returns true
 // when the Add button asked for a file dialog this frame.
+void ShadowQualityCombo(const char* id, std::uint8_t& mode)
+{
+    const std::uint8_t safe = mode < 3 ? mode : 0;
+    ImGui::SetNextItemWidth(220.0F);
+    if (ImGui::BeginCombo(id, ShadowQualityName(static_cast<ShadowQuality>(safe)))) {
+        for (std::uint8_t index = 0; index < 3; ++index) {
+            if (ImGui::Selectable(ShadowQualityName(static_cast<ShadowQuality>(index)),
+                                  mode == index))
+                mode = index;
+        }
+        ImGui::EndCombo();
+    }
+}
+
+// One constant channel expression, or ok = false when it is not a constant.
+float ConstantValue(const std::string& text, bool& ok)
+{
+    eg::CompiledExpression expression;
+    eg::ExpressionError error;
+    ok = eg::CompileExpression(text, {}, expression, &error) && expression.isConstant;
+    return ok ? expression.constantValue : 0.0F;
+}
+
+std::string FormatConstant(const float value)
+{
+    char buffer[32] = {};
+    std::snprintf(buffer, sizeof(buffer), "%.4g", static_cast<double>(value));
+    return buffer;
+}
+
+// Color triple editors: a swatch that opens a picker and writes the three
+// channel expressions as constants, over the expression fields below.
+void ColorSwatch(const char* id, std::vector<std::string>& args)
+{
+    if (args.size() < 3)
+        return;
+    bool ok = true;
+    float channels[3] = {};
+    for (std::size_t index = 0; index < 3 && ok; ++index)
+        channels[index] = ConstantValue(args[index], ok);
+    const ImVec4 color = ok ? ImVec4{channels[0], channels[1], channels[2], 1.0F}
+                           : ImVec4{0.5F, 0.5F, 0.5F, 1.0F};
+    constexpr const char* kPicker = "##colorSwatchPicker";
+    ImGui::TextUnformatted("Color");
+    ImGui::SameLine();
+    if (ImGui::ColorButton(id, color, ImGuiColorEditFlags_None, ImVec2(64.0F, 20.0F)))
+        ImGui::OpenPopup(kPicker);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pick a color; it is written to the three channels as numbers");
+    ImGui::SameLine();
+    ImGui::TextDisabled(ok ? "constant" : "expressions");
+    if (ImGui::BeginPopup(kPicker)) {
+        float edited[4] = {channels[0], channels[1], channels[2], 1.0F};
+        if (ImGui::ColorPicker4("##picker", edited)) {
+            args[0] = FormatConstant(edited[0]);
+            args[1] = FormatConstant(edited[1]);
+            args[2] = FormatConstant(edited[2]);
+        }
+        ImGui::EndPopup();
+    }
+}
+
 bool MaterialTextField(std::string& text)
 {
     char buffer[EventSheet::MaxMaterialTextLength + 1] = {};
@@ -1151,7 +1216,9 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             collisionConditionItem("Stopped colliding", ConditionKind::ObjectCollisionEnded);
             collisionConditionItem("Is inside another object", ConditionKind::ObjectInside);
         }
-        if (ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
+        // A light has no material: no material rows at all.
+        if (!pickedIsLight &&
+            ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
             const auto materialItem = [this](const MaterialPropertyInfo& info,
                                              const std::uint16_t field) {
                 ImGui::PushID(5000 + static_cast<int>(field));
@@ -1196,8 +1263,6 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
                     const MaterialPropertyInfo& info = properties[index];
                     if (info.category != category)
                         continue;
-                    if (pickedIsLight && info.target == MaterialTarget::Material)
-                        continue;
                     materialItem(info, static_cast<std::uint16_t>(index + 1));
                 }
                 ImGui::TreePop();
@@ -1211,6 +1276,40 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
                 m_conditionDraft.kind = ConditionKind::MaterialTweening;
                 OpenParameters(Page::ObjectItems);
             }
+        }
+        if (pickedIsLight &&
+            ImGui::CollapsingHeader("LIGHT", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const auto lightItem = [this](const char* label, const ConditionKind kind,
+                                          const int id) {
+                ImGui::PushID(id);
+                const bool clicked = IconSelectable(EventIcon::Position, label);
+                ImGui::PopID();
+                if (!clicked)
+                    return;
+                m_conditionDraft = Condition{};
+                m_conditionDraft.objectId = m_objectId;
+                m_conditionDraft.kind = kind;
+                OpenParameters(Page::ObjectItems);
+            };
+            lightItem("Is on", ConditionKind::LightEnabled, 7100);
+            lightItem("Casts shadows", ConditionKind::LightShadowsEnabled, 7101);
+            lightItem("Shadow quality", ConditionKind::LightShadowQuality, 7102);
+            const auto lightNumberItem = [this](const char* label, const ObjectProperty property,
+                                                const int id) {
+                ImGui::PushID(id);
+                const bool clicked = IconSelectable(EventIcon::Position, label);
+                ImGui::PopID();
+                if (!clicked)
+                    return;
+                m_conditionDraft = Condition{};
+                m_conditionDraft.objectId = m_objectId;
+                m_conditionDraft.kind = ConditionKind::ObjectNumber;
+                m_conditionDraft.property = property;
+                OpenParameters(Page::ObjectItems);
+            };
+            lightNumberItem("Intensity", ObjectProperty::LightIntensity, 7110);
+            lightNumberItem("Shadow strength", ObjectProperty::LightShadowStrength, 7111);
+            lightNumberItem("Shadow bias", ObjectProperty::LightShadowBias, 7112);
         }
         return;
     }
@@ -1286,7 +1385,9 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
         actionItem("Rotate toward an angle", EventIcon::Rotation,
                    ObjectProperty::RotationX, ActionKind::RotateTowardAngle);
     }
-    if (ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
+    // A light has no material: no material actions at all.
+    if (!pickedIsLight &&
+        ImGui::CollapsingHeader("MATERIAL", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto materialItem = [this](const char* label, const std::uint16_t field,
                                          const ActionKind kind) {
             ImGui::PushID(6000 + static_cast<int>(field) * 16 + static_cast<int>(kind));
@@ -1336,8 +1437,6 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
                 const MaterialPropertyInfo& info = properties[index];
                 if (info.category != category)
                     continue;
-                if (pickedIsLight && info.target == MaterialTarget::Material)
-                    continue;
                 const std::uint16_t field = static_cast<std::uint16_t>(index + 1);
                 const std::string label(info.label);
                 switch (info.type) {
@@ -1367,6 +1466,46 @@ void EventPickerDialog::DrawObjectItems(Scene& scene)
             }
             ImGui::TreePop();
         }
+    }
+    if (pickedIsLight &&
+        ImGui::CollapsingHeader("LIGHT", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto lightItem = [this](const char* label, const ActionKind kind,
+                                      const int id) {
+            ImGui::PushID(id);
+            const bool clicked = IconSelectable(EventIcon::Position, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.kind = kind;
+            m_actionKind = kind;
+            m_actionDraft.args.assign(ActionArgumentCount(kind), std::string{});
+            OpenParameters(Page::ObjectItems);
+        };
+        lightItem("Set the light color", ActionKind::SetLightColor, 8100);
+        lightItem("Light on / off / toggle", ActionKind::SetLightEnabled, 8101);
+        lightItem("Shadows on / off / toggle", ActionKind::SetLightShadowsEnabled, 8102);
+        lightItem("Shadow quality", ActionKind::SetLightShadowQuality, 8103);
+        const auto lightNumberItem = [this](const char* label, const ObjectProperty property,
+                                            const int id) {
+            ImGui::PushID(id);
+            const bool clicked = IconSelectable(EventIcon::Position, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_actionDraft = Action{};
+            m_actionDraft.objectId = m_objectId;
+            m_actionDraft.kind = ActionKind::ObjectNumber;
+            m_actionDraft.property = property;
+            m_actionKind = ActionKind::ObjectNumber;
+            m_actionDraft.args.assign(ActionArgumentCount(ActionKind::ObjectNumber),
+                                      std::string{});
+            OpenParameters(Page::ObjectItems);
+        };
+        lightNumberItem("Set intensity", ObjectProperty::LightIntensity, 8110);
+        lightNumberItem("Set shadow strength", ObjectProperty::LightShadowStrength, 8111);
+        lightNumberItem("Set shadow bias", ObjectProperty::LightShadowBias, 8112);
     }
 }
 
@@ -1627,6 +1766,9 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::ObjectDragging:
             return m_conditionDraft.objectId != 0 &&
                 m_conditionDraft.button != MouseButton::None;
+        case ConditionKind::LightEnabled:
+        case ConditionKind::LightShadowsEnabled:
+        case ConditionKind::LightShadowQuality: return m_conditionDraft.objectId != 0;
         default: return false;
         }
     }
@@ -1735,8 +1877,12 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                     : draft.property == ObjectProperty::Transmission
                     ? std::string_view("transmission")
                     : std::string_view();
-                if (!id.empty())
+                if (!id.empty()) {
                     MaterialRangeHint(MaterialPropertyIndex(id));
+                } else if (IsLightProperty(draft.property)) {
+                    const ValueRange range = PropertyRange(draft.property);
+                    ImGui::TextDisabled("Allowed range: %g to %g", range.lo, range.hi);
+                }
             }
             ExpressionField(scene, "Value to compare", draft.value, overlay);
         };
@@ -1789,6 +1935,15 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Topmost hits only the nearest object under the cursor.\n"
                                   "Ignore occlusion hits any object under the ray (cheaper).");
+        } else if (draft.kind == ConditionKind::LightEnabled ||
+                   draft.kind == ConditionKind::LightShadowsEnabled ||
+                   draft.kind == ConditionKind::LightShadowQuality) {
+            ImGui::TextUnformatted("Light");
+            ObjectCombo("##lightObject", scene, draft.objectId);
+            if (draft.kind == ConditionKind::LightShadowQuality) {
+                ImGui::TextUnformatted("Shadow quality");
+                ShadowQualityCombo("##lightQuality", draft.mode);
+            }
         } else if (draft.kind == ConditionKind::ObjectNumber ||
                    draft.kind == ConditionKind::ObjectDistance ||
                    draft.kind == ConditionKind::ObjectAngle ||
@@ -1944,6 +2099,28 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             ImGui::TextDisabled(
                 "Alt, Pause, Stop and focus loss always release the cursor.");
         }
+        if (draft.kind == ActionKind::SetLightEnabled ||
+            draft.kind == ActionKind::SetLightShadowsEnabled) {
+            ImGui::TextUnformatted("Mode");
+            static constexpr const char* modes[] = {"Off", "On", "Toggle"};
+            const std::uint8_t safe = draft.mode < 3 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##lightMode", modes[safe])) {
+                for (std::uint8_t index = 0; index < 3; ++index) {
+                    if (ImGui::Selectable(modes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+        }
+        if (draft.kind == ActionKind::SetLightShadowQuality) {
+            ImGui::TextUnformatted("Shadow quality");
+            ShadowQualityCombo("##lightQuality", draft.mode);
+        }
+        if (draft.kind == ActionKind::ObjectNumber && IsLightProperty(draft.property)) {
+            const ValueRange range = PropertyRange(draft.property);
+            ImGui::TextDisabled("Allowed range: %g to %g", range.lo, range.hi);
+        }
         if (draft.kind == ActionKind::ObjectNumber ||
             draft.kind == ActionKind::SetMaterialNumber ||
             draft.kind == ActionKind::SetMaterialColor) {
@@ -2019,6 +2196,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 MaterialRangeHint(MaterialPropertyIndex("opacity"));
             }
         }
+        if (draft.kind == ActionKind::SetLightColor ||
+            draft.kind == ActionKind::SetMaterialColor ||
+            draft.kind == ActionKind::TweenMaterialColor)
+            ColorSwatch("##colorSwatch", draft.args);
         const ArgumentLabelSet labels = LabelsFor(draft.kind);
         for (std::size_t index = 0; index < draft.args.size(); ++index) {
             const char* label = index < labels.count ? labels.labels[index] : "Value";

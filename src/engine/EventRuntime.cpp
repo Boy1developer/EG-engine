@@ -61,6 +61,9 @@ bool ReadObjectValue(TickContext& context, const std::uint32_t index,
     if (index == kNoObjectIndex || index >= context.scene->Objects().size())
         return false;
     const SceneObject& object = context.scene->Objects()[index];
+    // Light numbers never need the object bounds (a light has none).
+    if (IsLightProperty(property))
+        return ReadObjectProperty(object, property, context.bounds, result);
     const DerivedObject& derived = context.derived->Get(index, object, context.bounds);
     switch (property) {
     case ObjectProperty::CenterX: result = derived.center.x; return derived.valid;
@@ -231,9 +234,28 @@ void EventRuntime::Compile(Scene& scene)
     m_prewarmOverflow = false;
     m_derived.Reset(scene.Objects().size());
 
-    for (const Event& event : scene.Events().events) {
-        if (!event.enabled)
+    // Open parents (compiled indices) by depth: each compiled event learns
+    // where its subtree ends. Fixed size, no allocation, no recursion.
+    std::array<std::size_t, EventSheet::MaxEventDepth + 1> openParents{};
+    int openTop = -1;
+    const auto closeToDepth = [&openParents, &openTop, this](const std::uint8_t depth) {
+        while (openTop >= 0 && openTop >= static_cast<int>(depth)) {
+            const std::size_t open = openParents[static_cast<std::size_t>(openTop)];
+            if (open < m_sheet.events.size())
+                m_sheet.events[open].subtreeEnd =
+                    static_cast<std::uint32_t>(m_sheet.events.size());
+            --openTop;
+        }
+    };
+    const std::vector<Event>& rawEvents = scene.Events().events;
+    for (std::size_t eventIndex = 0; eventIndex < rawEvents.size(); ++eventIndex) {
+        const Event& event = rawEvents[eventIndex];
+        closeToDepth(event.depth);
+        if (!event.enabled) {
+            // A disabled event disables its whole subtree.
+            eventIndex = scene.Events().SubtreeEnd(eventIndex) - 1;
             continue;
+        }
         const auto conditionBegin = static_cast<std::uint32_t>(m_sheet.conditions.size());
         const auto actionBegin = static_cast<std::uint32_t>(m_sheet.actions.size());
         bool valid = true;
@@ -263,6 +285,8 @@ void EventRuntime::Compile(Scene& scene)
                 m_settings.logSink(m_settings.logContext,
                                    EventLogEntry{EventLogKind::DroppedRow, droppedRowId});
             ++m_droppedRows;
+            // The subtree goes with it: children only run after their parent.
+            eventIndex = scene.Events().SubtreeEnd(eventIndex) - 1;
             continue;
         }
         CompiledEvent compiled;
@@ -273,8 +297,11 @@ void EventRuntime::Compile(Scene& scene)
         compiled.actionCount =
             static_cast<std::uint16_t>(m_sheet.actions.size() - actionBegin);
         compiled.sourceId = event.id;
+        openParents[event.depth] = m_sheet.events.size();
+        openTop = event.depth;
         m_sheet.events.push_back(compiled);
     }
+    closeToDepth(0);
     m_logged.assign(m_sheet.actions.size(), false);
     m_conditionLogged.assign(m_sheet.conditions.size(), false);
     m_stats = EventRuntimeStats{};
@@ -1039,6 +1066,20 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             m_sheet.mouse.topMost = true;
         }
         break;
+    case ConditionKind::LightEnabled:
+    case ConditionKind::LightShadowsEnabled:
+    case ConditionKind::LightShadowQuality: {
+        compiled.opcode = condition.kind == ConditionKind::LightEnabled
+            ? ConditionOp::LightEnabled
+            : condition.kind == ConditionKind::LightShadowsEnabled
+            ? ConditionOp::LightShadowsEnabled
+            : ConditionOp::LightShadowQuality;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex ||
+            scene.Objects()[compiled.object].type != ObjectType::DirectionalLight)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    }
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1269,6 +1310,23 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         });
         break;
     }
+    case ActionKind::SetLightColor:
+    case ActionKind::SetLightEnabled:
+    case ActionKind::SetLightShadowsEnabled:
+    case ActionKind::SetLightShadowQuality: {
+        if (scene.Objects()[compiled.object].type != ObjectType::DirectionalLight)
+            return true; // a light action on anything else does nothing
+        compiled.opcode = action.kind == ActionKind::SetLightColor
+            ? ActionOp::SetLightColor
+            : action.kind == ActionKind::SetLightEnabled
+            ? ActionOp::SetLightEnabled
+            : action.kind == ActionKind::SetLightShadowsEnabled
+            ? ActionOp::SetLightShadowsEnabled
+            : ActionOp::SetLightShadowQuality;
+        compiled.mode = action.mode;
+        argumentCount = action.kind == ActionKind::SetLightColor ? 3 : 0;
+        break;
+    }
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -1377,6 +1435,22 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
     case ConditionOp::CursorLocked: result = context.input->mouse.locked; break;
+    case ConditionOp::LightEnabled: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        result = object.directionalLight.enabled;
+        break;
+    }
+    case ConditionOp::LightShadowsEnabled: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        result = object.directionalLight.shadowsEnabled;
+        break;
+    }
+    case ConditionOp::LightShadowQuality: {
+        const SceneObject& object = context.scene->Objects()[condition.object];
+        result = static_cast<std::uint8_t>(object.directionalLight.shadowQuality) ==
+            condition.mode;
+        break;
+    }
     case ConditionOp::MouseOnGround: {
         float groundX = 0.0F;
         float groundZ = 0.0F;
@@ -2054,14 +2128,46 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     const auto invalidate = [&]() { context.derived->Invalidate(action.object); };
 
     switch (action.opcode) {
+    case ActionOp::SetLightColor: {
+        // All-or-nothing: every channel must be finite before any write.
+        const float red = argument(0);
+        const float green = argument(1);
+        const float blue = argument(2);
+        if (!std::isfinite(red) || !std::isfinite(green) || !std::isfinite(blue)) {
+            skip(EventLogKind::NonFiniteResult);
+            return;
+        }
+        const float boundedRed = SafeClamp(red, 0.0F, 1.0F);
+        const float boundedGreen = SafeClamp(green, 0.0F, 1.0F);
+        const float boundedBlue = SafeClamp(blue, 0.0F, 1.0F);
+        if (boundedRed != red || boundedGreen != green || boundedBlue != blue)
+            ++m_stats.clampedWrites;
+        object.directionalLight.color = {boundedRed, boundedGreen, boundedBlue};
+        return; // the light is not part of the object bounds
+    }
+    case ActionOp::SetLightEnabled:
+    case ActionOp::SetLightShadowsEnabled: {
+        bool& flag = action.opcode == ActionOp::SetLightEnabled
+            ? object.directionalLight.enabled
+            : object.directionalLight.shadowsEnabled;
+        flag = action.mode == 2 ? !flag : action.mode == 1;
+        return;
+    }
+    case ActionOp::SetLightShadowQuality: {
+        const auto quality = static_cast<ShadowQuality>(action.mode);
+        if (object.directionalLight.shadowQuality != quality)
+            object.directionalLight.shadowQuality = quality;
+        return;
+    }
     case ActionOp::ObjectNumber: {
         const float value = argument(0);
         if (!std::isfinite(value)) {
             skip(EventLogKind::NonFiniteResult);
             return;
         }
+        bool clamped = false;
         if (!WriteObjectProperty(object, action.property, action.modify, value,
-                                 context.bounds)) {
+                                 context.bounds, &clamped)) {
             if (action.modify == ModifyOp::Divide && !(std::abs(value) >= kDivisionEpsilon))
                 skip(EventLogKind::DivideByZero);
             else if (!std::isfinite(value))
@@ -2080,7 +2186,11 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                 skip(EventLogKind::UnsupportedWrite);
             return;
         }
-        invalidate();
+        if (clamped)
+            ++m_stats.clampedWrites;
+        // Light numbers do not move the object: the derived bounds stay valid.
+        if (!IsLightProperty(action.property))
+            invalidate();
         break;
     }
     case ActionOp::SetPosition: {
@@ -2844,7 +2954,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     if (!m_edgeStates.empty())
         RollEdgeStates(context);
     UpdateMaterialTweens(scene, fixedDelta);
-    for (const CompiledEvent& event : m_sheet.events) {
+    for (std::size_t eventIndex = 0; eventIndex < m_sheet.events.size();) {
+        const CompiledEvent& event = m_sheet.events[eventIndex];
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
             const std::size_t conditionIndex = event.conditionBegin + index;
@@ -2854,14 +2965,19 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
                 break;
             }
         }
-        if (!passed)
+        if (!passed) {
+            // The subtree of a failed event never runs.
+            eventIndex = (std::max)(static_cast<std::size_t>(event.subtreeEnd),
+                                    eventIndex + 1);
             continue;
+        }
         if (m_debugTrace)
             m_firedEvents.push_back(event.sourceId);
         for (std::uint16_t index = 0; index < event.actionCount; ++index) {
             const std::size_t actionIndex = event.actionBegin + index;
             RunAction(actionIndex, m_sheet.actions[actionIndex], context);
         }
+        ++eventIndex;
     }
 }
 

@@ -452,8 +452,8 @@ void TestModelObjects()
     std::string encoded;
     std::string error;
     Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
-    Check(encoded.find("\"version\": 11") != std::string::npos,
-          "model data is written as scene format version 11");
+    Check(encoded.find("\"version\": 13") != std::string::npos,
+          "model data is written as scene format version 12");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
     const eg::SceneObject* loadedInstance = loaded.FindObject(instanceId);
@@ -465,7 +465,7 @@ void TestModelObjects()
           loadedInstance->templateId == crateTemplate &&
           loaded.Templates().size() == 3 &&
           loaded.FindTemplate(crateTemplate)->prototype.materialSlots.size() == 2,
-          "model objects, slots, masters and links round-trip through version 11");
+          "model objects, slots, masters and links round-trip through version 12");
 
     const std::filesystem::path fixture =
         std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
@@ -1033,8 +1033,8 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 11") != std::string::npos,
-          "library masters and links are written as scene format version 11");
+    Check(encoded.find("\"version\": 13") != std::string::npos,
+          "library masters and links are written as scene format version 12");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
     Check(loaded.Objects().size() == 4, "scene round-trip preserves object count");
@@ -1562,7 +1562,7 @@ void TestLights()
         // The same bytes labeled version 7 load with defaults for the new
         // fields (flags on, no hemisphere lights).
         std::string asVersion7 = encoded;
-        const std::string_view currentVersion = "\"version\": 11";
+        const std::string_view currentVersion = "\"version\": 13";
         if (const std::size_t at = asVersion7.find(currentVersion); at != std::string::npos)
             asVersion7.replace(at, currentVersion.size(), "\"version\": 7");
         eg::Scene legacy;
@@ -1918,9 +1918,9 @@ void TestProjectSystem()
     std::string legacySceneText;
     Check(eg::SerializeScene(legacyScene, legacySceneText, &error),
           "the legacy scene serializes: " + error);
-    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 11");
+    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 13");
     Check(legacyVersionTag != std::string::npos, "the legacy scene has a version tag");
-    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 11").size(),
+    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 13").size(),
                             "\"version\": 8");
     {
         std::ofstream sceneFile(legacyDir / "scenes" / "Main.egscene", std::ios::binary);
@@ -1946,7 +1946,7 @@ void TestProjectSystem()
     std::filesystem::remove_all(legacyDir, ignored);
     std::filesystem::remove_all(projectDir, ignored);
 
-    // Scene format v11: current scenes write version 11, while a version 8
+    // Scene format v12: current scenes write version 12, while a version 8
     // document loads unchanged and re-saves to v11 with identical content.
     // The serializer stores paths verbatim; resolving them against the
     // project root instead of the scene file is done by project-aware
@@ -1964,14 +1964,14 @@ void TestProjectSystem()
 
     std::string versionEleven;
     Check(eg::SerializeScene(versionSource, versionEleven, &error),
-          "scene serializes for the version 11 test: " + error);
-    Check(versionEleven.find("\"version\": 11") != std::string::npos,
-          "scenes are written as format version 11");
+          "scene serializes for the version 12 test: " + error);
+    Check(versionEleven.find("\"version\": 13") != std::string::npos,
+          "scenes are written as format version 12");
 
     std::string versionEight = versionEleven;
-    const std::size_t versionTag = versionEight.find("\"version\": 11");
-    Check(versionTag != std::string::npos, "the version 11 tag is present to forge a v8 twin");
-    versionEight.replace(versionTag, std::string("\"version\": 11").size(), "\"version\": 8");
+    const std::size_t versionTag = versionEight.find("\"version\": 13");
+    Check(versionTag != std::string::npos, "the version 12 tag is present to forge a v8 twin");
+    versionEight.replace(versionTag, std::string("\"version\": 13").size(), "\"version\": 8");
 
     eg::Scene fromLegacy;
     Check(eg::DeserializeScene(versionEight, fromLegacy, &error),
@@ -1979,14 +1979,14 @@ void TestProjectSystem()
     std::string resaved;
     Check(eg::SerializeScene(fromLegacy, resaved, &error),
           "a legacy scene re-saves cleanly: " + error);
-    Check(resaved.find("\"version\": 11") != std::string::npos,
-          "legacy scenes are rewritten as version 11 on save");
+    Check(resaved.find("\"version\": 13") != std::string::npos,
+          "legacy scenes are rewritten as version 12 on save");
     Check(resaved == versionEleven,
           "legacy load then save reproduces the original document exactly");
 
     eg::Scene reloaded;
     Check(eg::DeserializeScene(resaved, reloaded, &error),
-          "the rewritten version 11 scene loads again: " + error);
+          "the rewritten version 12 scene loads again: " + error);
     Check(reloaded.Objects().size() == 2 && reloaded.Templates().size() == 1,
           "the rewritten scene keeps its objects, light and library master");
     const eg::SceneObject& roundTrippedCube = reloaded.Objects()[0];
@@ -2001,8 +2001,8 @@ void TestProjectSystem()
 
     // Phase 3 engine operations: scene-version peeking, project creation,
     // folder copying for Save As, and legacy path rebasing.
-    Check(eg::PeekSceneFormatVersion(versionEleven) == std::optional<std::uint64_t>{11},
-          "the current scene version peeks as 10");
+    Check(eg::PeekSceneFormatVersion(versionEleven) == std::optional<std::uint64_t>{13},
+          "the current scene version peeks as 13");
     Check(eg::PeekSceneFormatVersion(versionEight) == std::optional<std::uint64_t>{8},
           "a legacy scene version peeks as 8");
     Check(!eg::PeekSceneFormatVersion("not json").has_value(), "garbage has no scene version");

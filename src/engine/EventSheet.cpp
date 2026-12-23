@@ -66,14 +66,67 @@ Row* DuplicateRow(std::vector<Row>& rows, const std::uint64_t id, EventSheet& sh
 
 Event* EventSheet::FindEvent(const std::uint64_t id)
 {
-    return FindRow(events, id);
+    const std::size_t index = IndexOf(id);
+    return index == npos ? nullptr : &events[index];
 }
 
 const Event* EventSheet::FindEvent(const std::uint64_t id) const
 {
-    const auto found = std::find_if(events.begin(), events.end(),
-                                    [id](const Event& event) { return event.id == id; });
-    return found == events.end() ? nullptr : &*found;
+    const std::size_t index = IndexOf(id);
+    return index == npos ? nullptr : &events[index];
+}
+
+std::size_t EventSheet::IndexOf(const std::uint64_t eventId) const
+{
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        if (events[index].id == eventId)
+            return index;
+    }
+    return npos;
+}
+
+std::size_t EventSheet::SubtreeEnd(const std::size_t index) const
+{
+    if (index >= events.size())
+        return events.size();
+    const std::uint8_t depth = events[index].depth;
+    std::size_t end = index + 1;
+    while (end < events.size() && events[end].depth > depth)
+        ++end;
+    return end;
+}
+
+std::size_t EventSheet::ParentIndex(const std::size_t index) const
+{
+    if (index >= events.size() || events[index].depth == 0)
+        return npos;
+    const std::uint8_t depth = events[index].depth;
+    std::size_t parent = index;
+    while (parent > 0) {
+        --parent;
+        // A valid sheet never skips a level, so the first shallower event
+        // found walking back is exactly one level shallower: the parent.
+        if (events[parent].depth < depth)
+            return parent;
+    }
+    return npos;
+}
+
+std::size_t EventSheet::ChildCount(const std::size_t index) const
+{
+    if (index >= events.size())
+        return 0;
+    const std::size_t end = SubtreeEnd(index);
+    std::size_t count = 0;
+    for (std::size_t child = index + 1; child < end; child = SubtreeEnd(child))
+        ++count;
+    return count;
+}
+
+std::size_t EventSheet::SubtreeSize(const std::uint64_t eventId) const
+{
+    const std::size_t index = IndexOf(eventId);
+    return index == npos ? 0 : SubtreeEnd(index) - index;
 }
 
 Event* EventSheet::AddEvent()
@@ -90,39 +143,254 @@ Event* EventSheet::InsertEventAfter(const std::uint64_t eventId)
 {
     if (events.size() >= MaxEvents)
         return nullptr;
-    const auto found = std::find_if(events.begin(), events.end(),
-                                    [eventId](const Event& event) { return event.id == eventId; });
-    if (found == events.end())
+    const std::size_t index = IndexOf(eventId);
+    if (index == npos)
         return nullptr;
     Event event;
     event.id = AllocateId();
-    const auto inserted = events.insert(found + 1, std::move(event));
-    return &*inserted;
+    event.depth = events[index].depth;
+    const std::size_t insert = SubtreeEnd(index);
+    events.insert(events.begin() + static_cast<std::ptrdiff_t>(insert), std::move(event));
+    return &events[insert];
 }
 
-bool EventSheet::RemoveEvent(const std::uint64_t id) { return RemoveRow(events, id); }
+Event* EventSheet::AddChildEvent(const std::uint64_t parentId)
+{
+    if (events.size() >= MaxEvents)
+        return nullptr;
+    const std::size_t parent = IndexOf(parentId);
+    if (parent == npos || events[parent].depth >= MaxEventDepth)
+        return nullptr;
+    Event event;
+    event.id = AllocateId();
+    event.depth = static_cast<std::uint8_t>(events[parent].depth + 1);
+    const std::size_t insert = SubtreeEnd(parent);
+    events.insert(events.begin() + static_cast<std::ptrdiff_t>(insert), std::move(event));
+    return &events[insert];
+}
+
+bool EventSheet::RemoveEvent(const std::uint64_t id)
+{
+    const std::size_t index = IndexOf(id);
+    if (index == npos)
+        return false;
+    const std::size_t end = SubtreeEnd(index);
+    events.erase(events.begin() + static_cast<std::ptrdiff_t>(index),
+                 events.begin() + static_cast<std::ptrdiff_t>(end));
+    return true;
+}
 
 bool EventSheet::MoveEvent(const std::uint64_t id, const int delta)
 {
-    return MoveRow(events, id, delta);
+    const std::size_t index = IndexOf(id);
+    if (index == npos || delta == 0)
+        return false;
+    const std::uint8_t depth = events[index].depth;
+    if (delta < 0) {
+        // Previous sibling: the nearest preceding event at the same depth.
+        std::size_t previous = index;
+        bool found = false;
+        while (previous > 0) {
+            --previous;
+            if (events[previous].depth == depth) {
+                found = true;
+                break;
+            }
+            if (events[previous].depth < depth)
+                break;
+        }
+        if (!found)
+            return false;
+        const std::size_t end = SubtreeEnd(index);
+        std::rotate(events.begin() + static_cast<std::ptrdiff_t>(previous),
+                    events.begin() + static_cast<std::ptrdiff_t>(index),
+                    events.begin() + static_cast<std::ptrdiff_t>(end));
+        return true;
+    }
+    const std::size_t next = SubtreeEnd(index);
+    if (next >= events.size() || events[next].depth != depth)
+        return false;
+    const std::size_t end = SubtreeEnd(next);
+    std::rotate(events.begin() + static_cast<std::ptrdiff_t>(index),
+                events.begin() + static_cast<std::ptrdiff_t>(next),
+                events.begin() + static_cast<std::ptrdiff_t>(end));
+    return true;
 }
 
 Event* EventSheet::DuplicateEvent(const std::uint64_t id)
 {
-    if (events.size() >= MaxEvents)
+    const std::size_t index = IndexOf(id);
+    if (index == npos)
         return nullptr;
-    const auto found = std::find_if(events.begin(), events.end(),
-                                    [id](const Event& event) { return event.id == id; });
-    if (found == events.end())
+    const std::size_t end = SubtreeEnd(index);
+    const std::size_t count = end - index;
+    if (events.size() + count > MaxEvents)
         return nullptr;
-    Event copy = *found;
-    copy.id = AllocateId();
-    for (Condition& condition : copy.conditions)
-        condition.id = AllocateId();
-    for (Action& action : copy.actions)
-        action.id = AllocateId();
-    const auto inserted = events.insert(found + 1, std::move(copy));
-    return &*inserted;
+    std::vector<Event> copies(events.begin() + static_cast<std::ptrdiff_t>(index),
+                             events.begin() + static_cast<std::ptrdiff_t>(end));
+    for (Event& copy : copies) {
+        copy.id = AllocateId();
+        for (Condition& condition : copy.conditions)
+            condition.id = AllocateId();
+        for (Action& action : copy.actions)
+            action.id = AllocateId();
+    }
+    events.insert(events.begin() + static_cast<std::ptrdiff_t>(end),
+                  std::make_move_iterator(copies.begin()),
+                  std::make_move_iterator(copies.end()));
+    return &events[end];
+}
+
+bool EventSheet::Indent(const std::uint64_t id)
+{
+    const std::size_t index = IndexOf(id);
+    if (index == npos)
+        return false;
+    const std::uint8_t depth = events[index].depth;
+    if (depth >= MaxEventDepth)
+        return false;
+    // Previous sibling (the nearest preceding event at the same depth).
+    std::size_t previous = index;
+    bool found = false;
+    while (previous > 0) {
+        --previous;
+        if (events[previous].depth == depth) {
+            found = true;
+            break;
+        }
+        if (events[previous].depth < depth)
+            break;
+    }
+    if (!found)
+        return false;
+    // The event already sits right after the previous sibling's subtree, so
+    // becoming its last child is just one more level of depth.
+    const std::size_t end = SubtreeEnd(index);
+    std::uint8_t deepest = 0;
+    for (std::size_t row = index; row < end; ++row)
+        deepest = (std::max)(deepest, events[row].depth);
+    if (deepest + 1 > MaxEventDepth)
+        return false;
+    for (std::size_t row = index; row < end; ++row)
+        ++events[row].depth;
+    return true;
+}
+
+bool EventSheet::Outdent(const std::uint64_t id)
+{
+    const std::size_t index = IndexOf(id);
+    if (index == npos)
+        return false;
+    const std::uint8_t depth = events[index].depth;
+    if (depth == 0 || ParentIndex(index) == npos)
+        return false;
+    const std::size_t end = SubtreeEnd(index);
+    // Only the last child: it already ends its parent's subtree, so it can
+    // simply become a sibling without adopting later siblings.
+    if (end < events.size() && events[end].depth >= depth)
+        return false;
+    for (std::size_t row = index; row < end; ++row)
+        --events[row].depth;
+    return true;
+}
+
+std::size_t EventSheet::MoveSubtree(const std::uint64_t id, const std::size_t insertIndex,
+                                    const std::uint8_t newDepth)
+{
+    const std::size_t index = IndexOf(id);
+    if (index == npos)
+        return npos;
+    const std::size_t end = SubtreeEnd(index);
+    const std::size_t count = end - index;
+    if (insertIndex > events.size() ||
+        (insertIndex >= index && insertIndex < end))
+        return npos; // out of bounds or inside the moved range
+    if (newDepth > MaxEventDepth)
+        return npos;
+    const std::uint8_t rootDepth = events[index].depth;
+    std::uint8_t relativeDeepest = 0;
+    for (std::size_t row = index; row < end; ++row)
+        relativeDeepest = (std::max)(relativeDeepest,
+            static_cast<std::uint8_t>(events[row].depth - rootDepth));
+    if (newDepth + relativeDeepest > MaxEventDepth)
+        return npos;
+    const std::size_t target = insertIndex > index ? insertIndex - count : insertIndex;
+    const auto originalIndex = [index, count](const std::size_t position) {
+        return position < index ? position : position + count;
+    };
+    int previousDepth = -1;
+    if (target > 0)
+        previousDepth = events[originalIndex(target - 1)].depth;
+    int nextDepth = 0;
+    if (target < events.size() - count)
+        nextDepth = events[originalIndex(target)].depth;
+    if (static_cast<int>(newDepth) > previousDepth + 1)
+        return npos;
+    if (static_cast<int>(newDepth) < nextDepth - 1)
+        return npos;
+    if (static_cast<int>(newDepth + relativeDeepest) + 1 < nextDepth)
+        return npos;
+    std::vector<Event> moved(events.begin() + static_cast<std::ptrdiff_t>(index),
+                             events.begin() + static_cast<std::ptrdiff_t>(end));
+    events.erase(events.begin() + static_cast<std::ptrdiff_t>(index),
+                 events.begin() + static_cast<std::ptrdiff_t>(end));
+    for (Event& event : moved) {
+        event.depth = static_cast<std::uint8_t>(
+            newDepth + (event.depth - rootDepth));
+    }
+    events.insert(events.begin() + static_cast<std::ptrdiff_t>(target),
+                  std::make_move_iterator(moved.begin()),
+                  std::make_move_iterator(moved.end()));
+    return target;
+}
+
+std::vector<Event> EventSheet::CopySubtree(const std::uint64_t id) const
+{
+    const std::size_t index = IndexOf(id);
+    if (index == npos)
+        return {};
+    const std::size_t end = SubtreeEnd(index);
+    std::vector<Event> subtree(events.begin() + static_cast<std::ptrdiff_t>(index),
+                               events.begin() + static_cast<std::ptrdiff_t>(end));
+    const std::uint8_t rootDepth = subtree.front().depth;
+    for (Event& event : subtree)
+        event.depth = static_cast<std::uint8_t>(event.depth - rootDepth);
+    return subtree;
+}
+
+Event* EventSheet::InsertSubtree(const std::size_t insertIndex, const std::uint8_t depth,
+                                 std::vector<Event> subtree)
+{
+    if (subtree.empty() || insertIndex > events.size() || depth > MaxEventDepth)
+        return nullptr;
+    if (subtree.front().depth != 0)
+        return nullptr; // depths must be relative to the root
+    std::uint8_t relativeDeepest = 0;
+    for (const Event& event : subtree)
+        relativeDeepest = (std::max)(relativeDeepest, event.depth);
+    if (depth + relativeDeepest > MaxEventDepth)
+        return nullptr;
+    if (events.size() + subtree.size() > MaxEvents)
+        return nullptr;
+    if ((insertIndex == 0 && depth != 0) ||
+        (insertIndex > 0 &&
+         static_cast<int>(depth) > events[insertIndex - 1].depth + 1))
+        return nullptr;
+    if (insertIndex < events.size() &&
+        static_cast<int>(depth + relativeDeepest) + 1 < events[insertIndex].depth)
+        return nullptr;
+    for (Event& event : subtree) {
+        event.depth = static_cast<std::uint8_t>(depth + event.depth);
+        event.id = AllocateId();
+        for (Condition& condition : event.conditions)
+            condition.id = AllocateId();
+        for (Action& action : event.actions)
+            action.id = AllocateId();
+    }
+    events.insert(events.begin() + static_cast<std::ptrdiff_t>(insertIndex),
+                  std::make_move_iterator(subtree.begin()),
+                  std::make_move_iterator(subtree.end()));
+    return &events[insertIndex];
 }
 
 Condition* EventSheet::AddCondition(const std::uint64_t eventId)
@@ -205,6 +473,7 @@ int ConditionModeLimit(const ConditionKind kind)
     case ConditionKind::MaterialTexture: return 1;
     case ConditionKind::MouseWheel: return 1;
     case ConditionKind::MouseOverObject: return 1;
+    case ConditionKind::LightShadowQuality: return 2;
     default: return 0;
     }
 }
@@ -246,6 +515,14 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
         const Event& event = sheet.events[eventIndex];
         const std::string eventName = "Event " + std::to_string(eventIndex + 1) +
             " (id " + std::to_string(event.id) + ")";
+        if (event.depth > EventSheet::MaxEventDepth)
+            return fail(eventName + " is nested too deeply.");
+        if (eventIndex == 0) {
+            if (event.depth != 0)
+                return fail("The first event must be at the top level (depth 0).");
+        } else if (event.depth > sheet.events[eventIndex - 1].depth + 1) {
+            return fail(eventName + " skips a nesting level.");
+        }
         if (!acceptId(event.id, eventName))
             return fail(idError);
         if (event.conditions.size() > EventSheet::MaxConditionsPerEvent)
@@ -372,6 +649,15 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             case ActionKind::SetCursorMode:
                 if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
                     return fail("Event sheet cursor action has an invalid mode.");
+                break;
+            case ActionKind::SetLightEnabled:
+            case ActionKind::SetLightShadowsEnabled:
+                if (action.mode > 2)
+                    return fail("Event sheet light action has an invalid mode.");
+                break;
+            case ActionKind::SetLightShadowQuality:
+                if (action.mode > 2)
+                    return fail("Event sheet light action has an invalid shadow quality.");
                 break;
             default: break;
             }

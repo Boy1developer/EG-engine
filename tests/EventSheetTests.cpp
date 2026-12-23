@@ -324,8 +324,8 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 11") != std::string::npos,
-          "scene documents are version 11");
+    Check(document.find("\"version\": 13") != std::string::npos,
+          "scene documents are version 12");
 
     eg::Scene loaded;
     Check(eg::DeserializeScene(withEvents, loaded, &error),
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 11";
+    const std::string version11 = "\"version\": 13";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -869,6 +869,376 @@ void TestObjectMetrics()
     cache.Invalidate(0);
     Check(NearlyEqual(cache.Get(0, cube, noProvider).center.x, 5.0F),
           "invalidating recomputes the derived data");
+}
+
+void TestDirectionalLightEvents()
+{
+    const eg::BoundsProvider noProvider;
+    eg::SceneObject light;
+    light.type = eg::ObjectType::DirectionalLight;
+    eg::DirectionalLight& settings = light.directionalLight;
+
+    // Every light number reads its field.
+    settings.intensity = 2.5F;
+    settings.color = {0.25F, 0.5F, 0.75F};
+    settings.shadowStrength = 0.4F;
+    settings.shadowBias = 0.02F;
+    float value = 0.0F;
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightIntensity, noProvider, value) &&
+              NearlyEqual(value, 2.5F), "light intensity reads from the light");
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightColorR, noProvider, value) &&
+              NearlyEqual(value, 0.25F) &&
+              eg::ReadObjectProperty(light, eg::ObjectProperty::LightColorG, noProvider, value) &&
+              NearlyEqual(value, 0.5F) &&
+              eg::ReadObjectProperty(light, eg::ObjectProperty::LightColorB, noProvider, value) &&
+              NearlyEqual(value, 0.75F),
+          "the color channels read from the light color");
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightShadowStrength, noProvider,
+                                 value) && NearlyEqual(value, 0.4F),
+          "the shadow strength reads from the light");
+    Check(eg::ReadObjectProperty(light, eg::ObjectProperty::LightShadowBias, noProvider,
+                                 value) && NearlyEqual(value, 0.02F),
+          "the shadow bias reads from the light");
+
+    // Writes clamp to the documented ranges and say when they did.
+    bool clamped = false;
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  1.0e9F, noProvider, &clamped) && clamped &&
+              NearlyEqual(settings.intensity, 16.0F),
+          "intensity clamps at 16");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  -5.0F, noProvider, &clamped) && clamped &&
+              NearlyEqual(settings.intensity, 0.0F),
+          "intensity clamps at 0");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightColorG, eg::ModifyOp::Set,
+                                  2.0F, noProvider) && NearlyEqual(settings.color.y, 1.0F),
+          "a color channel clamps at 1");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightShadowBias, eg::ModifyOp::Set,
+                                  1.0F, noProvider) && NearlyEqual(settings.shadowBias, 0.1F),
+          "the shadow bias clamps at 0.1");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                  3.0F, noProvider, &clamped) && !clamped,
+          "an in-range write is not reported as clamped");
+
+    // Modifications combine with the current value.
+    settings.intensity = 2.0F;
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Add,
+                                  3.0F, noProvider) && NearlyEqual(settings.intensity, 5.0F),
+          "add modifies the intensity");
+    Check(eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity,
+                                  eg::ModifyOp::Multiply, 2.0F, noProvider) &&
+              NearlyEqual(settings.intensity, 10.0F),
+          "multiply modifies the intensity");
+
+    // Invalid results leave the value unchanged.
+    const float before = settings.intensity;
+    Check(!eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity,
+                                   eg::ModifyOp::Divide, 0.0F, noProvider),
+          "dividing a light value by zero is refused");
+    Check(!eg::WriteObjectProperty(light, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                   std::numeric_limits<float>::quiet_NaN(), noProvider),
+          "a NaN light write is refused");
+    Check(NearlyEqual(settings.intensity, before), "refused light writes leave the value");
+
+    // Non-light objects never see the unused light member.
+    eg::SceneObject cube;
+    cube.type = eg::ObjectType::Cube;
+    Check(!eg::ReadObjectProperty(cube, eg::ObjectProperty::LightIntensity, noProvider, value),
+          "a cube has no light intensity");
+    Check(!eg::WriteObjectProperty(cube, eg::ObjectProperty::LightIntensity, eg::ModifyOp::Set,
+                                   1.0F, noProvider),
+          "a cube cannot write a light intensity");
+
+    // An event writes the light and another event's expression reads it.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Action* setIntensity = sheet.AddAction(event->id);
+        setIntensity->kind = eg::ActionKind::ObjectNumber;
+        setIntensity->objectId = lightId;
+        setIntensity->property = eg::ObjectProperty::LightIntensity;
+        setIntensity->modify = eg::ModifyOp::Set;
+        setIntensity->args = {"4"};
+        eg::Event* reader = sheet.AddEvent();
+        eg::Condition* readBack = sheet.AddCondition(reader->id);
+        readBack->kind = eg::ConditionKind::ObjectNumber;
+        readBack->objectId = cubeId;
+        readBack->property = eg::ObjectProperty::PositionX;
+        readBack->compare = eg::CompareOp::Less;
+        readBack->value = "obj(" + std::to_string(lightId) + ").LightIntensity";
+        eg::Action* fire = sheet.AddAction(reader->id);
+        fire->kind = eg::ActionKind::ObjectNumber;
+        fire->objectId = cubeId;
+        fire->property = eg::ObjectProperty::PositionX;
+        fire->modify = eg::ModifyOp::Set;
+        fire->args = {"7"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(lightId)->directionalLight.intensity, 4.0F),
+              "an event writes the light intensity");
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 7.0F),
+              "an expression reads the light intensity");
+    }
+
+    // The row survives save/load.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::ObjectNumber;
+        condition->objectId = lightId;
+        condition->property = eg::ObjectProperty::LightShadowBias;
+        condition->compare = eg::CompareOp::Less;
+        condition->value = "0.05";
+        condition->key = eg::KeyCode::W; // existing sheet validation rule
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "a light row serializes: " + error);
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "a light row loads: " + error);
+        Check(loaded.Events() == scene.Events(), "the light row round trips");
+    }
+
+    // Stop restores the edit scene.
+    {
+        eg::Scene edit;
+        const std::uint64_t lightId = edit.AddDirectionalLight();
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* action = edit.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = lightId;
+        action->property = eg::ObjectProperty::LightIntensity;
+        action->modify = eg::ModifyOp::Set;
+        action->args = {"9"};
+        const float editValue = edit.FindObject(lightId)->directionalLight.intensity;
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(NearlyEqual(session.RuntimeScene()->FindObject(lightId)->directionalLight.intensity,
+                          9.0F),
+              "the runtime scene applies the light action");
+        session.Stop();
+        Check(NearlyEqual(edit.FindObject(lightId)->directionalLight.intensity, editValue),
+              "Stop keeps the edit light unchanged");
+    }
+}
+
+void TestDirectionalLightStateRows()
+{
+    // Every scenario gets its own runtime: changing a row after Start does
+    // not recompile the sheet (the structure revision is unchanged).
+    const auto run = [](eg::Scene& scene) {
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    };
+
+    // Color: set with per-channel clamping.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        light.color = {0.5F, 0.5F, 0.5F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightColor;
+        action->objectId = lightId;
+        action->args = {"0.25", "2", "0.75"};
+        run(scene);
+        Check(NearlyEqual(light.color.x, 0.25F) && NearlyEqual(light.color.y, 1.0F) &&
+                  NearlyEqual(light.color.z, 0.75F),
+              "the light color is set and each channel is clamped");
+    }
+    // Color is all-or-nothing: one non-finite channel writes nothing.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        light.color = {0.5F, 0.5F, 0.5F};
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightColor;
+        action->objectId = lightId;
+        action->args = {"0.1", "0.2",
+                        "1/(obj(" + std::to_string(lightId) + ").X - obj(" +
+                            std::to_string(lightId) + ").X)"};
+        run(scene);
+        Check(light.color == eg::Vec3{0.5F, 0.5F, 0.5F},
+              "a non-finite color channel writes no channel");
+    }
+    // Enabled: off, on, and toggle twice.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightEnabled;
+        action->objectId = lightId;
+        action->mode = 0;
+        run(scene);
+        Check(!light.enabled, "the light can be turned off");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        light.enabled = false;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightEnabled;
+        action->objectId = lightId;
+        action->mode = 1;
+        run(scene);
+        Check(light.enabled, "the light can be turned on");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightEnabled;
+        action->objectId = lightId;
+        action->mode = 2;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(!light.enabled, "toggle turns the light off");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(light.enabled, "a second toggle turns it back on");
+    }
+    // Shadows toggle and quality.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        light.shadowsEnabled = true;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightShadowsEnabled;
+        action->objectId = lightId;
+        action->mode = 0;
+        run(scene);
+        Check(!light.shadowsEnabled, "the light shadows can be turned off");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        light.shadowQuality = eg::ShadowQuality::Medium;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightShadowQuality;
+        action->objectId = lightId;
+        action->mode = 2;
+        run(scene);
+        Check(light.shadowQuality == eg::ShadowQuality::High, "the shadow quality is set");
+    }
+    // Conditions: enabled (NOT), shadows, quality.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::DirectionalLight& light = scene.FindObject(lightId)->directionalLight;
+        light.enabled = false;
+        light.shadowsEnabled = false;
+        light.shadowQuality = eg::ShadowQuality::Low;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Condition* condition = sheet.AddCondition(event->id);
+        condition->kind = eg::ConditionKind::LightEnabled;
+        condition->objectId = lightId;
+        condition->negate = true;
+        eg::Action* action = sheet.AddAction(event->id);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        run(scene);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "NOT light enabled fires for a disabled light");
+        light.enabled = true;
+        condition->negate = false;
+        condition->kind = eg::ConditionKind::LightShadowsEnabled;
+        run(scene);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "light shadows enabled is false");
+        condition->kind = eg::ConditionKind::LightShadowQuality;
+        condition->mode = 0;
+        run(scene);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 2.0F),
+              "the shadow quality condition matches the light");
+    }
+    // Missing or non-light objects never fire, even under NOT.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        for (const std::uint64_t objectId : {cubeId, std::uint64_t{999}}) {
+            eg::EventSheet& sheet = scene.Events();
+            eg::Event* event = sheet.AddEvent();
+            eg::Condition* condition = sheet.AddCondition(event->id);
+            condition->kind = eg::ConditionKind::LightEnabled;
+            condition->objectId = objectId;
+            condition->negate = true;
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::ObjectNumber;
+            action->objectId = cubeId;
+            action->property = eg::ObjectProperty::PositionX;
+            action->modify = eg::ModifyOp::Add;
+            action->args = {"1"};
+        }
+        run(scene);
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a light condition on a missing or non-light object never fires, even under NOT");
+    }
+    // Serialization round trip.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* condition = scene.Events().AddCondition(event->id);
+        condition->kind = eg::ConditionKind::LightShadowQuality;
+        condition->objectId = lightId;
+        condition->mode = 1;
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightColor;
+        action->objectId = lightId;
+        action->args = {"0.1", "0.2", "0.3"};
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "the light rows serialize: " + error);
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "the light rows load: " + error);
+        Check(loaded.Events() == scene.Events(), "the light rows round trip");
+    }
+    // An invalid mode is rejected by validation (what the loader runs).
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::SetLightShadowQuality;
+        action->objectId = lightId;
+        action->mode = 3;
+        std::string error;
+        Check(!eg::ValidateEventSheet(scene.Events(), &error),
+              "an out-of-range light mode is rejected");
+        Check(!error.empty(), "the rejection has a reason");
+        action->mode = 2;
+        Check(eg::ValidateEventSheet(scene.Events(), &error),
+              "the valid light mode passes");
+    }
 }
 
 void TestInputLatch()
@@ -1478,6 +1848,176 @@ void TestEventRuntime()
         runtime.Tick(scene, 1.0F / 60.0F, latch.ConsumeForTick());
         Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
               "the event stops after release-all even while the key is held");
+    }
+}
+
+void TestEventHierarchyRuntime()
+{
+    // A sub-event runs only after its parent's conditions passed.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Condition* gate = sheet.AddCondition(parent);
+        gate->kind = eg::ConditionKind::KeyPressed;
+        gate->key = eg::KeyCode::W;
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a sub-event does not run when its parent condition fails");
+        runtime.Tick(scene, 1.0F / 60.0F, Pressed(eg::KeyCode::W));
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1.0F),
+              "a sub-event runs after its parent");
+    }
+    // Parent actions run first, then children depth first in order.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const auto addAction = [&sheet, cubeId](const std::uint64_t eventId,
+                                               const char* amount) {
+            eg::Action* action = sheet.AddAction(eventId);
+            action->kind = eg::ActionKind::ObjectNumber;
+            action->objectId = cubeId;
+            action->property = eg::ObjectProperty::PositionX;
+            action->modify = eg::ModifyOp::Add;
+            action->args = {amount};
+        };
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        addAction(parent, "1");
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        addAction(child, "10");
+        const std::uint64_t grandChild = sheet.AddChildEvent(child)->id;
+        addAction(grandChild, "100");
+        const std::uint64_t secondChild = sheet.AddChildEvent(parent)->id;
+        addAction(secondChild, "1000");
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 1111.0F),
+              "a parent runs before its children, depth first in order");
+    }
+    // A disabled parent disables its subtree.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        sheet.FindEvent(parent)->enabled = false;
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a disabled parent disables its subtree");
+    }
+    // A parent dropped for an invalid expression drops its subtree too.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Condition* broken = sheet.AddCondition(parent);
+        broken->kind = eg::ConditionKind::ObjectNumber;
+        broken->objectId = cubeId;
+        broken->value = "(";
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        Check(runtime.DroppedRowCount() == 1, "the invalid parent row is reported once");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 0.0F),
+              "a dropped parent drops its subtree");
+    }
+    // A parent action is visible to a child condition in the same tick.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Action* setX = sheet.AddAction(parent);
+        setX->kind = eg::ActionKind::ObjectNumber;
+        setX->objectId = cubeId;
+        setX->property = eg::ObjectProperty::PositionX;
+        setX->modify = eg::ModifyOp::Set;
+        setX->args = {"5"};
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Condition* seesX = sheet.AddCondition(child);
+        seesX->kind = eg::ConditionKind::ObjectNumber;
+        seesX->objectId = cubeId;
+        seesX->property = eg::ObjectProperty::PositionX;
+        seesX->compare = eg::CompareOp::Equal;
+        seesX->value = "5";
+        eg::Action* bumpY = sheet.AddAction(child);
+        bumpY->kind = eg::ActionKind::ObjectNumber;
+        bumpY->objectId = cubeId;
+        bumpY->property = eg::ObjectProperty::PositionY;
+        bumpY->modify = eg::ModifyOp::Add;
+        bumpY->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.y, 1.0F),
+              "a child condition sees its parent's action in the same tick");
+    }
+    // The debug trace records the parent and each child that fired.
+    {
+        eg::Scene scene;
+        eg::EventSheet& sheet = scene.Events();
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.SetDebugTrace(true);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(runtime.FiredEvents() == std::vector<std::uint64_t>({parent, child}),
+              "the trace lists the parent before its child");
+    }
+    // Nested ticks allocate nothing.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const std::uint64_t parent = sheet.AddEvent()->id;
+        eg::Condition* gate = sheet.AddCondition(parent);
+        gate->kind = eg::ConditionKind::KeyPressed;
+        gate->key = eg::KeyCode::W;
+        const std::uint64_t child = sheet.AddChildEvent(parent)->id;
+        eg::Action* action = sheet.AddAction(child);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        const eg::InputSnapshot input = Pressed(eg::KeyCode::W);
+        runtime.Tick(scene, 1.0F / 60.0F, input); // compile happened at Start
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 1000; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a thousand nested runtime ticks allocate nothing");
     }
 }
 
@@ -4831,6 +5371,30 @@ void TestMaterialSoak()
 
 } // namespace
 
+void TestMaterialKindHelpers()
+{
+    Check(eg::IsMaterialConditionKind(eg::ConditionKind::MaterialNumber),
+          "material number is a material condition");
+    Check(eg::IsMaterialConditionKind(eg::ConditionKind::MaterialTexture),
+          "material texture is a material condition");
+    Check(eg::IsMaterialConditionKind(eg::ConditionKind::ObjectOpacityFading),
+          "opacity fading is a material condition");
+    Check(!eg::IsMaterialConditionKind(eg::ConditionKind::ObjectNumber),
+          "object number is not a material condition");
+    Check(!eg::IsMaterialConditionKind(eg::ConditionKind::MouseWheel),
+          "mouse wheel is not a material condition");
+    Check(eg::IsMaterialActionKind(eg::ActionKind::SetMaterialNumber),
+          "set material number is a material action");
+    Check(eg::IsMaterialActionKind(eg::ActionKind::TweenMaterialColor),
+          "tween material color is a material action");
+    Check(eg::IsMaterialActionKind(eg::ActionKind::FadeOpacity),
+          "fade opacity is a material action");
+    Check(!eg::IsMaterialActionKind(eg::ActionKind::SetPosition),
+          "set position is not a material action");
+    Check(!eg::IsMaterialActionKind(eg::ActionKind::SetCursorMode),
+          "set cursor mode is not a material action");
+}
+
 int main()
 {
     TestEnumNames();
@@ -4846,10 +5410,13 @@ int main()
     TestMouseExpressions();
     TestExpressionNames();
     TestObjectMetrics();
+    TestDirectionalLightEvents();
+    TestDirectionalLightStateRows();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();
     TestEventRuntime();
+    TestEventHierarchyRuntime();
     TestMouseConditions();
     TestMousePicking();
     TestCursorLock();
@@ -4858,6 +5425,7 @@ int main()
     TestEventHistory();
     TestEventSheetInvariants();
     TestActionArgumentCounts();
+    TestMaterialKindHelpers();
     TestNumericPolicy();
     TestDistanceConditionWithInvalidConstant();
     TestObjectIdsAreNotReused();

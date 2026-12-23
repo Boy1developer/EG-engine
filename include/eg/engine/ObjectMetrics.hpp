@@ -46,14 +46,20 @@ bool WorldBounds(const SceneObject& object, const BoundsProvider& provider, Deri
 bool ReadObjectProperty(const SceneObject& object, ObjectProperty property,
                         const BoundsProvider& provider, float& result);
 
+// True for the directional light numbers (intensity, color channels, shadow
+// strength and bias): they read and write the light, never the bounds.
+bool IsLightProperty(ObjectProperty property);
+
 // Applies a modification to one property. Position and center values move the
 // transform, width/height/depth rewrite the matching scale axis, and scale
-// values touch all three axes where the property says so. Returns false when
-// the property cannot be written (bounds/center of a light, a zero base
-// extent, division by zero or a non-finite result) - the caller skips the
+// values touch all three axes where the property says so. Light values are
+// clamped to their range and report it through `clamped` when asked. Returns
+// false when the property cannot be written (bounds/center of a light, a zero
+// base extent, division by zero or a non-finite result) - the caller skips the
 // action and logs once.
 bool WriteObjectProperty(SceneObject& object, ObjectProperty property, ModifyOp modify,
-                         float value, const BoundsProvider& provider);
+                         float value, const BoundsProvider& provider,
+                         bool* clamped = nullptr);
 
 // Center-to-center distance in 3D (squared variant for comparisons).
 float DistanceBetween(const SceneObject& first, const SceneObject& second,
