@@ -39,6 +39,10 @@ using EventLogSink = void (*)(void* context, const EventLogEntry& entry);
 
 inline constexpr std::uint32_t kNoObjectIndex = 0xffffffffU;
 
+// Live instances the create action can make in one Play session. Deleting
+// frees a place.
+inline constexpr std::size_t kMaxRuntimeInstances = 1000;
+
 enum class ConditionOp : std::uint8_t {
     AnyKeyPressed,
     AnyKeyReleased,
@@ -112,6 +116,7 @@ enum class ActionOp : std::uint8_t {
     SetLightEnabled,
     SetLightShadowsEnabled,
     SetLightShadowQuality,
+    CreateObject,
     Count,
 };
 
@@ -474,6 +479,8 @@ private:
     std::uint64_t m_tickCount = 0;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
     std::size_t m_droppedRows = 0;
+    // Live instances created by the create action (reset by Start and Stop).
+    std::size_t m_runtimeInstances = 0;
     bool m_running = false;
 };
 

@@ -53,6 +53,22 @@ SceneObject& Scene::AddObject(const ObjectType type)
     return m_objects.back();
 }
 
+std::size_t Scene::AppendRuntimeInstance(const SceneObject& source, const Vec3& position)
+{
+    SceneObject instance = source;
+    instance.id = m_nextId++;
+    instance.templateId = 0; // a runtime copy is not a library instance
+    instance.parentId = 0;
+    instance.transform.position = position;
+    // Unique name so name-based expressions stay unambiguous; ids are unique.
+    instance.name = source.name + " #" + std::to_string(instance.id);
+    m_objects.push_back(std::move(instance));
+    ++m_objectTypeCounts[static_cast<std::size_t>(m_objects.back().type)];
+    // No structure revision bump: compiled rows keep their indices and the
+    // new object is appended after all of them.
+    return m_objects.size() - 1;
+}
+
 std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
 {
     if (ObjectTypeName(type).empty()) return 0;

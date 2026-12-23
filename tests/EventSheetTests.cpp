@@ -1262,6 +1262,101 @@ void TestCreateObjectActionModel()
     Check(loaded.Events() == scene.Events(), "the create action round trips");
 }
 
+void TestCreateObjectRuntime()
+{
+    // A creation appends a copy at the position with a new id, without a
+    // structure revision bump.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {10.0F, 20.0F, 30.0F};
+        const std::uint64_t revision = scene.StructureRevision();
+        const std::size_t objectCount = scene.Objects().size();
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::CreateObject;
+        action->objectId = cubeId;
+        action->args = {"1", "2", "3"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == objectCount + 1,
+              "the create action appends one object");
+        Check(scene.StructureRevision() == revision,
+              "creating does not bump the structure revision");
+        const eg::SceneObject& instance = scene.Objects().back();
+        Check(instance.id != cubeId, "the instance has a new id");
+        Check(instance.type == eg::ObjectType::Cube, "the instance copies the type");
+        Check(instance.transform.position == eg::Vec3{1.0F, 2.0F, 3.0F},
+              "the instance is at the requested position");
+        Check(instance.transform.rotation == scene.FindObject(cubeId)->transform.rotation,
+              "the instance copies the rotation");
+    }
+    // Lights are never created; a missing source or a NaN position creates
+    // nothing.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const auto addCreate = [&sheet](const std::uint64_t sourceId,
+                                        std::vector<std::string> args) {
+            eg::Event* event = sheet.AddEvent();
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::CreateObject;
+            action->objectId = sourceId;
+            action->args = std::move(args);
+        };
+        addCreate(lightId, {"0", "0", "0"});
+        addCreate(999999, {"0", "0", "0"});
+        addCreate(cubeId, {"1/(obj(" + std::to_string(cubeId) + ").X - obj(" +
+            std::to_string(cubeId) + ").X)", "0", "0"});
+        const std::size_t objectCount = scene.Objects().size();
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == objectCount,
+              "lights, missing sources and NaN positions create nothing");
+    }
+    // The limit is 1000 live instances.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::CreateObject;
+        action->objectId = cubeId;
+        action->args = {"0", "0", "0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 1005; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == 1 + eg::kMaxRuntimeInstances,
+              "the create limit is 1000 live instances");
+    }
+    // The instances live in the runtime scene only.
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* action = edit.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::CreateObject;
+        action->objectId = cubeId;
+        action->args = {"0", "0", "0"};
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(session.RuntimeScene()->Objects().size() == edit.Objects().size() + 2,
+              "the runtime scene gets the instances");
+        session.Stop();
+        Check(edit.Objects().size() == 1, "the edit scene never gets the instances");
+    }
+}
+
 void TestInputLatch()
 {
     for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
@@ -5434,6 +5529,7 @@ int main()
     TestDirectionalLightEvents();
     TestDirectionalLightStateRows();
     TestCreateObjectActionModel();
+    TestCreateObjectRuntime();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

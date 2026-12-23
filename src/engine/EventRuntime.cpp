@@ -153,6 +153,7 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_tickCount = 0;
     m_randomState = settings.randomSeed;
     m_running = true;
+    m_runtimeInstances = 0;
     m_requestedCursor = CursorMode::Normal;
     // A new run starts with no hover history and no drag.
     m_hoverFrame = 0xffffffffU;
@@ -200,6 +201,7 @@ void EventRuntime::Stop()
     m_requestedCursor = CursorMode::Normal;
     m_elapsed = 0.0;
     m_tickCount = 0;
+    m_runtimeInstances = 0;
 }
 
 void EventRuntime::SetDebugTrace(const bool enabled)
@@ -302,6 +304,18 @@ void EventRuntime::Compile(Scene& scene)
         m_sheet.events.push_back(compiled);
     }
     closeToDepth(0);
+
+    // Creating objects appends to the object list during Tick: reserve it and
+    // the per-object derived cache once, at Compile, so Tick never allocates.
+    const bool createsObjects =
+        std::any_of(m_sheet.actions.begin(), m_sheet.actions.end(),
+                    [](const CompiledAction& action) {
+                        return action.opcode == ActionOp::CreateObject;
+                    });
+    if (createsObjects) {
+        scene.Objects().reserve(scene.Objects().size() + kMaxRuntimeInstances);
+        m_derived.Reset(scene.Objects().size() + kMaxRuntimeInstances);
+    }
     m_logged.assign(m_sheet.actions.size(), false);
     m_conditionLogged.assign(m_sheet.conditions.size(), false);
     m_stats = EventRuntimeStats{};
@@ -1102,7 +1116,7 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         return true;
     }
     compiled.object = FindObjectIndex(scene, action.objectId);
-    if (compiled.object == kNoObjectIndex)
+    if (compiled.object == kNoObjectIndex && action.kind != ActionKind::CreateObject)
         return true; // missing object: the action is skipped, the event stays
 
     std::size_t argumentCount = 0;
@@ -1327,6 +1341,10 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         argumentCount = action.kind == ActionKind::SetLightColor ? 3 : 0;
         break;
     }
+    case ActionKind::CreateObject:
+        compiled.opcode = ActionOp::CreateObject;
+        argumentCount = 3;
+        break;
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -2114,6 +2132,37 @@ void EventRuntime::RollEdgeStates(TickContext& context)
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
                              TickContext& context)
 {
+    if (action.opcode == ActionOp::CreateObject) {
+        // The source is copied by value first: appending reallocates nothing
+        // (reserved at Compile) but the reference would still be invalidated.
+        const auto argument = [&](const std::size_t index) {
+            return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
+        };
+        const Vec3 position{argument(0), argument(1), argument(2)};
+        if (action.object == kNoObjectIndex || action.object >= context.scene->Objects().size()) {
+            ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const SceneObject source = context.scene->Objects()[action.object];
+        if (source.type == ObjectType::DirectionalLight) {
+            // Lights are scene places, not instances: never create one.
+            ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!FiniteVec3(position)) {
+            ReportSkipped(actionIndex, action, EventLogKind::NonFiniteResult);
+            return;
+        }
+        if (m_runtimeInstances >= kMaxRuntimeInstances) {
+            ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
+            return;
+        }
+        context.scene->AppendRuntimeInstance(source, position);
+        ++m_runtimeInstances;
+        if (m_objectTweens.size() < context.scene->Objects().size())
+            m_objectTweens.resize(context.scene->Objects().size(), 0);
+        return;
+    }
     if (action.opcode == ActionOp::SetCursorMode) {
         // The last write of the frame wins; the editor applies it through
         // CursorLockPolicy (Alt, Pause, Stop and focus loss override it).

@@ -164,6 +164,12 @@ public:
     bool ReplaceTemplates(std::vector<ObjectTemplate> templates);
     std::uint64_t DuplicateObject(std::uint64_t id);
     bool RemoveObject(std::uint64_t id);
+    // Event runtime only: appends a live copy of a source object (mesh/model
+    // fields, materials, rotation, scale, shadow flags) with a fresh id at the
+    // given position. Never bumps the structure revision - compiled event rows
+    // keep their indices - so the runtime grows its own per-object tables.
+    // Returns the index of the new object; the object list may reallocate.
+    std::size_t AppendRuntimeInstance(const SceneObject& source, const Vec3& position);
     bool SetParent(std::uint64_t id, std::uint64_t parentId);
     bool ReplaceObjects(std::vector<SceneObject> objects);
     SceneObject* FindObject(std::uint64_t id);
