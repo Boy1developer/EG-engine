@@ -65,7 +65,7 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
                      "tween_material_color", "reset_material_property", "fade_opacity",
                      "set_cursor_mode", "set_light_color", "set_light_enabled",
                      "set_light_shadows_enabled", "set_light_shadow_quality",
-                     "create_object"};
+                     "create_object", "delete_object"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -620,6 +620,9 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     case ActionKind::CreateObject:
         return "Create an instance of " + name + " at (" + Argument(action, 0) + ", " +
             Argument(action, 1) + ", " + Argument(action, 2) + ")";
+    case ActionKind::DeleteObject:
+        return action.mode == 1 ? "Delete every instance of " + name
+                                : "Delete " + name;
     default: return "Unknown action";
     }
 }

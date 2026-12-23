@@ -2234,6 +2234,8 @@ void EditorPanels::DrawObjectList(Scene& scene)
     // scene, selectable in the viewport, and counted in the Library).
     std::unordered_map<std::uint64_t, std::uint64_t> masterRepresentative;
     for (const SceneObject& entry : scene.Objects()) {
+        if (entry.runtimeDead)
+            continue; // deleted runtime instance: no row
         if (entry.templateId != 0)
             masterRepresentative.try_emplace(entry.templateId, entry.id);
     }
@@ -2242,6 +2244,8 @@ void EditorPanels::DrawObjectList(Scene& scene)
                                          const int depth,
                                          std::unordered_set<std::uint64_t>& visited) -> void {
         for (const SceneObject& object : scene.Objects()) {
+            if (object.runtimeDead)
+                continue; // deleted runtime instance: no row
             if (object.parentId != parentId || !visited.insert(object.id).second)
                 continue;
             const bool selected = std::find(m_selectedObjectIds.begin(), m_selectedObjectIds.end(), object.id) !=
@@ -3033,7 +3037,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                    -(std::numeric_limits<float>::max)()};
                 bool haveBounds = false;
                 for (const SceneObject& entry : scene.Objects()) {
-                    if (entry.type == ObjectType::DirectionalLight)
+                    if (entry.runtimeDead || entry.type == ObjectType::DirectionalLight)
                         continue;
                     Vec3 boundsCenter{};
                     float boundsRadius = 0.0F;

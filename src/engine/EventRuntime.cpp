@@ -25,6 +25,7 @@ struct TickContext {
     struct Redirect {
         std::uint32_t sourceIndex = kNoObjectIndex;
         std::uint32_t instanceIndex = kNoObjectIndex;
+        std::uint32_t generation = 0; // instance slot generation at creation
         std::uint32_t untilEvent = 0; // compiled event index, exclusive
     };
     std::array<Redirect, EventSheet::MaxEventDepth + 2> redirects{};
@@ -37,8 +38,16 @@ struct TickContext {
             return index;
         for (std::size_t entry = redirectCount; entry > 0; --entry) {
             const Redirect& redirect = redirects[entry - 1];
-            if (redirect.sourceIndex == index)
-                return redirect.instanceIndex;
+            if (redirect.sourceIndex != index)
+                continue;
+            // The instance must still be the same live object: a deleted or
+            // reused slot never resolves, so a stale redirect cannot reach a
+            // new object that took its place.
+            if (scene == nullptr || scene->IsRuntimeSlotDead(redirect.instanceIndex) ||
+                scene->Objects()[redirect.instanceIndex].runtimeGeneration !=
+                    redirect.generation)
+                return kNoObjectIndex;
+            return redirect.instanceIndex;
         }
         return index;
     }
@@ -59,7 +68,7 @@ std::uint32_t FindObjectIndex(const Scene& scene, const std::uint64_t id)
         return kNoObjectIndex;
     const std::vector<SceneObject>& objects = scene.Objects();
     for (std::size_t index = 0; index < objects.size(); ++index) {
-        if (objects[index].id == id)
+        if (objects[index].id == id && !objects[index].runtimeDead)
             return static_cast<std::uint32_t>(index);
     }
     return kNoObjectIndex;
@@ -70,6 +79,8 @@ std::uint64_t ResolveObjectName(const Scene& scene, const std::string_view name)
     std::uint64_t foundId = 0;
     std::size_t matches = 0;
     for (const SceneObject& object : scene.Objects()) {
+        if (object.runtimeDead)
+            continue;
         if (object.name == name) {
             foundId = object.id;
             ++matches;
@@ -84,6 +95,8 @@ bool ReadObjectValue(TickContext& context, const std::uint32_t index,
     if (index == kNoObjectIndex || index >= context.scene->Objects().size())
         return false;
     const SceneObject& object = context.scene->Objects()[index];
+    if (object.runtimeDead)
+        return false; // a deleted object has no values
     // Light numbers never need the object bounds (a light has none).
     if (IsLightProperty(property))
         return ReadObjectProperty(object, property, context.bounds, result);
@@ -386,7 +399,8 @@ void EventRuntime::Compile(Scene& scene)
     if (m_dragObjectId != 0) {
         m_dragObject = kNoObjectIndex;
         for (std::uint32_t index = 0; index < scene.Objects().size(); ++index) {
-            if (scene.Objects()[index].id == m_dragObjectId) {
+            if (scene.Objects()[index].id == m_dragObjectId &&
+                !scene.Objects()[index].runtimeDead) {
                 m_dragObject = index;
                 break;
             }
@@ -1369,6 +1383,13 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         compiled.opcode = ActionOp::CreateObject;
         argumentCount = 3;
         break;
+    case ActionKind::DeleteObject:
+        if (scene.Objects()[compiled.object].type == ObjectType::DirectionalLight)
+            return true; // lights are scene places: events never delete them
+        compiled.opcode = ActionOp::DeleteObject;
+        compiled.mode = action.mode;
+        argumentCount = 0;
+        break;
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -1441,6 +1462,13 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
 {
     const std::uint32_t objectIndex = context.Resolve(condition.object);
     const std::uint32_t otherObjectIndex = context.Resolve(condition.otherObject);
+    // A deleted object (or a redirect to one) makes the row invalid: it is
+    // false even when negated.
+    if ((condition.object != kNoObjectIndex &&
+         context.scene->IsRuntimeSlotDead(objectIndex)) ||
+        (condition.otherObject != kNoObjectIndex &&
+         context.scene->IsRuntimeSlotDead(otherObjectIndex)))
+        return false;
     if (condition.opcode == ConditionOp::AlwaysFalse)
         return false; // missing object reference: false even when negated
     bool result = false;
@@ -1824,6 +1852,8 @@ EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
         return PairOutcome::Invalid;
     SceneObject& objectA = scene.Objects()[first];
     SceneObject& objectB = scene.Objects()[second];
+    if (objectA.runtimeDead || objectB.runtimeDead)
+        return PairOutcome::Invalid;
     if (objectA.type == ObjectType::DirectionalLight ||
         objectB.type == ObjectType::DirectionalLight)
         return PairOutcome::Invalid;
@@ -1944,7 +1974,8 @@ bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t sec
     }
     const SceneObject& innerObject = scene.Objects()[first];
     const SceneObject& outerObject = scene.Objects()[second];
-    if (innerObject.type == ObjectType::DirectionalLight ||
+    if (innerObject.runtimeDead || outerObject.runtimeDead ||
+        innerObject.type == ObjectType::DirectionalLight ||
         outerObject.type == ObjectType::DirectionalLight) {
         invalid = true;
         return false;
@@ -1990,6 +2021,8 @@ bool EventRuntime::TestHoverObject(const std::uint32_t objectIndex, TickContext&
     if (objectIndex >= scene.Objects().size())
         return false;
     const SceneObject& object = scene.Objects()[objectIndex];
+    if (object.runtimeDead)
+        return false;
     const DerivedObject& derived = context.derived->Get(objectIndex, object, context.bounds);
     if (!derived.valid)
         return false;
@@ -2155,11 +2188,46 @@ void EventRuntime::RollEdgeStates(TickContext& context)
     }
 }
 
+void EventRuntime::ReleaseRuntimeSlot(const std::uint32_t index)
+{
+    // Everything keyed by object index must not outlive the object identity.
+    m_derived.Invalidate(index);
+    for (const std::uint32_t tweenIndex : m_activeTweens) {
+        MaterialTween& tween = m_tweens[tweenIndex];
+        if (tween.object == index)
+            DeactivateTween(tween);
+    }
+    if (index < m_objectTweens.size())
+        m_objectTweens[index] = 0; // no live tween survives its object
+    for (MaterialPromotion& promotion : m_promotions) {
+        if (promotion.object == index)
+            promotion.promoted = false;
+    }
+    if (m_dragObject == index) {
+        m_dragObject = kNoObjectIndex;
+        m_dragObjectId = 0;
+        m_dragButton = MouseButton::None;
+    }
+    // The hover cache was computed with the slot's old identity.
+    m_hoverFrame = 0xffffffffU;
+}
+
+void EventRuntime::DeleteRuntimeObject(Scene& scene, const std::uint32_t index)
+{
+    if (!scene.MarkRuntimeSlotDead(index))
+        return;
+    if (scene.Objects()[index].runtimeSource != kNoObjectIndex && m_runtimeInstances > 0)
+        --m_runtimeInstances;
+    ReleaseRuntimeSlot(index);
+}
+
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
                              TickContext& context)
 {
     // Created instances redirect this subtree: use the live target.
     const std::uint32_t resolvedObject = context.Resolve(action.object);
+    // kNoObjectIndex is out of range, so a missing or stale target is dead.
+    const bool objectGone = context.scene->IsRuntimeSlotDead(resolvedObject);
     if (action.opcode == ActionOp::CreateObject) {
         // The source is copied by value first: appending reallocates nothing
         // (reserved at Compile) but the reference would still be invalidated.
@@ -2167,7 +2235,8 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
         };
         const Vec3 position{argument(0), argument(1), argument(2)};
-        if (resolvedObject == kNoObjectIndex || resolvedObject >= context.scene->Objects().size()) {
+        if (objectGone) {
+            // A deleted source cannot be copied.
             ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
             return;
         }
@@ -2192,10 +2261,14 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
             return;
         }
-        const std::size_t instance = context.scene->AppendRuntimeInstance(source, position);
+        const std::size_t instance = context.scene->AppendRuntimeInstance(source, position,
+                                                                          resolvedObject);
         ++m_runtimeInstances;
         if (m_objectTweens.size() < context.scene->Objects().size())
             m_objectTweens.resize(context.scene->Objects().size(), 0);
+        // A reused slot starts a new identity: no cached bounds, tweens,
+        // promotions, hover or drag may leak from its previous object.
+        ReleaseRuntimeSlot(static_cast<std::uint32_t>(instance));
         // Redirect the compiled source index for the rest of this subtree;
         // the last creation wins.
         TickContext::Redirect* slot = nullptr;
@@ -2210,13 +2283,42 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                 : &context.redirects.back();
         }
         *slot = {action.object, static_cast<std::uint32_t>(instance),
+                 context.scene->Objects()[instance].runtimeGeneration,
                  context.currentSubtreeEnd};
+        return;
+    }
+    if (action.opcode == ActionOp::DeleteObject) {
+        if (objectGone)
+            return; // deleting twice (or a missing object) does nothing
+        if (action.mode == 1) {
+            // Every live instance created from this source; the source stays.
+            for (std::uint32_t index = 0;
+                 index < context.scene->Objects().size(); ++index) {
+                if (context.scene->Objects()[index].runtimeDead ||
+                    context.scene->Objects()[index].runtimeSource != resolvedObject)
+                    continue;
+                DeleteRuntimeObject(*context.scene, index);
+            }
+            return;
+        }
+        DeleteRuntimeObject(*context.scene, resolvedObject);
         return;
     }
     if (action.opcode == ActionOp::SetCursorMode) {
         // The last write of the frame wins; the editor applies it through
         // CursorLockPolicy (Alt, Pause, Stop and focus loss override it).
         m_requestedCursor = static_cast<CursorMode>(action.mode);
+        return;
+    }
+    if (objectGone) {
+        // A deleted object: the action is skipped (logged once).
+        ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+        return;
+    }
+    if (action.otherObject != kNoObjectIndex &&
+        context.scene->IsRuntimeSlotDead(action.otherObject)) {
+        // The other object was deleted: same as a missing reference.
+        ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
         return;
     }
     SceneObject& object = context.scene->Objects()[resolvedObject];

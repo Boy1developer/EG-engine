@@ -217,7 +217,8 @@ std::vector<DirectionalShadowKey> BuildDirectionalShadowKeys(const Scene& scene)
 {
     std::vector<ShadowCasterKey> casters;
     for (const SceneObject& object : scene.Objects()) {
-        if (!object.castShadow || object.type == ObjectType::DirectionalLight)
+        if (object.runtimeDead || !object.castShadow ||
+            object.type == ObjectType::DirectionalLight)
             continue;
         casters.push_back({object.id, object.transform.position,
                            object.transform.rotation, object.transform.scale,
@@ -226,7 +227,8 @@ std::vector<DirectionalShadowKey> BuildDirectionalShadowKeys(const Scene& scene)
 
     std::vector<DirectionalShadowKey> keys;
     for (const SceneObject& object : scene.Objects()) {
-        if (object.type != ObjectType::DirectionalLight || !object.directionalLight.enabled ||
+        if (object.runtimeDead || object.type != ObjectType::DirectionalLight ||
+            !object.directionalLight.enabled ||
             !object.directionalLight.shadowsEnabled)
             continue;
         keys.push_back({object.id, object.transform.position, object.transform.rotation,

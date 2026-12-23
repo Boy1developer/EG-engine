@@ -324,7 +324,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 14") != std::string::npos,
+    Check(document.find("\"version\": 15") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 14";
+    const std::string version11 = "\"version\": 15";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1398,6 +1398,214 @@ void TestCreateObjectRedirect()
           "the sibling event sees the source again");
     Check(NearlyEqual(scene.Objects().back().transform.position.x, 105.0F),
           "the child condition and action target the created instance");
+}
+
+void TestDeleteObjectModel()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::DeleteObject;
+    action->objectId = cubeId;
+    action->mode = 1;
+    Check(eg::ActionArgumentCount(action->kind) == 0,
+          "deleting an object takes no arguments");
+    Check(!eg::ToString(eg::ActionKind::DeleteObject).empty(),
+          "the delete action has a stable name");
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error), "a delete action serializes: " + error);
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "a delete action loads: " + error);
+    Check(loaded.Events() == scene.Events(), "the delete action round trips");
+    action->mode = 2;
+    Check(!eg::ValidateEventSheet(scene.Events(), &error),
+          "an invalid delete mode is rejected");
+}
+
+void TestDeleteObjectRuntime()
+{
+    // Mode 0 deletes the object itself; the slot stays for compiled rows and
+    // is skipped instead of being erased.
+    {
+        eg::Scene scene;
+        scene.AddObject(eg::ObjectType::Cube);
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Condition* pressed = sheet.AddCondition(event->id);
+        pressed->kind = eg::ConditionKind::KeyPressed;
+        pressed->key = eg::KeyCode::D;
+        eg::Action* remove = sheet.AddAction(event->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = sphereId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(scene.Objects().size() == 2, "deleting keeps the slot");
+        Check(scene.Objects()[1].runtimeDead, "the slot is marked dead");
+        Check(scene.FindObject(sphereId) == nullptr, "the deleted object is gone");
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(scene.Objects().size() == 2 && scene.Objects()[1].runtimeDead,
+              "deleting twice does nothing");
+    }
+    // A create then a delete of the instance in the same event, and a
+    // negated condition on the deleted instance: false even when negated.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Action* create = sheet.AddAction(event->id);
+        create->kind = eg::ActionKind::CreateObject;
+        create->objectId = cubeId;
+        create->args = {"1", "0", "0"};
+        eg::Action* remove = sheet.AddAction(event->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = cubeId; // follows the redirect to the instance
+        eg::Event* child = sheet.AddChildEvent(event->id);
+        eg::Condition* notGone = sheet.AddCondition(child->id);
+        notGone->kind = eg::ConditionKind::ObjectNumber;
+        notGone->objectId = cubeId;
+        notGone->negate = true;
+        notGone->property = eg::ObjectProperty::PositionX;
+        notGone->compare = eg::CompareOp::Equal;
+        notGone->value = "12345"; // false while alive, so the negation passes
+        eg::Action* mark = sheet.AddAction(child->id);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == 2, "one instance was created");
+        Check(scene.Objects()[1].runtimeDead, "the instance was deleted");
+        Check(scene.Objects()[1].transform.position.y != 99.0F,
+              "a negated condition on a deleted object is false");
+    }
+    // Mode 1 deletes every instance of the source and keeps the source.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* creator = sheet.AddEvent();
+        eg::Action* create = sheet.AddAction(creator->id);
+        create->kind = eg::ActionKind::CreateObject;
+        create->objectId = cubeId;
+        create->args = {"0", "0", "0"};
+        eg::Event* remover = sheet.AddEvent();
+        eg::Action* removeAll = sheet.AddAction(remover->id);
+        removeAll->kind = eg::ActionKind::DeleteObject;
+        removeAll->objectId = cubeId;
+        removeAll->mode = 1;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId) != nullptr, "mode 1 keeps the source");
+        Check(scene.Objects().size() == 2 && scene.Objects()[1].runtimeDead,
+              "mode 1 deletes the instance");
+    }
+    // A reused slot gets a new generation: a stale redirect never reaches
+    // the new object in it.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        const auto addCreate = [&](const std::uint64_t source, const char* x) {
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::CreateObject;
+            action->objectId = source;
+            action->args = {x, "0", "0"};
+        };
+        const auto addDelete = [&](const std::uint64_t target) {
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::DeleteObject;
+            action->objectId = target;
+        };
+        addCreate(cubeId, "1");
+        addCreate(sphereId, "2");
+        addDelete(cubeId);       // kills the cube instance in slot 2
+        addCreate(sphereId, "3"); // reuses slot 2 with a new generation
+        eg::Action* move = sheet.AddAction(event->id);
+        move->kind = eg::ActionKind::ObjectNumber;
+        move->objectId = cubeId; // stale redirect to slot 2
+        move->property = eg::ObjectProperty::PositionX;
+        move->modify = eg::ModifyOp::Add;
+        move->args = {"10"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == 4, "one slot was reused, not appended");
+        Check(scene.Objects()[2].runtimeGeneration == 1,
+              "the reused slot has a new generation");
+        Check(NearlyEqual(scene.Objects()[2].transform.position.x, 3.0F),
+              "a stale redirect never reaches the reused object");
+    }
+    // Deleting frees a place at the 1000 instance limit.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* creator = sheet.AddEvent();
+        eg::Action* create = sheet.AddAction(creator->id);
+        create->kind = eg::ActionKind::CreateObject;
+        create->objectId = cubeId;
+        create->args = {"0", "0", "0"};
+        eg::Event* remover = sheet.AddEvent();
+        eg::Condition* pressed = sheet.AddCondition(remover->id);
+        pressed->kind = eg::ConditionKind::KeyPressed;
+        pressed->key = eg::KeyCode::D;
+        eg::Action* removeAll = sheet.AddAction(remover->id);
+        removeAll->kind = eg::ActionKind::DeleteObject;
+        removeAll->objectId = cubeId;
+        removeAll->mode = 1;
+        const auto liveCount = [](const eg::Scene& counted) {
+            std::size_t count = 0;
+            for (const eg::SceneObject& object : counted.Objects())
+                count += object.runtimeDead ? 0 : 1;
+            return count;
+        };
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 1005; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(liveCount(scene) == 1 + eg::kMaxRuntimeInstances,
+              "the create limit is 1000 live instances");
+        eg::InputSnapshot deleteInput;
+        deleteInput.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, deleteInput);
+        Check(liveCount(scene) == 1, "deleting all instances leaves the source");
+        for (int tick = 0; tick < 5; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(liveCount(scene) == 6, "deleting frees places for new instances");
+    }
+    // Stop discards the runtime scene: the edit scene keeps everything.
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* remove = edit.Events().AddAction(event->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = cubeId;
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(session.RuntimeScene()->FindObject(cubeId) == nullptr,
+              "the runtime copy is deleted");
+        session.Stop();
+        Check(edit.FindObject(cubeId) != nullptr, "Stop restores the edit scene");
+    }
 }
 
 void TestInputLatch()
@@ -5574,6 +5782,8 @@ int main()
     TestCreateObjectActionModel();
     TestCreateObjectRuntime();
     TestCreateObjectRedirect();
+    TestDeleteObjectModel();
+    TestDeleteObjectRuntime();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

@@ -200,6 +200,8 @@ std::uint64_t SceneViewportRenderer::Pick(const Scene& scene, float screenX, flo
     float nearestWorld = FLT_MAX;
     std::uint64_t selected = 0;
     for (const SceneObject& object : scene.Objects()) {
+        if (object.runtimeDead)
+            continue; // deleted runtime instance: not pickable
         const Transform& transform = object.transform;
         if (std::abs(transform.scale.x) < 1.0e-6F ||
             std::abs(transform.scale.y) < 1.0e-6F ||
@@ -270,6 +272,8 @@ std::vector<std::uint64_t> SceneViewportRenderer::SelectInRectangle(
     if (top > bottom) std::swap(top, bottom);
     const XMMATRIX viewProjection = XMLoadFloat4x4(&m_view) * XMLoadFloat4x4(&m_projection);
     for (const SceneObject& object : scene.Objects()) {
+        if (object.runtimeDead)
+            continue; // deleted runtime instance: not selectable
         const Transform& transform = object.transform;
         const XMMATRIX world = WorldMatrix(transform);
         const XMMATRIX transformToClip = world * viewProjection;

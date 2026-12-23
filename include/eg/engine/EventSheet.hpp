@@ -154,6 +154,7 @@ enum class ActionKind : std::uint8_t {
     SetLightShadowQuality,  // mode: ShadowQuality value
     // Others: runtime instances.
     CreateObject, // objectId = source, args: X, Y, Z
+    DeleteObject, // objectId = target, mode: 0 this object, 1 all instances of it
     Count,
 };
 

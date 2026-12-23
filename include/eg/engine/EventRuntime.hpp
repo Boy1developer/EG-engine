@@ -37,8 +37,6 @@ struct EventLogEntry {
 
 using EventLogSink = void (*)(void* context, const EventLogEntry& entry);
 
-inline constexpr std::uint32_t kNoObjectIndex = 0xffffffffU;
-
 // Live instances the create action can make in one Play session. Deleting
 // frees a place.
 inline constexpr std::size_t kMaxRuntimeInstances = 1000;
@@ -117,6 +115,7 @@ enum class ActionOp : std::uint8_t {
     SetLightShadowsEnabled,
     SetLightShadowQuality,
     CreateObject,
+    DeleteObject,
     Count,
 };
 
@@ -431,6 +430,12 @@ private:
     std::uint32_t m_meshPairsThisTick = 0; // per-tick budget counter
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
                    TickContext& context);
+    // Marks a live slot dead and drops the runtime state keyed by its index
+    // (derived bounds, tweens, promotions, hover, drag).
+    void DeleteRuntimeObject(Scene& scene, std::uint32_t index);
+    // Drops the runtime state keyed by an object index: on delete and when a
+    // dead slot is reused by a new instance.
+    void ReleaseRuntimeSlot(std::uint32_t index);
     void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,
                        EventLogKind kind);
     void ReportInvalidCondition(std::size_t conditionIndex, const CompiledCondition& condition);

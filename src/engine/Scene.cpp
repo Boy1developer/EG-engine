@@ -53,20 +53,57 @@ SceneObject& Scene::AddObject(const ObjectType type)
     return m_objects.back();
 }
 
-std::size_t Scene::AppendRuntimeInstance(const SceneObject& source, const Vec3& position)
+std::size_t Scene::AppendRuntimeInstance(const SceneObject& source, const Vec3& position,
+                                         const std::uint32_t sourceIndex)
 {
     SceneObject instance = source;
     instance.id = m_nextId++;
     instance.templateId = 0; // a runtime copy is not a library instance
     instance.parentId = 0;
     instance.transform.position = position;
+    instance.runtimeDead = false;
+    instance.runtimeSource = sourceIndex;
     // Unique name so name-based expressions stay unambiguous; ids are unique.
     instance.name = source.name + " #" + std::to_string(instance.id);
-    m_objects.push_back(std::move(instance));
-    ++m_objectTypeCounts[static_cast<std::size_t>(m_objects.back().type)];
+    std::size_t index = 0;
+    if (m_runtimeFreeHead != kNoObjectIndex) {
+        // Reuse a deleted runtime slot: the object list never grows past its
+        // peak and the generation bump keeps stale redirects away.
+        index = m_runtimeFreeHead;
+        m_runtimeFreeHead = m_objects[index].runtimeFreeNext;
+        instance.runtimeGeneration = m_objects[index].runtimeGeneration + 1;
+        m_objects[index] = std::move(instance);
+    } else {
+        instance.runtimeGeneration = 0; // a fresh slot starts its own identity
+        m_objects.push_back(std::move(instance));
+        index = m_objects.size() - 1;
+        ++m_objectTypeCounts[static_cast<std::size_t>(m_objects[index].type)];
+    }
+    m_objects[index].runtimeFreeNext = kNoObjectIndex;
     // No structure revision bump: compiled rows keep their indices and the
     // new object is appended after all of them.
-    return m_objects.size() - 1;
+    return index;
+}
+
+bool Scene::IsRuntimeSlotDead(const std::size_t index) const
+{
+    // kNoObjectIndex is out of range, so a missing reference counts as dead.
+    return index >= m_objects.size() || m_objects[index].runtimeDead;
+}
+
+bool Scene::MarkRuntimeSlotDead(const std::size_t index)
+{
+    if (index >= m_objects.size() || m_objects[index].runtimeDead)
+        return false;
+    SceneObject& object = m_objects[index];
+    object.runtimeDead = true;
+    // Only slots created at runtime are reused: a compiled row referencing an
+    // edit object must never silently reach a different object.
+    if (object.runtimeSource != kNoObjectIndex) {
+        object.runtimeFreeNext = m_runtimeFreeHead;
+        m_runtimeFreeHead = static_cast<std::uint32_t>(index);
+    }
+    return true;
 }
 
 std::uint64_t Scene::FindOrCreateTemplate(const ObjectType type)
@@ -381,6 +418,7 @@ bool Scene::ReplaceObjects(std::vector<SceneObject> objects)
 
     m_objects = std::move(objects);
     m_nextId = (std::max)(m_nextId, largestId + 1);
+    m_runtimeFreeHead = kNoObjectIndex; // a replaced list has no dead slots
     for (std::size_t index = 0; index < std::size(typeCounts); ++index)
         m_objectTypeCounts[index] = (std::max)(m_objectTypeCounts[index], typeCounts[index]);
     ++m_structureRevision;
@@ -397,6 +435,15 @@ bool Scene::RemoveObject(const std::uint64_t id)
     m_objects.erase(it);
     for (SceneObject& child : m_objects) {
         if (child.parentId == id) child.parentId = 0;
+    }
+    // Erasing shifts every later index: rebuild the runtime dead-slot list.
+    m_runtimeFreeHead = kNoObjectIndex;
+    for (std::size_t index = m_objects.size(); index > 0; --index) {
+        SceneObject& object = m_objects[index - 1];
+        if (!object.runtimeDead)
+            continue;
+        object.runtimeFreeNext = m_runtimeFreeHead;
+        m_runtimeFreeHead = static_cast<std::uint32_t>(index - 1);
     }
     ++m_structureRevision;
     return true;
@@ -422,16 +469,21 @@ bool Scene::SetParent(const std::uint64_t id, const std::uint64_t parentId)
 
 SceneObject* Scene::FindObject(const std::uint64_t id)
 {
-    const auto it = std::find_if(m_objects.begin(), m_objects.end(),
-                                 [id](const SceneObject& object) { return object.id == id; });
-    return it == m_objects.end() ? nullptr : &*it;
+    // A dead runtime slot is gone for every consumer; its id is never found.
+    for (SceneObject& object : m_objects) {
+        if (object.id == id && !object.runtimeDead)
+            return &object;
+    }
+    return nullptr;
 }
 
 const SceneObject* Scene::FindObject(const std::uint64_t id) const
 {
-    const auto it = std::find_if(m_objects.begin(), m_objects.end(),
-                                 [id](const SceneObject& object) { return object.id == id; });
-    return it == m_objects.end() ? nullptr : &*it;
+    for (const SceneObject& object : m_objects) {
+        if (object.id == id && !object.runtimeDead)
+            return &object;
+    }
+    return nullptr;
 }
 
 } // namespace eg

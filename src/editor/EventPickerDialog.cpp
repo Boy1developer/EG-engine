@@ -1556,6 +1556,17 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
                     OpenParameters(Page::GlobalItems);
                 }
             }
+            if (MatchesSearch("Delete an object", m_search)) {
+                ImGui::PushID(9101);
+                const bool clicked = IconSelectable(EventIcon::Object, "Delete an object");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::DeleteObject;
+                    m_actionKind = ActionKind::DeleteObject;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
             ImGui::TreePop();
         }
         return std::nullopt;
@@ -2108,6 +2119,25 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         if (draft.kind == ActionKind::CreateObject) {
             ImGui::TextUnformatted("Object to create");
             ObjectCombo("##createObject", scene, draft.objectId, true);
+        }
+        if (draft.kind == ActionKind::DeleteObject) {
+            ImGui::TextUnformatted("Object to delete");
+            ObjectCombo("##deleteObject", scene, draft.objectId, true);
+            ImGui::TextUnformatted("What to delete");
+            static constexpr const char* deleteModes[] = {
+                "This object only", "Every instance of it"};
+            const std::uint8_t safe = draft.mode < 2 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(260.0F);
+            if (ImGui::BeginCombo("##deleteMode", deleteModes[safe])) {
+                for (std::uint8_t index = 0; index < 2; ++index) {
+                    if (ImGui::Selectable(deleteModes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::TextDisabled(
+                "This object follows a created instance in the same event;\n"
+                "every instance removes the runtime copies and keeps the source.");
         }
         if (draft.kind == ActionKind::SetCursorMode) {
             ImGui::TextUnformatted("Cursor mode");

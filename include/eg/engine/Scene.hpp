@@ -13,6 +13,10 @@
 
 namespace eg {
 
+// "No object": a missing reference, an empty slot and a stale redirect all
+// share one sentinel.
+inline constexpr std::uint32_t kNoObjectIndex = 0xffffffffU;
+
 enum class ObjectType : std::uint8_t {
     Cube,
     Capsule,
@@ -129,6 +133,14 @@ struct SceneObject {
     bool receiveShadow = true;
     // Valid only when type == ObjectType::DirectionalLight.
     DirectionalLight directionalLight{};
+    // --- Runtime slot state (Play sessions only; never serialized) ---
+    // A deleted instance keeps its slot so compiled event rows keep their
+    // indices, but every Play-time consumer skips dead slots. Reusing a slot
+    // bumps the generation so a stale redirect never reaches the new object.
+    bool runtimeDead = false;
+    std::uint32_t runtimeGeneration = 0;
+    std::uint32_t runtimeFreeNext = kNoObjectIndex; // intrusive dead-slot list
+    std::uint32_t runtimeSource = kNoObjectIndex;  // slot this instance came from
 };
 
 struct ObjectTemplate {
@@ -168,8 +180,17 @@ public:
     // fields, materials, rotation, scale, shadow flags) with a fresh id at the
     // given position. Never bumps the structure revision - compiled event rows
     // keep their indices - so the runtime grows its own per-object tables.
-    // Returns the index of the new object; the object list may reallocate.
-    std::size_t AppendRuntimeInstance(const SceneObject& source, const Vec3& position);
+    // A dead runtime slot is reused first (its generation is bumped); the
+    // object list may reallocate. sourceIndex is the slot the copy came from
+    // (mode 1 of the delete action targets every instance of a source).
+    // Returns the index of the new object.
+    std::size_t AppendRuntimeInstance(const SceneObject& source, const Vec3& position,
+                                     std::uint32_t sourceIndex);
+    // Runtime slots (Play only): a deleted object keeps its slot in place.
+    // Only slots created at runtime are reused, so a compiled row that
+    // references an edit object can never silently reach a new one.
+    bool IsRuntimeSlotDead(std::size_t index) const;
+    bool MarkRuntimeSlotDead(std::size_t index);
     bool SetParent(std::uint64_t id, std::uint64_t parentId);
     bool ReplaceObjects(std::vector<SceneObject> objects);
     SceneObject* FindObject(std::uint64_t id);
@@ -237,6 +258,8 @@ private:
     std::uint64_t m_nextLightId = 1;
     std::uint64_t m_structureRevision = 0;
     std::uint32_t m_objectTypeCounts[static_cast<std::size_t>(ObjectType::Count)]{};
+    // Head of the dead-slot free list (runtime only).
+    std::uint32_t m_runtimeFreeHead = kNoObjectIndex;
 };
 
 } // namespace eg

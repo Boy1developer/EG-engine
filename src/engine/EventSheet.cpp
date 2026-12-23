@@ -659,6 +659,10 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 if (action.mode > 2)
                     return fail("Event sheet light action has an invalid shadow quality.");
                 break;
+            case ActionKind::DeleteObject:
+                if (action.mode > 1)
+                    return fail("Event sheet delete action has an invalid mode.");
+                break;
             default: break;
             }
             if (action.text.size() > EventSheet::MaxMaterialTextLength)
