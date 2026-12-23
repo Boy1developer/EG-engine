@@ -540,13 +540,18 @@ void DrawAutoCompleteOverlay(AutoCompleteContext* context)
     }
 }
 
-bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId)
+bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId,
+                 const bool skipLights = false)
 {
     ImGui::SetNextItemWidth(260.0F);
     const SceneObject* selected = scene.FindObject(objectId);
     bool changed = false;
     if (ImGui::BeginCombo(label, selected != nullptr ? selected->name.c_str() : "Pick object")) {
         for (const SceneObject& object : scene.Objects()) {
+            // Lights are scene places, not instances: never offered as a
+            // runtime instance source.
+            if (skipLights && object.type == ObjectType::DirectionalLight)
+                continue;
             ImGui::PushID(static_cast<int>(object.id));
             if (ImGui::Selectable(object.name.c_str(), object.id == objectId)) {
                 objectId = object.id;
@@ -629,6 +634,7 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     case ActionKind::SetMaterialNumber: return {value, 1};
     case ActionKind::SetMaterialColor: return {color, 3};
     case ActionKind::SetLightColor: return {color, 3};
+    case ActionKind::CreateObject: return {position, 3};
     case ActionKind::TweenMaterialNumber: return {targetSeconds, 2};
     case ActionKind::TweenMaterialColor: return {colorSeconds, 4};
     case ActionKind::FadeOpacity: return {targetSeconds, 2};
@@ -1535,6 +1541,23 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
             }
             ImGui::TreePop();
         }
+        IconItem(EventIcon::Object);
+        if (ImGui::TreeNodeEx("Others", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (MatchesSearch("Create an object", m_search)) {
+                ImGui::PushID(9100);
+                const bool clicked = IconSelectable(EventIcon::Object, "Create an object");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::CreateObject;
+                    m_actionKind = ActionKind::CreateObject;
+                    m_actionDraft.args.assign(ActionArgumentCount(ActionKind::CreateObject),
+                                              std::string{});
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
+            ImGui::TreePop();
+        }
         return std::nullopt;
     }
     IconItem(EventIcon::Keyboard);
@@ -2082,6 +2105,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         }
     } else {
         Action& draft = m_actionDraft;
+        if (draft.kind == ActionKind::CreateObject) {
+            ImGui::TextUnformatted("Object to create");
+            ObjectCombo("##createObject", scene, draft.objectId, true);
+        }
         if (draft.kind == ActionKind::SetCursorMode) {
             ImGui::TextUnformatted("Cursor mode");
             static constexpr const char* modes[] = {"Normal", "Hidden", "Locked"};

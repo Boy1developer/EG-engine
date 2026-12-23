@@ -1561,6 +1561,8 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 Action& action = event.actions[row];
                 const CachedRow& cached = *actionRow;
                 const bool selectedRow = IsSelected(action.id);
+                const bool createsEveryTick = event.conditions.empty() &&
+                    action.kind == ActionKind::CreateObject;
                 drawList->PushClipRect({rightX, rowY - 1.0F},
                                        {rightX + rightWidth, rowY + rowBlockHeight}, true);
                 drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {rightX, rowY},
@@ -1573,6 +1575,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 else if (!cached.warning.empty())
                     drawList->AddCircleFilled({rightX + rightWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              warningColor);
+                if (createsEveryTick)
+                    drawList->AddCircleFilled({rightX + rightWidth - 16.0F, rowY + 7.0F}, 3.5F,
+                                              warningColor);
                 ImGui::PushID(ImGuiId(action.id));
                 ImGui::SetCursorScreenPos({rightX, rowY});
                 const float actionWidth =
@@ -1622,6 +1627,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > actionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
+                if (hovered && createsEveryTick)
+                    ImGui::SetTooltip(
+                        "This event has no conditions: it creates an instance every tick.");
                 if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !selectedRow)
                     SelectOnly(SelectionScope::Actions, event.id, action.id);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {
