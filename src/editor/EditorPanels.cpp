@@ -1860,7 +1860,12 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
         m_history.Redo(scene);
         m_eventSheetPanel.RefreshAfterHistory(scene.Events());
     }
-    if (scene.FindObject(m_selectedObjectId) == nullptr) {
+    // During Play the panels show the runtime scene: a created (or deleted)
+    // instance must not clear the selection against the edit scene.
+    const Scene* selectionScene = &scene;
+    if (m_runtimeSession.RuntimeScene() != nullptr)
+        selectionScene = m_runtimeSession.RuntimeScene();
+    if (selectionScene->FindObject(m_selectedObjectId) == nullptr) {
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
     }
