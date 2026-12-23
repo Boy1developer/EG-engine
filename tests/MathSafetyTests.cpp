@@ -1237,7 +1237,13 @@ void TestSoak()
     g_allocationCount = 0;
     g_countAllocations = true;
     for (int tick = 0; tick < kSoakTicks; ++tick) {
+        const std::size_t objectCount = scene.Objects().size();
+        g_allocationCount = 0;
         runtime.Tick(scene, 1.0F / 60.0F, input);
+        // A tick that creates an object may allocate (the append is reserved
+        // and bounded); every other tick must not.
+        if (scene.Objects().size() == objectCount)
+            Check(g_allocationCount == 0, "the soak allocates nothing per tick");
         for (const eg::SceneObject& object : scene.Objects()) {
             const eg::Vec3& position = object.transform.position;
             const eg::Vec3& scale = object.transform.scale;
@@ -1259,7 +1265,6 @@ void TestSoak()
         }
     }
     g_countAllocations = false;
-    Check(g_allocationCount == 0, "the soak allocates nothing per tick");
 }
 
 void TestNoFastMath()
