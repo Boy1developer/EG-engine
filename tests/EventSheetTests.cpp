@@ -1357,6 +1357,49 @@ void TestCreateObjectRuntime()
     }
 }
 
+void TestCreateObjectRedirect()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    scene.FindObject(cubeId)->transform.position = {0.0F, 0.0F, 0.0F};
+    eg::EventSheet& sheet = scene.Events();
+    eg::Event* parent = sheet.AddEvent();
+    eg::Action* create = sheet.AddAction(parent->id);
+    create->kind = eg::ActionKind::CreateObject;
+    create->objectId = cubeId;
+    create->args = {"5", "0", "0"};
+    // A child condition and action target the created instance.
+    eg::Event* child = sheet.AddChildEvent(parent->id);
+    eg::Condition* condition = sheet.AddCondition(child->id);
+    condition->kind = eg::ConditionKind::ObjectNumber;
+    condition->objectId = cubeId;
+    condition->property = eg::ObjectProperty::PositionX;
+    condition->compare = eg::CompareOp::Equal;
+    condition->value = "5";
+    eg::Action* moveInstance = sheet.AddAction(child->id);
+    moveInstance->kind = eg::ActionKind::ObjectNumber;
+    moveInstance->objectId = cubeId;
+    moveInstance->property = eg::ObjectProperty::PositionX;
+    moveInstance->modify = eg::ModifyOp::Add;
+    moveInstance->args = {"100"};
+    // A later sibling sees the source object again.
+    eg::Event* sibling = sheet.AddEvent();
+    eg::Action* moveSource = sheet.AddAction(sibling->id);
+    moveSource->kind = eg::ActionKind::ObjectNumber;
+    moveSource->objectId = cubeId;
+    moveSource->property = eg::ObjectProperty::PositionX;
+    moveSource->modify = eg::ModifyOp::Add;
+    moveSource->args = {"10"};
+    eg::EventRuntime runtime;
+    runtime.Start(scene, {});
+    runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    Check(scene.Objects().size() == 2, "one instance was created");
+    Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 10.0F),
+          "the sibling event sees the source again");
+    Check(NearlyEqual(scene.Objects().back().transform.position.x, 105.0F),
+          "the child condition and action target the created instance");
+}
+
 void TestInputLatch()
 {
     for (std::size_t index = 0; index < static_cast<std::size_t>(eg::KeyCode::Count); ++index) {
@@ -5530,6 +5573,7 @@ int main()
     TestDirectionalLightStateRows();
     TestCreateObjectActionModel();
     TestCreateObjectRuntime();
+    TestCreateObjectRedirect();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

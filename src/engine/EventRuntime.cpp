@@ -19,6 +19,29 @@ struct TickContext {
     BoundsProvider bounds;
     const InputSnapshot* input = nullptr;
     ExpressionEnvironment environment;
+    // Redirects from created instances: rows after a creation in the same
+    // subtree see the instance instead of the source object (last creation
+    // wins). Scoped by the compiled event index, popped when the subtree ends.
+    struct Redirect {
+        std::uint32_t sourceIndex = kNoObjectIndex;
+        std::uint32_t instanceIndex = kNoObjectIndex;
+        std::uint32_t untilEvent = 0; // compiled event index, exclusive
+    };
+    std::array<Redirect, EventSheet::MaxEventDepth + 2> redirects{};
+    std::size_t redirectCount = 0;
+    std::uint32_t currentSubtreeEnd = 0;
+
+    std::uint32_t Resolve(const std::uint32_t index) const
+    {
+        if (redirectCount == 0 || index == kNoObjectIndex)
+            return index;
+        for (std::size_t entry = redirectCount; entry > 0; --entry) {
+            const Redirect& redirect = redirects[entry - 1];
+            if (redirect.sourceIndex == index)
+                return redirect.instanceIndex;
+        }
+        return index;
+    }
 };
 
 namespace {
@@ -89,7 +112,8 @@ float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectPro
     float result = 0.0F;
     // An undefined property reads as NaN, never as 0: a condition on it must
     // not accidentally pass and an action must skip it.
-    return ReadObjectValue(tick, static_cast<std::uint32_t>(object), property, result)
+    return ReadObjectValue(tick, tick.Resolve(static_cast<std::uint32_t>(object)), property,
+                           result)
         ? result
         : QuietNaN();
 }
@@ -1415,6 +1439,8 @@ float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& c
 bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
                                      const CompiledCondition& condition, TickContext& context)
 {
+    const std::uint32_t objectIndex = context.Resolve(condition.object);
+    const std::uint32_t otherObjectIndex = context.Resolve(condition.otherObject);
     if (condition.opcode == ConditionOp::AlwaysFalse)
         return false; // missing object reference: false even when negated
     bool result = false;
@@ -1454,17 +1480,17 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
     case ConditionOp::CursorLocked: result = context.input->mouse.locked; break;
     case ConditionOp::LightEnabled: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         result = object.directionalLight.enabled;
         break;
     }
     case ConditionOp::LightShadowsEnabled: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         result = object.directionalLight.shadowsEnabled;
         break;
     }
     case ConditionOp::LightShadowQuality: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         result = static_cast<std::uint8_t>(object.directionalLight.shadowQuality) ==
             condition.mode;
         break;
@@ -1476,7 +1502,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::MouseOverObject:
-        result = HoveredObject(condition.object, condition.mode);
+        result = HoveredObject(objectIndex, condition.mode);
         break;
     case ConditionOp::MouseOverStarted:
     case ConditionOp::MouseOverEnded: {
@@ -1489,16 +1515,16 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectClicked:
-        result = HoveredObject(condition.object, condition.mode) &&
+        result = HoveredObject(objectIndex, condition.mode) &&
             (context.input->mouse.pressedEdge & MouseButtonMask(condition.button)) != 0;
         break;
     case ConditionOp::ObjectDragging:
-        result = m_dragObject != kNoObjectIndex && m_dragObject == condition.object &&
+        result = m_dragObject != kNoObjectIndex && m_dragObject == objectIndex &&
             m_dragButton == condition.button;
         break;
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
-        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
+        if (!ReadObjectValue(context, objectIndex, condition.property, objectValue))
             return false;
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(objectValue) || !std::isfinite(value)) {
@@ -1509,11 +1535,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectDistance: {
-        const SceneObject& first = context.scene->Objects()[condition.object];
-        const SceneObject& second = context.scene->Objects()[condition.otherObject];
-        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+        const SceneObject& first = context.scene->Objects()[objectIndex];
+        const SceneObject& second = context.scene->Objects()[otherObjectIndex];
+        const DerivedObject& firstBounds = context.derived->Get(objectIndex, first,
                                                                 context.bounds);
-        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+        const DerivedObject& secondBounds = context.derived->Get(otherObjectIndex, second,
                                                                  context.bounds);
         if (!firstBounds.valid || !secondBounds.valid)
             return false;
@@ -1560,7 +1586,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     }
     case ConditionOp::ObjectAngle: {
         float objectValue = 0.0F;
-        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
+        if (!ReadObjectValue(context, objectIndex, condition.property, objectValue))
             return false;
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(objectValue) || !std::isfinite(value)) {
@@ -1571,11 +1597,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectFacingObject: {
-        const SceneObject& first = context.scene->Objects()[condition.object];
-        const SceneObject& second = context.scene->Objects()[condition.otherObject];
-        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+        const SceneObject& first = context.scene->Objects()[objectIndex];
+        const SceneObject& second = context.scene->Objects()[otherObjectIndex];
+        const DerivedObject& firstBounds = context.derived->Get(objectIndex, first,
                                                                 context.bounds);
-        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+        const DerivedObject& secondBounds = context.derived->Get(otherObjectIndex, second,
                                                                  context.bounds);
         if (!firstBounds.valid || !secondBounds.valid)
             return false;
@@ -1598,8 +1624,8 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectAngleBetween: {
-        const SceneObject& first = context.scene->Objects()[condition.object];
-        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const SceneObject& first = context.scene->Objects()[objectIndex];
+        const SceneObject& second = context.scene->Objects()[otherObjectIndex];
         const float angle = OrientationAngle(RotationMatrix(first.transform.rotation),
                                              RotationMatrix(second.transform.rotation));
         const float value = EvaluateValue(condition.value, context);
@@ -1611,7 +1637,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectSurfaceType: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         if (object.type == ObjectType::DirectionalLight) {
             ReportInvalidCondition(conditionIndex, condition);
             return false;
@@ -1620,7 +1646,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectTransparencyState: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         bool valid = false;
         const bool matches = ObjectTransparencyStateMatches(object, condition.mode, valid);
         if (!valid) {
@@ -1631,7 +1657,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectCollision: {
-        const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
+        const PairOutcome outcome = TestOverlap(objectIndex, otherObjectIndex,
                                                 condition.mode, context);
         if (outcome == PairOutcome::Invalid) {
             ReportInvalidCondition(conditionIndex, condition);
@@ -1656,7 +1682,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     }
     case ConditionOp::ObjectInside: {
         bool invalid = false;
-        const bool contained = TestInside(condition.object, condition.otherObject,
+        const bool contained = TestInside(objectIndex, otherObjectIndex,
                                           condition.mode, context, invalid);
         if (invalid) {
             ReportInvalidCondition(conditionIndex, condition);
@@ -1669,7 +1695,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
         float propertyValue = 0.0F;
         if (property == nullptr ||
-            !ReadMaterialNumber(*property, context.scene->Objects()[condition.object],
+            !ReadMaterialNumber(*property, context.scene->Objects()[objectIndex],
                                 condition.slot, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
             return false;
@@ -1686,7 +1712,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
         float propertyValue = 0.0F;
         if (property == nullptr ||
-            !ReadMaterialColorChannel(*property, context.scene->Objects()[condition.object],
+            !ReadMaterialColorChannel(*property, context.scene->Objects()[objectIndex],
                                       condition.slot, condition.axis, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
             return false;
@@ -1703,7 +1729,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
         int propertyValue = 0;
         if (property == nullptr ||
-            !ReadMaterialChoice(*property, context.scene->Objects()[condition.object],
+            !ReadMaterialChoice(*property, context.scene->Objects()[objectIndex],
                                 condition.slot, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
             return false;
@@ -1713,13 +1739,13 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     }
     case ConditionOp::MaterialTexture: {
         std::uint8_t actualSlot = 0;
-        if (!FirstTargetSlot(context.scene->Objects()[condition.object], condition.slot,
+        if (!FirstTargetSlot(context.scene->Objects()[objectIndex], condition.slot,
                              actualSlot)) {
             ReportInvalidCondition(conditionIndex, condition);
             return false;
         }
         const MaterialTextureState* state =
-            FindTextureState(condition.object, actualSlot, condition.materialProperty);
+            FindTextureState(objectIndex, actualSlot, condition.materialProperty);
         if (state == nullptr) {
             ReportInvalidCondition(conditionIndex, condition);
             return false;
@@ -1729,16 +1755,16 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     }
     case ConditionOp::MaterialTweening: {
         if (condition.materialProperty == 0) {
-            result = condition.object < m_objectTweens.size() &&
-                m_objectTweens[condition.object] > 0;
+            result = objectIndex < m_objectTweens.size() &&
+                m_objectTweens[objectIndex] > 0;
             break;
         }
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         bool tweening = false;
         const bool ok = ForEachTargetSlot(
             object, condition.slot, [&](const std::uint8_t actualSlot) {
                 const MaterialTween* tween =
-                    FindTween(condition.object, actualSlot, condition.materialProperty);
+                    FindTween(objectIndex, actualSlot, condition.materialProperty);
                 tweening = tweening || (tween != nullptr && tween->active);
             });
         if (!ok) {
@@ -2132,6 +2158,8 @@ void EventRuntime::RollEdgeStates(TickContext& context)
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
                              TickContext& context)
 {
+    // Created instances redirect this subtree: use the live target.
+    const std::uint32_t resolvedObject = context.Resolve(action.object);
     if (action.opcode == ActionOp::CreateObject) {
         // The source is copied by value first: appending reallocates nothing
         // (reserved at Compile) but the reference would still be invalidated.
@@ -2139,11 +2167,11 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
         };
         const Vec3 position{argument(0), argument(1), argument(2)};
-        if (action.object == kNoObjectIndex || action.object >= context.scene->Objects().size()) {
+        if (resolvedObject == kNoObjectIndex || resolvedObject >= context.scene->Objects().size()) {
             ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
             return;
         }
-        const SceneObject source = context.scene->Objects()[action.object];
+        const SceneObject source = context.scene->Objects()[resolvedObject];
         if (source.type == ObjectType::DirectionalLight) {
             // Lights are scene places, not instances: never create one.
             ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
@@ -2157,10 +2185,25 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
             return;
         }
-        context.scene->AppendRuntimeInstance(source, position);
+        const std::size_t instance = context.scene->AppendRuntimeInstance(source, position);
         ++m_runtimeInstances;
         if (m_objectTweens.size() < context.scene->Objects().size())
             m_objectTweens.resize(context.scene->Objects().size(), 0);
+        // Redirect the compiled source index for the rest of this subtree;
+        // the last creation wins.
+        TickContext::Redirect* slot = nullptr;
+        for (std::size_t entry = 0; entry < context.redirectCount; ++entry) {
+            if (context.redirects[entry].untilEvent == context.currentSubtreeEnd &&
+                context.redirects[entry].sourceIndex == action.object)
+                slot = &context.redirects[entry];
+        }
+        if (slot == nullptr) {
+            slot = context.redirectCount < context.redirects.size()
+                ? &context.redirects[context.redirectCount++]
+                : &context.redirects.back();
+        }
+        *slot = {action.object, static_cast<std::uint32_t>(instance),
+                 context.currentSubtreeEnd};
         return;
     }
     if (action.opcode == ActionOp::SetCursorMode) {
@@ -2169,12 +2212,12 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         m_requestedCursor = static_cast<CursorMode>(action.mode);
         return;
     }
-    SceneObject& object = context.scene->Objects()[action.object];
+    SceneObject& object = context.scene->Objects()[resolvedObject];
     const auto argument = [&](const std::size_t index) {
         return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
     };
     const auto skip = [&](const EventLogKind kind) { ReportSkipped(actionIndex, action, kind); };
-    const auto invalidate = [&]() { context.derived->Invalidate(action.object); };
+    const auto invalidate = [&]() { context.derived->Invalidate(resolvedObject); };
 
     switch (action.opcode) {
     case ActionOp::SetLightColor: {
@@ -2261,7 +2304,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& derived = context.derived->Get(action.object, object,
+        const DerivedObject& derived = context.derived->Get(resolvedObject, object,
                                                             context.bounds);
         if (!derived.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2330,7 +2373,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const SceneObject& other = context.scene->Objects()[action.otherObject];
         const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
                                                                 context.bounds);
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         if (!otherBounds.valid || !selfBounds.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2364,7 +2407,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         if (!selfBounds.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2390,7 +2433,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     }
     case ActionOp::SeparateObjects: {
         const SceneObject& other = context.scene->Objects()[action.otherObject];
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
                                                                 context.bounds);
@@ -2445,7 +2488,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         Vec3 axis{1.0F, 0.0F, 0.0F};
         if (action.localAxis == 1) axis = {0.0F, 1.0F, 0.0F};
@@ -2510,7 +2553,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     }
     case ActionOp::LookAtObject: {
         const SceneObject& other = context.scene->Objects()[action.otherObject];
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
                                                                 context.bounds);
@@ -2539,7 +2582,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         if (!selfBounds.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2617,12 +2660,12 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     clamped = true;
                 }
                 // An instant write cancels any tween on the same target.
-                CancelTween(action.object, actualSlot, action.materialProperty);
+                CancelTween(resolvedObject, actualSlot, action.materialProperty);
                 if (result == current)
                     return; // no-op write
                 material.*property->number = result;
                 if (opacity)
-                    PromoteOpacity(action.object, actualSlot, material);
+                    PromoteOpacity(resolvedObject, actualSlot, material);
                 wrote = true;
             });
         if (!ok) {
@@ -2683,7 +2726,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                                    SafeClamp(result.z, property->minimum, property->maximum)};
                 if (bounded.x != result.x || bounded.y != result.y || bounded.z != result.z)
                     clamped = true;
-                CancelTween(action.object, actualSlot, action.materialProperty);
+                CancelTween(resolvedObject, actualSlot, action.materialProperty);
                 if (bounded.x == current.x && bounded.y == current.y &&
                     bounded.z == current.z)
                     return;
@@ -2735,7 +2778,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         bool wrote = false;
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
-                CancelTween(action.object, actualSlot, action.materialProperty);
+                CancelTween(resolvedObject, actualSlot, action.materialProperty);
                 if (property->type == MaterialPropertyType::Bool) {
                     bool& flag = material.*property->boolean;
                     const bool target = value != 0;
@@ -2748,7 +2791,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     property->intSetter(material, value);
                 }
                 if (property->id == "surfaceType")
-                    ClearPromotion(action.object, actualSlot);
+                    ClearPromotion(resolvedObject, actualSlot);
                 wrote = true;
             });
         if (!ok) {
@@ -2800,7 +2843,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     if (info.type != MaterialPropertyType::Texture)
                         continue;
                     MaterialTextureState* state = FindTextureState(
-                        action.object, snapshot.slot, static_cast<std::uint16_t>(index + 1));
+                        resolvedObject, snapshot.slot, static_cast<std::uint16_t>(index + 1));
                     if (state == nullptr)
                         continue;
                     const std::string& path = material->*info.texture;
@@ -2810,19 +2853,19 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                 // Cancel every tween on the restored slot.
                 for (const std::uint32_t tweenIndex : m_activeTweens) {
                     MaterialTween& tween = m_tweens[tweenIndex];
-                    if (tween.object == action.object && tween.slot == snapshot.slot)
+                    if (tween.object == resolvedObject && tween.slot == snapshot.slot)
                         DeactivateTween(tween);
                 }
-                RestorePromotion(action.object, snapshot.slot, *material);
+                RestorePromotion(resolvedObject, snapshot.slot, *material);
             } else if (property->target == MaterialTarget::Material) {
                 changed =
                     RestoreMaterialProperty(*material, *property, snapshot.material) || changed;
-                CancelTween(action.object, snapshot.slot, action.materialProperty);
+                CancelTween(resolvedObject, snapshot.slot, action.materialProperty);
                 if (property->id == "opacity" || property->id == "surfaceType")
-                    RestorePromotion(action.object, snapshot.slot, *material);
+                    RestorePromotion(resolvedObject, snapshot.slot, *material);
                 if (property->type == MaterialPropertyType::Texture) {
                     MaterialTextureState* state = FindTextureState(
-                        action.object, snapshot.slot, action.materialProperty);
+                        resolvedObject, snapshot.slot, action.materialProperty);
                     if (state != nullptr) {
                         const std::string& path = material->*property->texture;
                         state->hash = MaterialTextureHash(path);
@@ -2864,7 +2907,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
                 MaterialTween* tween =
-                    FindTween(action.object, actualSlot, action.materialProperty);
+                    FindTween(resolvedObject, actualSlot, action.materialProperty);
                 if (tween == nullptr)
                     return;
                 float bounded[3] = {};
@@ -2911,7 +2954,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     if (property->type == MaterialPropertyType::Number) {
                         material.*property->number = bounded[0];
                         if (property->id == "opacity")
-                            PromoteOpacity(action.object, actualSlot, material);
+                            PromoteOpacity(resolvedObject, actualSlot, material);
                     } else {
                         Vec3& colorValue = material.*(property->color);
                         colorValue = {bounded[0], bounded[1], bounded[2]};
@@ -2948,7 +2991,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
                 MaterialTextureState* state =
-                    FindTextureState(action.object, actualSlot, action.materialProperty);
+                    FindTextureState(resolvedObject, actualSlot, action.materialProperty);
                 if (state == nullptr || state->hash == action.textHash)
                     return; // no-op swap
                 // Capacity was reserved at Compile: assign never allocates.
@@ -3005,6 +3048,11 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     UpdateMaterialTweens(scene, fixedDelta);
     for (std::size_t eventIndex = 0; eventIndex < m_sheet.events.size();) {
         const CompiledEvent& event = m_sheet.events[eventIndex];
+        // A redirect only lasts for the subtree that created it.
+        while (context.redirectCount > 0 &&
+               context.redirects[context.redirectCount - 1].untilEvent <= eventIndex)
+            --context.redirectCount;
+        context.currentSubtreeEnd = event.subtreeEnd;
         bool passed = true;
         for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
             const std::size_t conditionIndex = event.conditionBegin + index;
