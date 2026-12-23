@@ -64,7 +64,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
                      "set_material_choice", "set_material_texture", "tween_material_number",
                      "tween_material_color", "reset_material_property", "fade_opacity",
                      "set_cursor_mode", "set_light_color", "set_light_enabled",
-                     "set_light_shadows_enabled", "set_light_shadow_quality"};
+                     "set_light_shadows_enabled", "set_light_shadow_quality",
+                     "create_object"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -182,6 +183,7 @@ std::size_t ActionArgumentCount(const ActionKind kind)
     case ActionKind::ResetMaterialProperty: return 0;
     case ActionKind::FadeOpacity: return 2;
     case ActionKind::SetLightColor: return 3;
+    case ActionKind::CreateObject: return 3;
     default: return 0;
     }
 }
@@ -615,6 +617,9 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     case ActionKind::SetLightShadowQuality:
         return "Set the shadow quality of " + name + " to " +
             std::string(ShadowQualityName(static_cast<ShadowQuality>(action.mode)));
+    case ActionKind::CreateObject:
+        return "Create an instance of " + name + " at (" + Argument(action, 0) + ", " +
+            Argument(action, 1) + ", " + Argument(action, 2) + ")";
     default: return "Unknown action";
     }
 }

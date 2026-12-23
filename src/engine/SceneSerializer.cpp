@@ -47,6 +47,7 @@ using json::ReadString;
 using json::SetError;
 using json::WriteEscaped;
 
+// v14: adds the create object action to event rows.
 // v13: adds the directional light numbers and the light condition/action
 //      kinds to event rows.
 // v12: adds the optional event "depth" (sub-events).
@@ -54,7 +55,7 @@ using json::WriteEscaped;
 // v10: adds the optional "eventSheet" key (per-scene visual logic).
 // v9: stored asset paths are relative to the project root. The loader keeps
 // reading v1-v8, whose paths stay relative to the scene file as before.
-constexpr std::uint64_t kSceneFormatVersion = 13;
+constexpr std::uint64_t kSceneFormatVersion = 14;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 bool WriteFloat(std::ostream& stream, const float value)

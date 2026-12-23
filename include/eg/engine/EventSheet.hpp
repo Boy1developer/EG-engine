@@ -152,6 +152,8 @@ enum class ActionKind : std::uint8_t {
     SetLightEnabled,        // mode: 0 off, 1 on, 2 toggle
     SetLightShadowsEnabled, // mode: 0 off, 1 on, 2 toggle
     SetLightShadowQuality,  // mode: ShadowQuality value
+    // Others: runtime instances.
+    CreateObject, // objectId = source, args: X, Y, Z
     Count,
 };
 

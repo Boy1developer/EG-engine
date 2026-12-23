@@ -324,7 +324,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 13") != std::string::npos,
+    Check(document.find("\"version\": 14") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 13";
+    const std::string version11 = "\"version\": 14";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1239,6 +1239,27 @@ void TestDirectionalLightStateRows()
         Check(eg::ValidateEventSheet(scene.Events(), &error),
               "the valid light mode passes");
     }
+}
+
+void TestCreateObjectActionModel()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::CreateObject;
+    action->objectId = cubeId;
+    action->args = {"1", "2", "3"};
+    Check(eg::ActionArgumentCount(action->kind) == 3,
+          "creating an object takes X, Y and Z");
+    Check(!eg::ToString(eg::ActionKind::CreateObject).empty(),
+          "the create action has a stable name");
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error), "a create action serializes: " + error);
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "a create action loads: " + error);
+    Check(loaded.Events() == scene.Events(), "the create action round trips");
 }
 
 void TestInputLatch()
@@ -5412,6 +5433,7 @@ int main()
     TestObjectMetrics();
     TestDirectionalLightEvents();
     TestDirectionalLightStateRows();
+    TestCreateObjectActionModel();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();
