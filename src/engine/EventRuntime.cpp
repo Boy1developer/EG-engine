@@ -2181,6 +2181,13 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             ReportSkipped(actionIndex, action, EventLogKind::NonFiniteResult);
             return;
         }
+        // Same transform limit as every position write.
+        if (std::abs(position.x) > kMaximumTransformValue ||
+            std::abs(position.y) > kMaximumTransformValue ||
+            std::abs(position.z) > kMaximumTransformValue) {
+            ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
+            return;
+        }
         if (m_runtimeInstances >= kMaxRuntimeInstances) {
             ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
             return;
