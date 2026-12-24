@@ -10,7 +10,7 @@ Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 [![Linux Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml)
-[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![License: Apache 2.0 with LLVM exception](https://img.shields.io/badge/license-Apache--2.0%20WITH%20LLVM--exception-blue)](LICENSE)
 ![Platforms: Windows x64 | Linux x64](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 ![Status: early prototype](https://img.shields.io/badge/status-early%20prototype-orange)
@@ -54,7 +54,7 @@ renderer.
 | **Model import** | Static `.fbx` |
 | **Logic** | Per-scene Event Sheets (conditions and actions), run in Play mode |
 | **UI** | Dear ImGui + ImGuizmo |
-| **License** | [AGPL-3.0](LICENSE) |
+| **License** | [Apache-2.0 WITH LLVM-exception](LICENSE) |
 
 ### Platform support
 
@@ -199,6 +199,254 @@ discards them.
   puts the edit scene back.
 - **Event Sheets** add per-scene visual logic that runs in Play mode; see
   [Event Sheets](#event-sheets).
+
+---
+
+## Event Sheets
+
+Event Sheets are per-scene visual logic. A sheet is saved inside the scene
+document and runs in Play mode only; it is read-only while playing. Use the
+**Events** / **Scene** buttons on the Play row to switch the center panel.
+
+### Authoring
+
+- An **event** is a set of conditions (all must pass) and a list of actions
+  that run in order.
+- Click a row to select it; double-click, Enter or **Edit** opens the picker.
+  `+ Add condition`, `+ Add action` and `+ Add event` open it directly. Long
+  rows wrap, and selected rows are highlighted.
+- **Sub-events:** an event can have child events (`+ Add sub-event`, the event
+  menu, or by dragging an event deeper). A child runs only when its parent's
+  conditions passed, after the parent's actions, in order. Events nest up to 8
+  levels with hierarchical numbers (1, 1.1, 2.1.1), indentation, connector
+  lines and collapse (the triangle, Left/Right arrows, the event menu).
+- **Editing many rows:** Ctrl+click toggles, Shift+click selects a range,
+  Ctrl+A selects the column, Esc clears. Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+D and
+  Delete copy, cut, paste, duplicate and delete the selection, with the same
+  items in the right-click menus. The clipboard is real text, so it works
+  across events, scenes, projects and editor restarts; pasted rows get fresh
+  ids and object references are remapped by name.
+- **Dragging:** drag an event to reorder or nest it (Ctrl copies), or drag a
+  condition/action to another event or position (Ctrl copies). Esc cancels.
+- Every value is a number or an [expression](#expressions), validated as you
+  type, with autocomplete and an fx palette.
+
+### Available rows
+
+| Group | Conditions | Actions |
+| --- | --- | --- |
+| **Keyboard** | Key state | n/a |
+| **Mouse** | Button press/release, wheel, motion, viewport, ground plane, hover started/ended, click, drag | n/a |
+| **Transform** | Position, size, rotation; angle on an axis, facing another object, angle between two rotations | Set or rotate (local or world), match rotation, look at, rotate toward an angle, put around, separate, move |
+| **Collision** | Colliding, started, stopped, inside (bounds, oriented box or mesh) | n/a |
+| **Transparency** | Opacity, alpha cutoff, transmission, surface type, transparency state | n/a |
+| **Material** | Any PBR property | Set (instant), tween, reset |
+| **Light** | Is on, casts shadows, shadow quality | Set color, on/off/toggle, shadows on/off/toggle, shadow quality |
+| **Cursor** | Cursor is locked | Set cursor mode |
+
+### Expressions
+
+Expressions can use `TimeDelta`, math functions such as `sin()`, `wrap180()`
+and `angleDiff()`, and object values such as `"Cube 1".width` or
+`"Cube 1".Yaw`. Rotations are Euler degrees (X pitch, Y yaw, Z roll), wrapped
+to [-180, 180).
+
+Mouse variables: `MouseX`, `MouseY`, `MouseNX`, `MouseNY`, `MouseDX`,
+`MouseDY`, `MouseWheel`, `MouseGroundX`, `MouseGroundZ`.
+
+Directional light variables (on a light object): `LightIntensity`,
+`LightColorR`, `LightColorG`, `LightColorB`, `LightShadowStrength`,
+`LightShadowBias`.
+
+### Material control
+
+Material rows cover every property in the PBR registry: numbers, colors,
+enum, bool and channel values, and the 14 texture slots. They target a single
+material or every slot of a model.
+
+- **Set** writes instantly and clamps to the property's range.
+- **Tween** animates a value over time with one of four easings.
+- **Reset** restores the value the material had when Play started.
+
+Texture fields have an **Add** button that opens a file dialog. Paths are
+stored relative to the project root. An image from outside the project is
+copied to `assets/textures/`, and a red hint appears under the field if the
+path is not a valid project image. A texture condition in "Is exactly" mode
+offers the texture paths already used by the sheet's actions. Rows saved with
+an absolute path stay invalid until the image is picked again.
+
+### Mouse input
+
+While Play runs and the sheet uses the mouse, the viewport mouse belongs to
+the events: the camera, selection and gizmo are suspended, the viewport shows
+a "Mouse -> Events" badge, and the Play row has a **Mouse to events** toggle.
+Holding `Alt` gives the mouse back to the editor temporarily.
+
+Hover, click and drag conditions on objects pick either the topmost object or
+ignore occlusion.
+
+### Cursor control
+
+The **Set cursor mode** action switches between Normal, Hidden and Locked.
+While locked:
+
+- The cursor is clipped in place and returns to its original position on
+  release.
+- The game reads raw, unaccelerated device movement. `MouseDX` and `MouseDY`
+  are device counts, not pixels, so scale them in the sheet.
+- `Alt`, Pause, Stop, a file dialog or losing window focus always release it.
+- The viewport shows "Cursor locked - hold Alt to release".
+
+The editor's fly camera captures the cursor the same way, in edit mode as
+well as in Play.
+
+### Math safety
+
+Invalid math is rejected while you type. `sqrt(-1)`, `tan(90)`, `1/0` and
+`1e30*1e30` are errors and cannot be added. Expressions that are only
+sometimes invalid (`1/(X-5)`, `sqrt(X)`, `tan(Yaw)`) show an amber warning.
+
+An undefined value never makes a condition true, not even under NOT. An
+impossible write (a zero size or scale, a position beyond +/-10,000,000) is
+refused and reported once in the Console.
+
+| Rule | Result |
+| --- | --- |
+| `sin`, `cos` at 0/90/180/270 | Exactly 0, 1 or -1 |
+| `tan(90 + 180k)` | Undefined; the action is skipped |
+| `asin` / `acos` outside -1..1 | Undefined (not clamped) |
+| `sqrt` of a negative, `ln(0)`, `0/0`, `x/0`, `x % 0` | Undefined; the action is skipped |
+| `min`, `max`, `sign`, `clamp` with an undefined argument | Undefined |
+| Reading a property that does not exist (width of a light) | Undefined, not 0 |
+| A condition whose value is undefined | False, even when negated |
+
+Rows saved by older versions that are no longer valid stay in the file, are
+shown in red, do not run, and are listed in the Console when Play starts.
+
+---
+
+## Controls
+
+### Camera
+
+| Input | Action |
+| --- | --- |
+| Right mouse + `W` `A` `S` `D` | Fly |
+| Right mouse + `Q` / `E` | Down / up |
+| `Shift` / `Ctrl` or `Alt` while flying | Faster / slower |
+| Scroll while flying | Change fly speed |
+| `Alt` + left mouse | Orbit |
+| Middle mouse | Pan |
+| Scroll | Zoom |
+| `F` or double-click in the object list | Focus selected object |
+| `P` | Perspective / orthographic |
+
+> [!NOTE]
+> Horizontal mouse-look is inverted by default. You can change that in
+> Camera Settings. While flying, the cursor is captured and the camera reads
+> raw mouse movement; `Alt` releases it.
+
+### Editing
+
+| Input | Action |
+| --- | --- |
+| `Q` `W` `E` `R` `T` | Hand, Move, Rotate, Scale, Universal (when not flying) |
+| `L` | Local / Global space |
+| `U` | Pivot / Center |
+| `Ctrl` + `Z` | Undo |
+| `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
+| `Ctrl` + `D` | Duplicate |
+| `Delete` | Delete |
+| `Ctrl` + `S` | Save project |
+| `Ctrl` + `Shift` + `S` | Save As (project copy) |
+| `Ctrl` + `O` | Open project |
+| `Ctrl` + `N` | New project |
+
+### Adding things
+
+- **Objects:** right-click the object list.
+- **Library masters:** drag them from the Library tab into the viewport or
+  the object list.
+- **Lights:** use the **Add Light** toolbar button.
+
+> [!NOTE]
+> Directional lights can be moved and rotated, but not scaled. While one is
+> selected, Scale and Universal are unavailable and `R`/`T` fall back to
+> Move.
+
+---
+
+## Build instructions
+
+**Requirements:** 64-bit Windows with a Direct3D 11 capable GPU, or 64-bit
+Linux with a Vulkan capable GPU. Release builds do not need AVX2. Building
+from source needs [CMake](https://cmake.org/) 3.24+ and Git; the first
+configure downloads the dependencies, so you need an internet connection.
+
+### Option 1: download a CI build (easiest)
+
+1. Open the
+   [build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
+   (you have to be signed in to GitHub to download artifacts).
+2. Pick the latest successful run on `main`.
+3. Download `EGEngine-windows-x64-Release` (or `-Debug`) and unzip it.
+4. Run `EGEngine.exe`.
+
+On Linux the artifact is `EGEngine-linux-x64-Release.tar.gz` from the
+[Linux build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml):
+extract it and run `./EGEngine` (Vulkan driver required).
+
+> [!WARNING]
+> These are development builds, not releases, and GitHub deletes them after
+> 14 days.
+
+### Option 2: Visual Studio 2022 (what CI uses)
+
+```powershell
+git clone https://github.com/Boy1developer/EG-engine.git
+cd EG-engine
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\EGEngine.exe
+```
+
+### Option 3: Zig + Ninja (no Visual Studio)
+
+Needs Python available as `python`.
+
+```powershell
+python -m pip install --user ziglang ninja
+.\scripts\build.ps1
+```
+
+The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR`
+before running the script if you want a different folder.
+
+### Linux
+
+The editor runs on Linux through Vulkan (the only graphics backend there);
+Windows keeps Direct3D 11/12. Install the build dependencies first (Ubuntu):
+
+```bash
+sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+    libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev vulkan-tools \
+    mesa-vulkan-drivers libgtk-3-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/EGEngine
+```
+
+GTK 3 is optional: without it the editor still builds, but the file dialogs
+do nothing. The startup log is written to
+`$XDG_STATE_HOME/EGEngine/startup.log` (default
+`~/.local/state/EGEngine/startup.log`), and per-user settings live in
+`$XDG_CONFIG_HOME/EGEngine` (default `~/.config/EGEngine`).
+
+### Picking a renderer
+
+On Windt Sheets](#event-sheets).
 
 ---
 
