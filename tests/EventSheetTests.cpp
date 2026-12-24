@@ -2255,7 +2255,9 @@ void TestStringComparison()
           "SceneName() does not invent other names");
     Check(fires("ToString(TimeDelta)", "\"1\"", eg::CompareOp::Equal, "Main", false, 1.0F),
           "a dynamic ToString evaluates per tick");
-    Check(!fires("ToString(sqrt(-1))", "\"nan\"", eg::CompareOp::Equal, "Main", true),
+    // sqrt(-1) as a bare constant is rejected by the numeric compiler's
+    // folder, so the NaN is produced dynamically (MouseX reads 0 here).
+    Check(!fires("ToString(sqrt(MouseX - 1))", "\"nan\"", eg::CompareOp::Equal, "Main", true),
           "a NaN ToString inside Not does not pass");
     {
         const std::string longName(eg::kMaxStringResultBytes + 100, 'x');
