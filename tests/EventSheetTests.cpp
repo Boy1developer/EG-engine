@@ -1718,10 +1718,10 @@ void TestConditionTreeModel()
         const std::vector<eg::Condition>& rows = sheet.FindEvent(eventId)->conditions;
         Check(rows[2].id == container && rows[3].id == child && rows[3].depth == 1,
               "the block moved with its child and depths");
-        Check(!sheet.MoveCondition(eventId, last, 1), "the last row cannot move down");
         Check(sheet.MoveCondition(eventId, container, -1), "a container block moves back up");
         Check(sheet.FindEvent(eventId)->conditions[1].id == container,
               "the block is home again");
+        Check(!sheet.MoveCondition(eventId, last, 1), "the last row cannot move down");
         Check(sheet.MoveCondition(eventId, first, 1), "a plain row still moves");
         Check(eg::ValidateEventSheet(sheet), "moves keep the sheet valid");
     }
