@@ -81,7 +81,10 @@ enum class ConditionOp : std::uint8_t {
     LightEnabled,
     LightShadowsEnabled,
     LightShadowQuality,
-    AlwaysFalse, // missing object reference: never true, even when negated
+    And, // container: every child true
+    Or,  // container: any child true
+    Not, // container: not every child true
+    AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
 
@@ -134,6 +137,10 @@ struct CompiledCondition {
     std::uint32_t value = 0; // index into CompiledSheet::values
     std::uint64_t rowId = 0;
     std::uint32_t edge = 0xffffffffU; // index into the runtime's edge state
+    // Index into CompiledSheet::conditions just past this row's subtree
+    // (its own index + 1 for a leaf). Containers jump there to skip the
+    // children a short-circuit already decided.
+    std::uint32_t subtreeEnd = 0;
     float constant = 0.0F;
     ConditionOp opcode = ConditionOp::AnyKeyPressed;
     bool negate = false;
@@ -411,8 +418,20 @@ private:
     bool CompileAction(const Action& action, Scene& scene);
     bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
-    bool EvaluateCondition(std::size_t conditionIndex, const CompiledCondition& condition,
-                           TickContext& context);
+    // Three-state leaf result: a missing/deleted object or a non-finite
+    // comparison is Invalid (false even negated), never a plain false a
+    // Not container could invert into a pass.
+    enum class ConditionOutcome : std::uint8_t { True, False, Invalid };
+    ConditionOutcome EvaluateLeafCondition(std::size_t conditionIndex,
+                                           const CompiledCondition& condition,
+                                           TickContext& context);
+    // Evaluates the condition subtree rooted at conditionIndex with an
+    // index loop over the compiled subtree ends (no recursion): And stops
+    // at the first false child, Or at the first true one, Not scans every
+    // child so an invalid child can never be inverted into a pass. An
+    // empty container is Invalid.
+    ConditionOutcome EvaluateConditionTree(std::size_t conditionIndex,
+                                           TickContext& context);
     // Pair tests behind the collision conditions, using the pair cache.
     PairOutcome TestOverlap(std::uint32_t first, std::uint32_t second, std::uint8_t mode,
                             TickContext& context);

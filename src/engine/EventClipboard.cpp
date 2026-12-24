@@ -387,6 +387,13 @@ EventClipboardEditResult InsertRows(EventSheet& sheet, const std::uint64_t event
             return result;
         }
         index = static_cast<std::size_t>(found - column.begin()) + 1;
+        if constexpr (std::is_same_v<Row, Condition>) {
+            // Pasting after a container lands after its whole subtree, so
+            // the pasted rows become siblings of the container (or, when
+            // they are a copied child block, children of it).
+            index = EventSheet::ConditionSubtreeEnd(
+                column, index - 1);
+        }
     }
     if (column.size() + rows.size() > maximum) {
         result.error = "The event cannot hold that many rows.";
@@ -429,6 +436,19 @@ EventClipboardEditResult DuplicateRows(EventSheet& sheet, const std::uint64_t ev
         if (wanted.contains(row.id))
             ++selected;
     }
+    if constexpr (std::is_same_v<Row, Condition>) {
+        // Duplicating a container duplicates its whole block once.
+        selected = 0;
+        for (std::size_t index = 0; index < column.size();) {
+            if (!wanted.contains(column[index].id)) {
+                ++index;
+                continue;
+            }
+            const std::size_t end = EventSheet::ConditionSubtreeEnd(column, index);
+            selected += end - index;
+            index = end;
+        }
+    }
     if (selected == 0) {
         result.ok = true;
         return result;
@@ -442,13 +462,27 @@ EventClipboardEditResult DuplicateRows(EventSheet& sheet, const std::uint64_t ev
             ++index;
             continue;
         }
-        Row copy = column[index];
-        copy.id = candidate.AllocateId();
-        const std::uint64_t id = copy.id;
-        column.insert(column.begin() + static_cast<std::ptrdiff_t>(index) + 1,
-                      std::move(copy));
-        result.createdIds.push_back(id);
-        index += 2;
+        if constexpr (std::is_same_v<Row, Condition>) {
+            const std::size_t end = EventSheet::ConditionSubtreeEnd(column, index);
+            std::vector<Row> copies(column.begin() + static_cast<std::ptrdiff_t>(index),
+                                    column.begin() + static_cast<std::ptrdiff_t>(end));
+            for (Row& copy : copies) {
+                copy.id = candidate.AllocateId();
+                result.createdIds.push_back(copy.id);
+            }
+            column.insert(column.begin() + static_cast<std::ptrdiff_t>(end),
+                          std::make_move_iterator(copies.begin()),
+                          std::make_move_iterator(copies.end()));
+            index = end + copies.size();
+        } else {
+            Row copy = column[index];
+            copy.id = candidate.AllocateId();
+            const std::uint64_t id = copy.id;
+            column.insert(column.begin() + static_cast<std::ptrdiff_t>(index) + 1,
+                          std::move(copy));
+            result.createdIds.push_back(id);
+            index += 2;
+        }
     }
     if (!CommitCandidate(sheet, std::move(candidate), result))
         result.createdIds.clear();
@@ -463,6 +497,22 @@ std::size_t RemoveRowsById(EventSheet& sheet, const std::uint64_t eventId,
     if (event == nullptr)
         return 0;
     const std::unordered_set<std::uint64_t> wanted(rowIds.begin(), rowIds.end());
+    if constexpr (std::is_same_v<Row, Condition>) {
+        // Removing a container removes its children with it.
+        std::vector<Row>& column = Column<Row>(*event);
+        std::size_t removed = 0;
+        for (std::size_t index = 0; index < column.size();) {
+            if (!wanted.contains(column[index].id)) {
+                ++index;
+                continue;
+            }
+            const std::size_t end = EventSheet::ConditionSubtreeEnd(column, index);
+            removed += end - index;
+            column.erase(column.begin() + static_cast<std::ptrdiff_t>(index),
+                         column.begin() + static_cast<std::ptrdiff_t>(end));
+        }
+        return removed;
+    }
     return std::erase_if(Column<Row>(*event), [&wanted](const Row& row) {
         return wanted.contains(row.id);
     });
@@ -480,11 +530,22 @@ EventClipboardPayload CopyConditions(const EventSheet& sheet,
     payload.origin = std::move(origin);
     const std::unordered_set<std::uint64_t> wanted(rowIds.begin(), rowIds.end());
     for (const Event& event : sheet.events) {
-        for (const Condition& condition : event.conditions) {
-            if (!wanted.contains(condition.id))
+        // A selected container copies its whole subtree as one block; a
+        // selected child copies its own subtree. Document order is kept.
+        for (std::size_t index = 0; index < event.conditions.size();) {
+            if (!wanted.contains(event.conditions[index].id)) {
+                ++index;
                 continue;
-            CollectObjects(payload, condition.objectId, condition.otherObjectId, objectNames);
-            payload.conditions.push_back(condition);
+            }
+            const std::size_t end =
+                EventSheet::ConditionSubtreeEnd(event.conditions, index);
+            for (std::size_t row = index; row < end; ++row) {
+                const Condition& condition = event.conditions[row];
+                CollectObjects(payload, condition.objectId, condition.otherObjectId,
+                               objectNames);
+                payload.conditions.push_back(condition);
+            }
+            index = end;
         }
     }
     return payload;

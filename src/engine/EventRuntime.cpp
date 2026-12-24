@@ -315,6 +315,20 @@ void EventRuntime::Compile(Scene& scene)
                 }
             }
         }
+        if (valid) {
+            // Every compiled condition learns where its subtree ends, from
+            // the raw depths: a leaf ends right after itself, a container
+            // after its last descendant. The evaluator jumps there.
+            const std::size_t count = m_sheet.conditions.size() - conditionBegin;
+            for (std::size_t row = 0; row < count; ++row) {
+                const std::uint8_t depth = event.conditions[row].depth;
+                std::size_t end = row + 1;
+                while (end < count && event.conditions[end].depth > depth)
+                    ++end;
+                m_sheet.conditions[conditionBegin + row].subtreeEnd =
+                    static_cast<std::uint32_t>(conditionBegin + end);
+            }
+        }
         if (!valid) {
             // Incomplete events are dropped entirely (invalid expression),
             // and the row is reported so it never disappears silently.
@@ -1132,6 +1146,17 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             compiled.opcode = ConditionOp::AlwaysFalse;
         break;
     }
+    case ConditionKind::And:
+    case ConditionKind::Or:
+    case ConditionKind::Not:
+        // Containers carry no object or expression; their children are the
+        // following deeper rows. Negation is a validation error on them and
+        // is ignored here so a hand-built sheet cannot smuggle it in.
+        compiled.opcode = condition.kind == ConditionKind::And
+            ? ConditionOp::And
+            : condition.kind == ConditionKind::Or ? ConditionOp::Or : ConditionOp::Not;
+        compiled.negate = false;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1457,7 +1482,7 @@ float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& c
                               value.bytecodeLength, context.environment);
 }
 
-bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
+EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::size_t conditionIndex,
                                      const CompiledCondition& condition, TickContext& context)
 {
     const std::uint32_t objectIndex = context.Resolve(condition.object);
@@ -1468,9 +1493,9 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
          context.scene->IsRuntimeSlotDead(objectIndex)) ||
         (condition.otherObject != kNoObjectIndex &&
          context.scene->IsRuntimeSlotDead(otherObjectIndex)))
-        return false;
+        return ConditionOutcome::Invalid;
     if (condition.opcode == ConditionOp::AlwaysFalse)
-        return false; // missing object reference: false even when negated
+        return ConditionOutcome::Invalid; // missing reference: invalid even when negated
     bool result = false;
     switch (condition.opcode) {
     case ConditionOp::AnyKeyPressed: result = context.input->anyDown; break;
@@ -1535,7 +1560,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::MouseOverStarted:
     case ConditionOp::MouseOverEnded: {
         if (condition.edge >= m_edgeStates.size())
-            return false;
+            return ConditionOutcome::Invalid;
         const CollisionEdgeState& edge = m_edgeStates[condition.edge];
         result = condition.opcode == ConditionOp::MouseOverStarted
             ? (edge.current != 0 && edge.previous == 0)
@@ -1553,11 +1578,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, objectIndex, condition.property, objectValue))
-            return false;
+            return ConditionOutcome::Invalid;
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(objectValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(objectValue, value, condition.compare);
         break;
@@ -1570,7 +1595,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const DerivedObject& secondBounds = context.derived->Get(otherObjectIndex, second,
                                                                  context.bounds);
         if (!firstBounds.valid || !secondBounds.valid)
-            return false;
+            return ConditionOutcome::Invalid;
         const float deltaX = firstBounds.center.x - secondBounds.center.x;
         const float deltaY = firstBounds.center.y - secondBounds.center.y;
         const float deltaZ = firstBounds.center.z - secondBounds.center.z;
@@ -1580,7 +1605,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             if (!std::isfinite(constant)) {
                 // An invalid constant never satisfies a condition.
                 ReportInvalidCondition(conditionIndex, condition);
-                return false;
+                return ConditionOutcome::Invalid;
             } else if (constant < 0.0F) {
                 // Distance is never negative, so the answer is exact.
                 result = condition.compare == CompareOp::Greater ||
@@ -1606,7 +1631,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             const float value = EvaluateValue(condition.value, context);
             if (!std::isfinite(value)) {
                 ReportInvalidCondition(conditionIndex, condition);
-                return false;
+                return ConditionOutcome::Invalid;
             }
             result = CompareValues(std::sqrt(squared), value, condition.compare);
         }
@@ -1615,11 +1640,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::ObjectAngle: {
         float objectValue = 0.0F;
         if (!ReadObjectValue(context, objectIndex, condition.property, objectValue))
-            return false;
+            return ConditionOutcome::Invalid;
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(objectValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(objectValue, value, condition.compare);
         break;
@@ -1632,7 +1657,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const DerivedObject& secondBounds = context.derived->Get(otherObjectIndex, second,
                                                                  context.bounds);
         if (!firstBounds.valid || !secondBounds.valid)
-            return false;
+            return ConditionOutcome::Invalid;
         const Vec3 direction{secondBounds.center.x - firstBounds.center.x,
                              secondBounds.center.y - firstBounds.center.y,
                              secondBounds.center.z - firstBounds.center.z};
@@ -1646,7 +1671,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(angle) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(angle, value, condition.compare);
         break;
@@ -1659,7 +1684,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(angle) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(angle, value, condition.compare);
         break;
@@ -1668,7 +1693,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const SceneObject& object = context.scene->Objects()[objectIndex];
         if (object.type == ObjectType::DirectionalLight) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = ObjectHasSurfaceType(object, static_cast<SurfaceType>(condition.mode));
         break;
@@ -1679,7 +1704,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const bool matches = ObjectTransparencyStateMatches(object, condition.mode, valid);
         if (!valid) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = matches;
         break;
@@ -1689,7 +1714,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
                                                 condition.mode, context);
         if (outcome == PairOutcome::Invalid) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = outcome == PairOutcome::Overlapping;
         break;
@@ -1697,11 +1722,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::ObjectCollisionStarted:
     case ConditionOp::ObjectCollisionEnded: {
         if (condition.edge >= m_edgeStates.size())
-            return false;
+            return ConditionOutcome::Invalid;
         const CollisionEdgeState& edge = m_edgeStates[condition.edge];
         if (edge.invalid != 0) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = condition.opcode == ConditionOp::ObjectCollisionStarted
             ? (edge.current != 0 && edge.previous == 0)
@@ -1714,7 +1739,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
                                           condition.mode, context, invalid);
         if (invalid) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = contained;
         break;
@@ -1726,12 +1751,12 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             !ReadMaterialNumber(*property, context.scene->Objects()[objectIndex],
                                 condition.slot, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(propertyValue, value, condition.compare);
         break;
@@ -1743,12 +1768,12 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             !ReadMaterialColorChannel(*property, context.scene->Objects()[objectIndex],
                                       condition.slot, condition.axis, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(propertyValue, value, condition.compare);
         break;
@@ -1760,7 +1785,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             !ReadMaterialChoice(*property, context.scene->Objects()[objectIndex],
                                 condition.slot, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = propertyValue == MaterialChoiceValue(*property, condition.mode);
         break;
@@ -1770,13 +1795,13 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         if (!FirstTargetSlot(context.scene->Objects()[objectIndex], condition.slot,
                              actualSlot)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         const MaterialTextureState* state =
             FindTextureState(objectIndex, actualSlot, condition.materialProperty);
         if (state == nullptr) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = condition.mode == 1 ? state->hash == condition.textHash : !state->empty;
         break;
@@ -1797,14 +1822,123 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             });
         if (!ok) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = tweening;
         break;
     }
-    default: return false;
+    default: return ConditionOutcome::Invalid;
     }
-    return condition.negate ? !result : result;
+    return (condition.negate ? !result : result)
+        ? ConditionOutcome::True
+        : ConditionOutcome::False;
+}
+
+EventRuntime::ConditionOutcome EventRuntime::EvaluateConditionTree(
+    const std::size_t rootIndex, TickContext& context)
+{
+    // One open container per nesting level (depths are validated to at most
+    // MaxConditionDepth). The loop walks the compiled conditions once:
+    // entering a container pushes its frame, finishing a child incorporates
+    // its outcome, and a decided container jumps straight to its subtree
+    // end. Collision and mouse edge rows were already rolled for this tick
+    // before any event ran, so skipping a subtree cannot lose an edge.
+    struct Frame {
+        ConditionOp opcode = ConditionOp::And;
+        std::uint32_t end = 0; // first compiled condition after the subtree
+        bool hasInvalid = false;
+        bool hasFalse = false; // Not only: a false child makes it pass
+    };
+    std::array<Frame, EventSheet::MaxConditionDepth + 2> stack{};
+    int open = -1;
+    std::size_t cursor = rootIndex;
+    std::size_t childEnd = rootIndex + 1; // end of the just-finished node
+    ConditionOutcome outcome = ConditionOutcome::Invalid;
+    bool haveOutcome = false;
+    for (;;) {
+        if (!haveOutcome) {
+            const CompiledCondition& condition = m_sheet.conditions[cursor];
+            if (condition.opcode == ConditionOp::And ||
+                condition.opcode == ConditionOp::Or ||
+                condition.opcode == ConditionOp::Not) {
+                if (cursor + 1 >= condition.subtreeEnd ||
+                    static_cast<std::size_t>(condition.subtreeEnd) >
+                        m_sheet.conditions.size()) {
+                    // An empty (or malformed) container never passes, not
+                    // even inside a Not.
+                    outcome = ConditionOutcome::Invalid;
+                    childEnd = cursor + 1;
+                    haveOutcome = true;
+                } else {
+                    if (open + 1 >= static_cast<int>(stack.size()))
+                        return ConditionOutcome::Invalid;
+                    stack[++open] = {condition.opcode, condition.subtreeEnd, false, false};
+                    ++cursor;
+                    continue;
+                }
+            } else {
+                outcome = EvaluateLeafCondition(cursor, condition, context);
+                childEnd = cursor + 1;
+                haveOutcome = true;
+            }
+        }
+        // Incorporate the finished node's outcome into its parents, popping
+        // every container this outcome decides or completes.
+        for (;;) {
+            if (open < 0)
+                return outcome;
+            Frame& frame = stack[open];
+            bool finish = false;
+            ConditionOutcome frameOutcome = ConditionOutcome::Invalid;
+            if (frame.opcode == ConditionOp::And) {
+                if (outcome == ConditionOutcome::False) {
+                    finish = true; // false dominates, invalid included
+                    frameOutcome = ConditionOutcome::False;
+                } else {
+                    if (outcome == ConditionOutcome::Invalid)
+                        frame.hasInvalid = true;
+                    if (childEnd >= frame.end) {
+                        finish = true;
+                        frameOutcome = frame.hasInvalid ? ConditionOutcome::Invalid
+                                                         : ConditionOutcome::True;
+                    }
+                }
+            } else if (frame.opcode == ConditionOp::Or) {
+                if (outcome == ConditionOutcome::True) {
+                    finish = true; // true dominates, invalid included
+                    frameOutcome = ConditionOutcome::True;
+                } else {
+                    if (outcome == ConditionOutcome::Invalid)
+                        frame.hasInvalid = true;
+                    if (childEnd >= frame.end) {
+                        finish = true;
+                        frameOutcome = frame.hasInvalid ? ConditionOutcome::Invalid
+                                                         : ConditionOutcome::False;
+                    }
+                }
+            } else { // Not: scan every child so invalid is never inverted
+                if (outcome == ConditionOutcome::False)
+                    frame.hasFalse = true;
+                else if (outcome == ConditionOutcome::Invalid)
+                    frame.hasInvalid = true;
+                if (childEnd >= frame.end) {
+                    finish = true;
+                    frameOutcome = frame.hasInvalid
+                        ? ConditionOutcome::Invalid
+                        : (frame.hasFalse ? ConditionOutcome::True
+                                          : ConditionOutcome::False);
+                }
+            }
+            if (!finish) {
+                cursor = childEnd;
+                haveOutcome = false;
+                break;
+            }
+            outcome = frameOutcome;
+            childEnd = frame.end;
+            --open;
+        }
+    }
 }
 
 void EventRuntime::ReportSkipped(const std::size_t actionIndex, const CompiledAction& action,
@@ -3163,13 +3297,19 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
             --context.redirectCount;
         context.currentSubtreeEnd = event.subtreeEnd;
         bool passed = true;
-        for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
-            const std::size_t conditionIndex = event.conditionBegin + index;
-            if (!EvaluateCondition(conditionIndex, m_sheet.conditions[conditionIndex],
-                                   context)) {
+        const std::size_t conditionsEnd = event.conditionBegin + event.conditionCount;
+        std::size_t conditionIndex = event.conditionBegin;
+        while (conditionIndex < conditionsEnd) {
+            // Top-level rows are ANDed one subtree at a time; an event
+            // passes only when every root is True (False and Invalid fail).
+            const CompiledCondition& root = m_sheet.conditions[conditionIndex];
+            if (root.subtreeEnd <= conditionIndex || root.subtreeEnd > conditionsEnd ||
+                EvaluateConditionTree(conditionIndex, context) !=
+                    ConditionOutcome::True) {
                 passed = false;
                 break;
             }
+            conditionIndex = root.subtreeEnd;
         }
         if (!passed) {
             // The subtree of a failed event never runs.

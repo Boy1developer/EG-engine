@@ -304,6 +304,82 @@ void TestDuplicateAndRemove()
     Check(ValidateEventSheet(sheet), "the sheet stays valid after duplicating an event");
 }
 
+void TestConditionBlocks()
+{
+    // A container condition and its children copy, duplicate, paste and
+    // delete as one block.
+    EventSheet sheet = SheetWithEvent();
+    const std::uint64_t eventId = sheet.events.front().id;
+    const auto add = [&sheet, eventId](const ConditionKind kind, const std::uint8_t depth) {
+        Condition row;
+        row.id = sheet.AllocateId();
+        row.kind = kind;
+        row.depth = depth;
+        sheet.events.front().conditions.push_back(row);
+        return row.id;
+    };
+    const std::uint64_t andId = add(ConditionKind::And, 0);
+    const std::uint64_t keyId = add(ConditionKind::KeyPressed, 1);
+    const std::uint64_t orId = add(ConditionKind::Or, 1);
+    add(ConditionKind::KeyReleased, 2);
+    const std::uint64_t plainId = add(ConditionKind::AnyKeyPressed, 0);
+    Check(ValidateEventSheet(sheet), "the block fixture is a valid tree");
+
+    // Duplicating the container (and one of its children) copies the block
+    // once, with fresh ids, right after the original block.
+    auto duplicate = DuplicateConditions(sheet, eventId, {andId, keyId});
+    Check(duplicate.ok && duplicate.createdIds.size() == 4,
+          "duplicating a container copies its whole block once");
+    const std::vector<Condition>& rows = sheet.events.front().conditions;
+    Check(rows.size() == 9 && rows[4].id == duplicate.createdIds[0] &&
+              rows[5].depth == 1 && rows[7].depth == 2 && rows[8].id == plainId,
+          "the copied block lands after the original with its depths");
+    Check(ValidateEventSheet(sheet), "the duplicated block stays valid");
+    const std::size_t removedCopies = RemoveConditions(sheet, eventId, duplicate.createdIds);
+    Check(removedCopies == 4 && sheet.events.front().conditions.size() == 5,
+          "removing the copied block leaves the original tree");
+
+    // Copying the container travels with its children, depths intact, and
+    // pastes as one block after the plain row.
+    const EventClipboardPayload copied =
+        CopyConditions(sheet, {andId}, "origin", {});
+    Check(copied.conditions.size() == 4 && copied.conditions[0].depth == 0 &&
+              copied.conditions[1].depth == 1 && copied.conditions[3].depth == 2,
+          "copying a container includes its children with their depths");
+    const std::string text = SerializeEventClipboard(copied);
+    std::string error;
+    const auto parsed = ParseEventClipboard(text, &error);
+    Check(parsed.has_value() && parsed->conditions == copied.conditions,
+          "a condition block round trips through the clipboard: " + error);
+    auto inserted = InsertConditions(sheet, eventId, plainId, copied, ObjectContext("origin"));
+    Check(inserted.ok && inserted.createdIds.size() == 4,
+          "pasting a condition block succeeds: " + inserted.error);
+    Check(sheet.events.front().conditions.size() == 9 &&
+              sheet.events.front().conditions[5].depth == 0 &&
+              sheet.events.front().conditions[8].depth == 2 &&
+              sheet.events.front().conditions[5].id != andId,
+          "the pasted block keeps its shape with fresh ids");
+    Check(ValidateEventSheet(sheet), "the pasted block stays valid");
+
+    // A lone child block cannot paste after a plain row (it would become
+    // its child); the sheet is left untouched.
+    const EventClipboardPayload childCopied =
+        CopyConditions(sheet, {orId}, "origin", {});
+    Check(childCopied.conditions.size() == 2 && childCopied.conditions[0].depth == 1,
+          "copying a child copies its subtree");
+    const EventSheet before = sheet;
+    auto rejected = InsertConditions(sheet, eventId, plainId, childCopied,
+                                     ObjectContext("origin"));
+    Check(!rejected.ok, "a lone child block does not paste under a plain row");
+    Check(sheet == before, "the rejected paste leaves the sheet untouched");
+
+    // Removing the original container takes its children with it.
+    const std::size_t removed = RemoveConditions(sheet, eventId, {andId});
+    Check(removed == 4 && sheet.events.front().conditions.size() == 5,
+          "removing a container removes its whole block");
+    Check(ValidateEventSheet(sheet), "the sheet stays valid after the block removal");
+}
+
 void TestLimits()
 {
     EventClipboardPayload payload;
@@ -548,6 +624,7 @@ int main()
     TestFreshIds();
     TestPastePositions();
     TestDuplicateAndRemove();
+    TestConditionBlocks();
     TestLimits();
     TestObjectResolution();
     TestEventHierarchyClipboard();

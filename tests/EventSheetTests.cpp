@@ -324,7 +324,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 15") != std::string::npos,
+    Check(document.find("\"version\": 16") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 15";
+    const std::string version11 = "\"version\": 16";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1605,6 +1605,362 @@ void TestDeleteObjectRuntime()
               "the runtime copy is deleted");
         session.Stop();
         Check(edit.FindObject(cubeId) != nullptr, "Stop restores the edit scene");
+    }
+}
+
+void TestConditionTreeModel()
+{
+    // Building a nested tree with AddChildCondition, then moving,
+    // duplicating and removing whole blocks.
+    {
+        eg::Scene scene;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        const std::uint64_t eventId = event->id;
+        eg::Condition* root = sheet.AddCondition(eventId);
+        root->kind = eg::ConditionKind::And;
+        const std::uint64_t andId = root->id;
+        eg::Condition* child = sheet.AddChildCondition(eventId, andId);
+        Check(child != nullptr && child->depth == 1,
+              "a container accepts a child at depth 1");
+        child->kind = eg::ConditionKind::KeyPressed;
+        child->key = eg::KeyCode::W;
+        const std::uint64_t keyId = child->id;
+        eg::Condition* nested = sheet.AddChildCondition(eventId, andId);
+        nested->kind = eg::ConditionKind::Or;
+        const std::uint64_t orId = nested->id;
+        eg::Condition* grandchild = sheet.AddChildCondition(eventId, orId);
+        Check(grandchild != nullptr && grandchild->depth == 2,
+              "a nested container accepts a grandchild");
+        grandchild->kind = eg::ConditionKind::KeyReleased;
+        eg::Condition* plain = sheet.AddCondition(eventId);
+        plain->kind = eg::ConditionKind::AnyKeyPressed;
+        const std::uint64_t plainId = plain->id;
+        Check(sheet.AddChildCondition(eventId, plainId) == nullptr,
+              "a plain condition cannot take children");
+        Check(sheet.AddChildCondition(eventId, keyId) == nullptr,
+              "a leaf condition cannot take children");
+        std::string error;
+        Check(eg::ValidateEventSheet(sheet, &error),
+              "a nested condition tree is valid: " + error);
+        Check(eg::EventSheet::ConditionSubtreeEnd(sheet.FindEvent(eventId)->conditions, 0) == 4,
+              "the container subtree covers its descendants");
+        Check(!eg::ToString(eg::ConditionKind::And).empty() &&
+                  !eg::ToString(eg::ConditionKind::Or).empty() &&
+                  !eg::ToString(eg::ConditionKind::Not).empty(),
+              "the container kinds have stable names");
+        // Serialization ships the depths and the tree round trips.
+        std::string document;
+        Check(eg::SerializeScene(scene, document, &error),
+              "a condition tree serializes: " + error);
+        Check(document.find("\"depth\": 1") != std::string::npos &&
+                  document.find("\"version\": 16") != std::string::npos,
+              "the document stores condition depths at format 16");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error),
+              "a condition tree loads: " + error);
+        Check(loaded.Events() == sheet, "the condition tree round trips");
+        // The same tree without depth fields (a v15 document) loads flat.
+        std::string legacy = document;
+        const std::string depthField = ", \"depth\": 1";
+        for (std::size_t at = legacy.find(depthField); at != std::string::npos;
+             at = legacy.find(depthField))
+            legacy.erase(at, depthField.size());
+        const std::string depthField2 = ", \"depth\": 2";
+        for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
+             at = legacy.find(depthField2))
+            legacy.erase(at, depthField2.size());
+        const std::size_t versionAt = legacy.find("\"version\": 16");
+        Check(versionAt != std::string::npos, "the legacy fixture carries the version");
+        legacy.replace(versionAt, std::string("\"version\": 16").size(), "\"version\": 15");
+        eg::Scene legacyScene;
+        Check(eg::DeserializeScene(legacy, legacyScene, &error),
+              "a pre-tree document still loads: " + error);
+        bool flat = true;
+        for (const eg::Condition& row : legacyScene.Events().events[0].conditions)
+            flat = flat && row.depth == 0;
+        Check(flat, "a pre-tree document loads with every condition at depth 0");
+
+        // Duplicating the container duplicates the block with fresh ids.
+        eg::Condition* copy = sheet.DuplicateCondition(eventId, andId);
+        Check(copy != nullptr && copy->depth == 0, "duplicating a container copies the block");
+        const std::vector<eg::Condition>& rows = sheet.FindEvent(eventId)->conditions;
+        Check(rows.size() == 9 && rows[4].depth == 0 && rows[5].depth == 1 &&
+                  rows[6].depth == 1 && rows[7].depth == 2 &&
+                  rows[4].id != andId && rows[5].id != keyId && rows[6].id != orId,
+              "the duplicated block keeps its depths with fresh ids");
+        Check(eg::ValidateEventSheet(sheet, &error), "the duplicated tree stays valid");
+        // Removing the original container removes its block, copies stay.
+        Check(sheet.RemoveCondition(eventId, andId), "removing a container succeeds");
+        Check(sheet.FindEvent(eventId)->conditions.size() == 5,
+              "removing a container removes its children");
+        Check(eg::ValidateEventSheet(sheet, &error), "the sheet stays valid after the block cut");
+        Check(!sheet.RemoveCondition(eventId, andId), "removing it twice fails");
+    }
+    // Moving blocks among siblings.
+    {
+        eg::EventSheet sheet;
+        eg::Event* event = sheet.AddEvent();
+        const std::uint64_t eventId = event->id;
+        const auto add = [&](const eg::ConditionKind kind, const std::uint8_t depth) {
+            eg::Condition* row = sheet.AddCondition(eventId);
+            row->kind = kind;
+            row->depth = depth;
+            return row->id;
+        };
+        const std::uint64_t first = add(eg::ConditionKind::AnyKeyPressed, 0);
+        const std::uint64_t container = add(eg::ConditionKind::And, 0);
+        const std::uint64_t child = add(eg::ConditionKind::KeyPressed, 1);
+        const std::uint64_t last = add(eg::ConditionKind::AnyKeyReleased, 0);
+        Check(!sheet.MoveCondition(eventId, child, -1),
+              "the first child has no previous sibling");
+        Check(sheet.MoveCondition(eventId, container, 1), "a container block moves down");
+        const std::vector<eg::Condition>& rows = sheet.FindEvent(eventId)->conditions;
+        Check(rows[2].id == container && rows[3].id == child && rows[3].depth == 1,
+              "the block moved with its child and depths");
+        Check(!sheet.MoveCondition(eventId, last, 1), "the last row cannot move down");
+        Check(sheet.MoveCondition(eventId, container, -1), "a container block moves back up");
+        Check(sheet.FindEvent(eventId)->conditions[1].id == container,
+              "the block is home again");
+        Check(sheet.MoveCondition(eventId, first, 1), "a plain row still moves");
+        Check(eg::ValidateEventSheet(sheet), "moves keep the sheet valid");
+    }
+    // Invalid trees are rejected by validation.
+    {
+        const auto invalid = [](const auto& build) {
+            eg::EventSheet sheet;
+            eg::Event* event = sheet.AddEvent();
+            const std::uint64_t eventId = event->id;
+            build(sheet, eventId);
+            return !eg::ValidateEventSheet(sheet);
+        };
+        const auto addPlain = [](eg::EventSheet& sheet, const std::uint64_t eventId,
+                                 const eg::ConditionKind kind, const std::uint8_t depth,
+                                 const bool negate = false) {
+            eg::Condition* row = sheet.AddCondition(eventId);
+            row->kind = kind;
+            row->depth = depth;
+            row->negate = negate;
+            return row->id;
+        };
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::And, 0);
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 2);
+              }),
+              "skipping a nesting level is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 0);
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 1);
+              }),
+              "a child under a plain condition is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::Not, 0, true);
+              }),
+              "a negated container is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 1);
+              }),
+              "a first condition below the top level is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed,
+                           static_cast<std::uint8_t>(eg::EventSheet::MaxConditionDepth + 1));
+              }),
+              "a condition past the depth limit is rejected");
+    }
+}
+
+void TestConditionTreeRuntime()
+{
+    // T = W is down, F = A is down (never pressed here), I = a condition on
+    // a missing object (invalid: false even negated, never invertible).
+    const auto run = [](const auto& build) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        const auto add = [&](const eg::ConditionKind kind, const std::uint8_t depth) {
+            eg::Condition* row = scene.Events().AddCondition(eventId);
+            row->kind = kind;
+            row->depth = depth;
+            return row->id;
+        };
+        const auto key = [&](const std::uint8_t depth, const eg::KeyCode code,
+                             const bool negate = false) {
+            eg::Condition* row = scene.Events().AddCondition(eventId);
+            row->kind = eg::ConditionKind::KeyPressed;
+            row->key = code;
+            row->depth = depth;
+            row->negate = negate;
+            return row->id;
+        };
+        const auto invalid = [&](const std::uint8_t depth, const bool negate = false) {
+            eg::Condition* row = scene.Events().AddCondition(eventId);
+            row->kind = eg::ConditionKind::ObjectNumber;
+            row->objectId = 987654321ULL;
+            row->property = eg::ObjectProperty::PositionX;
+            row->value = "0";
+            row->depth = depth;
+            row->negate = negate;
+            return row->id;
+        };
+        const auto t = [&](const std::uint8_t depth) { return key(depth, eg::KeyCode::W); };
+        const auto f = [&](const std::uint8_t depth) { return key(depth, eg::KeyCode::A); };
+        build(add, t, f, invalid);
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        return scene.Objects()[0].transform.position.y == 99.0F;
+    };
+    using eg::ConditionKind;
+    Check(run([](auto& add, auto& t, auto&, auto&) {
+              add(ConditionKind::And, 0); t(1); t(1);
+          }),
+          "And(true, true) passes");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::And, 0); t(1); f(1);
+          }),
+          "And(true, false) fails");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::Or, 0); f(1); t(1);
+          }),
+          "Or(false, true) passes");
+    Check(run([](auto& add, auto&, auto& f, auto&) {
+              add(ConditionKind::Or, 0); f(1); f(1);
+          }),
+          "Or(false, false) fails");
+    Check(run([](auto& add, auto& t, auto&, auto&) {
+              add(ConditionKind::Not, 0); t(1);
+          }),
+          "Not(true) fails");
+    Check(run([](auto& add, auto&, auto& f, auto&) {
+              add(ConditionKind::Not, 0); f(1);
+          }),
+          "Not(false) passes");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::Not, 0); t(1); f(1);
+          }),
+          "Not(true, false) passes (not all true)");
+    Check(run([](auto& add, auto&, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); invalid(1);
+          }),
+          "Not(invalid) fails: invalid is never inverted into a pass");
+    Check(run([](auto& add, auto& t, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::And, 1); invalid(2); t(2);
+          }),
+          "Not(And(invalid, true)) fails");
+    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::And, 1); f(2); invalid(2);
+          }),
+          "Not(And(false, invalid)) passes (false dominates invalid)");
+    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::And, 1); invalid(2); f(2);
+          }),
+          "Not(And(invalid, false)) passes (order-independent dominance)");
+    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Or, 1); invalid(2); f(2);
+          }),
+          "Not(Or(invalid, false)) fails");
+    Check(run([](auto& add, auto& t, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Not, 1);
+              add(ConditionKind::Or, 2); invalid(3); t(3);
+          }),
+          "Not(Not(Or(invalid, true))) passes (true dominates invalid)");
+    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Not, 1);
+              add(ConditionKind::Or, 2); invalid(3); f(3);
+          }),
+          "Not(Not(Or(invalid, false))) fails");
+    Check(run([](auto& add, auto&, auto&, auto&) {
+              add(ConditionKind::And, 0);
+          }),
+          "an empty And fails");
+    Check(run([](auto& add, auto&, auto&, auto&) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Or, 1);
+          }),
+          "Not(empty) fails instead of passing");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::And, 0);
+              add(ConditionKind::Or, 1); f(2); t(2);
+              add(ConditionKind::Not, 1); f(2);
+          }),
+          "And(Or(false, true), Not(false)) passes");
+    Check(run([](auto& add, auto& t, auto&, auto& invalid) {
+              (void)t;
+              invalid(0, true);
+          }),
+          "a negated invalid top-level condition still fails");
+    Check(run([](auto& add, auto&, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); invalid(1, true);
+          }),
+          "Not(negated invalid) fails: negation cannot clean an invalid row");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              t(0);
+              add(ConditionKind::Or, 0); f(1); t(1);
+          }),
+          "top-level rows and containers are ANDed together");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              f(0);
+              add(ConditionKind::Or, 0); f(1); t(1);
+          }),
+          "a false top-level row fails the event before the container");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::Not, 0);
+              add(ConditionKind::And, 1);
+              add(ConditionKind::Or, 2); f(3); f(3);
+              t(2);
+          }),
+          "three levels: Not(And(Or(false, false), true)) passes");
+    // Edge state still rolls while a short-circuit skips the row: the Or
+    // passes on tick 1 through the key and never evaluates the ended row,
+    // but the collision edge must remember the overlap for tick 2.
+    {
+        eg::Scene scene;
+        const std::uint64_t firstId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t secondId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        eg::Condition* group = scene.Events().AddCondition(eventId);
+        group->kind = eg::ConditionKind::Or;
+        eg::Condition* held = scene.Events().AddCondition(eventId);
+        held->kind = eg::ConditionKind::KeyPressed;
+        held->key = eg::KeyCode::W;
+        held->depth = 1;
+        eg::Condition* ended = scene.Events().AddCondition(eventId);
+        ended->kind = eg::ConditionKind::ObjectCollisionEnded;
+        ended->objectId = firstId;
+        ended->otherObjectId = secondId;
+        ended->depth = 1;
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = firstId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::Action* separate = scene.Events().AddAction(eventId);
+        separate->kind = eg::ActionKind::ObjectNumber;
+        separate->objectId = secondId;
+        separate->property = eg::ObjectProperty::PositionX;
+        separate->modify = eg::ModifyOp::Set;
+        separate->args = {"100"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot heldInput;
+        heldInput.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        runtime.Tick(scene, 1.0F / 60.0F, heldInput);
+        Check(scene.FindObject(firstId)->transform.position.y == 99.0F,
+              "the Or passes through the key on tick 1");
+        scene.FindObject(firstId)->transform.position.y = 0.0F;
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(firstId)->transform.position.y == 99.0F,
+              "the skipped collision-ended edge still fires on tick 2");
     }
 }
 
@@ -5784,6 +6140,8 @@ int main()
     TestCreateObjectRedirect();
     TestDeleteObjectModel();
     TestDeleteObjectRuntime();
+    TestConditionTreeModel();
+    TestConditionTreeRuntime();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

@@ -47,6 +47,8 @@ using json::ReadString;
 using json::SetError;
 using json::WriteEscaped;
 
+// v16: adds the optional condition "depth" (And/Or/Not condition trees).
+// v15: adds the delete object action to event rows.
 // v14: adds the create object action to event rows.
 // v13: adds the directional light numbers and the light condition/action
 //      kinds to event rows.
@@ -55,7 +57,7 @@ using json::WriteEscaped;
 // v10: adds the optional "eventSheet" key (per-scene visual logic).
 // v9: stored asset paths are relative to the project root. The loader keeps
 // reading v1-v8, whose paths stay relative to the scene file as before.
-constexpr std::uint64_t kSceneFormatVersion = 15;
+constexpr std::uint64_t kSceneFormatVersion = 16;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 bool WriteFloat(std::ostream& stream, const float value)
