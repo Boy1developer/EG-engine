@@ -14,6 +14,7 @@
 #include <eg/engine/RayMath.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneRuntime.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/StringExpression.hpp>
 
@@ -25,6 +26,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <new>
 #include <string>
 #include <string_view>
@@ -325,7 +327,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 19") != std::string::npos,
+    Check(document.find("\"version\": 20") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -341,7 +343,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 19";
+    const std::string version11 = "\"version\": 20";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1655,7 +1657,7 @@ void TestConditionTreeModel()
         Check(eg::SerializeScene(scene, document, &error),
               "a condition tree serializes: " + error);
         Check(document.find("\"depth\": 1") != std::string::npos &&
-                  document.find("\"version\": 19") != std::string::npos,
+                  document.find("\"version\": 20") != std::string::npos,
               "the document stores condition depths at format 16");
         eg::Scene loaded;
         Check(eg::DeserializeScene(document, loaded, &error),
@@ -1671,9 +1673,9 @@ void TestConditionTreeModel()
         for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
              at = legacy.find(depthField2))
             legacy.erase(at, depthField2.size());
-        const std::size_t versionAt = legacy.find("\"version\": 19");
+        const std::size_t versionAt = legacy.find("\"version\": 20");
         Check(versionAt != std::string::npos, "the legacy fixture carries the version");
-        legacy.replace(versionAt, std::string("\"version\": 19").size(), "\"version\": 15");
+        legacy.replace(versionAt, std::string("\"version\": 20").size(), "\"version\": 15");
         eg::Scene legacyScene;
         Check(eg::DeserializeScene(legacy, legacyScene, &error),
               "a pre-tree document still loads: " + error);
@@ -1986,7 +1988,7 @@ void TestTriggerOnceAndCompareNumbersModel()
     std::string document;
     Check(eg::SerializeScene(scene, document, &error), "the new rows serialize: " + error);
     Check(document.find("\"secondValue\": \"3\"") != std::string::npos &&
-              document.find("\"version\": 19") != std::string::npos,
+              document.find("\"version\": 20") != std::string::npos,
           "the document stores the second value at format 17");
     eg::Scene loaded;
     Check(eg::DeserializeScene(document, loaded, &error), "the new rows load: " + error);
@@ -1997,8 +1999,8 @@ void TestTriggerOnceAndCompareNumbersModel()
     const std::size_t at = legacy.find(field);
     Check(at != std::string::npos, "the legacy fixture carries the field");
     legacy.erase(at, field.size());
-    const std::size_t versionAt = legacy.find("\"version\": 19");
-    legacy.replace(versionAt, std::string("\"version\": 19").size(), "\"version\": 16");
+    const std::size_t versionAt = legacy.find("\"version\": 20");
+    legacy.replace(versionAt, std::string("\"version\": 20").size(), "\"version\": 16");
     eg::Scene legacyScene;
     Check(eg::DeserializeScene(legacy, legacyScene, &error),
           "a v16 document still loads: " + error);
@@ -2409,6 +2411,269 @@ void TestBasicSceneConditions()
               !eg::ToString(eg::ConditionKind::SceneExists).empty() &&
               !eg::ToString(eg::ConditionKind::GameJustResumed).empty(),
           "the scene condition kinds have stable names");
+}
+
+void TestSceneStack()
+{
+    struct ProviderContext {
+        std::map<std::string, eg::Scene> scenes;
+        int loads = 0;
+    };
+    const auto loadScene = [](void* context, const std::string& name, eg::Scene& outScene) {
+        ProviderContext& provider = *static_cast<ProviderContext*>(context);
+        ++provider.loads;
+        const auto found = provider.scenes.find(name);
+        if (found == provider.scenes.end())
+            return false;
+        outScene = found->second;
+        return true;
+    };
+    const auto makeSettings = [&](ProviderContext& provider) {
+        eg::EventRuntimeSettings settings;
+        settings.sceneProvider = {&provider, loadScene};
+        settings.sceneNames = {"A", "B"};
+        return settings;
+    };
+    const auto setX = [](eg::Scene& scene, const std::uint64_t eventId,
+                         const std::uint64_t cubeId, const std::string& value) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Set;
+        action->args = {value};
+    };
+    const auto addX = [](eg::Scene& scene, const std::uint64_t eventId,
+                         const std::uint64_t cubeId) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+    };
+    const auto switchAction = [](eg::Scene& scene, const std::uint64_t eventId,
+                                 const eg::ActionKind kind, const char* text) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = kind;
+        action->text = text;
+    };
+    const auto tickCountEquals = [](eg::Scene& scene, const std::uint64_t eventId,
+                                    const char* value) {
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = eg::ConditionKind::CompareNumbers;
+        row->value = "TickCount";
+        row->secondValue = value;
+        row->compare = eg::CompareOp::Equal;
+    };
+    const auto posX = [](const eg::Scene* scene, const std::uint64_t cubeId) {
+        return scene->FindObject(cubeId)->transform.position.x;
+    };
+    const auto tick = [](eg::SceneRuntime& stack) {
+        stack.Tick(1.0F / 60.0F, eg::InputSnapshot{});
+    };
+
+    // Change replaces the scene after the tick; the new scene starts fresh
+    // with its own name (SceneName()) and its own first tick.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* change = sceneA.Events().AddEvent();
+        switchAction(sceneA, change->id, eg::ActionKind::ChangeScene, "\"B\"");
+        setX(sceneA, change->id, cubeA, "7");
+
+        eg::Scene sceneB;
+        const std::uint64_t cubeB = sceneB.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* named = sceneB.Events().AddEvent();
+        eg::Condition* nameRow = sceneB.Events().AddCondition(named->id);
+        nameRow->kind = eg::ConditionKind::CompareStrings;
+        nameRow->value = "SceneName()";
+        nameRow->secondValue = "\"B\"";
+        nameRow->compare = eg::CompareOp::Equal;
+        setX(sceneB, named->id, cubeB, "4");
+        eg::Event* beginning = sceneB.Events().AddEvent();
+        eg::Condition* beginRow = sceneB.Events().AddCondition(beginning->id);
+        beginRow->kind = eg::ConditionKind::AtBeginningOfScene;
+        setX(sceneB, beginning->id, cubeB, "3");
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "B",
+              "change replaces the scene after the tick");
+        Check(posX(stack.ActiveScene(), cubeB) == 0.0F,
+              "the new scene has not ticked yet");
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeB) == 3.0F,
+              "the entry scene name matches and the beginning fired");
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeB) == 4.0F,
+              "the beginning does not fire again in the new scene");
+    }
+    // Pause and start keeps the scene below paused with its state; returning
+    // fires SceneJustResumed there for exactly one tick.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* resumed = sceneA.Events().AddEvent();
+        eg::Condition* resumedRow = sceneA.Events().AddCondition(resumed->id);
+        resumedRow->kind = eg::ConditionKind::SceneJustResumed;
+        setX(sceneA, resumed->id, cubeA,
+             "obj(" + std::to_string(cubeA) + ").X + 100");
+        eg::Event* always = sceneA.Events().AddEvent();
+        addX(sceneA, always->id, cubeA);
+        eg::Event* pause = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, pause->id, "2");
+        switchAction(sceneA, pause->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+
+        eg::Scene sceneB;
+        sceneB.AddObject(eg::ObjectType::Cube);
+        eg::Event* back = sceneB.Events().AddEvent();
+        tickCountEquals(sceneB, back->id, "1");
+        switchAction(sceneB, back->id, eg::ActionKind::ReturnToPreviousScene, "");
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeA) == 1.0F, "scene A runs first");
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "pause and start pushes the named scene");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "return pops back to the paused scene");
+        Check(posX(stack.ActiveScene(), cubeA) == 2.0F,
+              "the paused scene kept its state");
+        tick(stack);
+        // Resume fired (+100 over the kept 2), then the always row added 1.
+        Check(posX(stack.ActiveScene(), cubeA) == 103.0F,
+              "scene just resumed fires on the kept state");
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeA) == 104.0F,
+              "scene just resumed fires for one tick only");
+    }
+    // Actions after a switch request in the same tick still run on the old
+    // scene, because the switch applies only after the tick ends.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* resumed = sceneA.Events().AddEvent();
+        eg::Condition* resumedRow = sceneA.Events().AddCondition(resumed->id);
+        resumedRow->kind = eg::ConditionKind::SceneJustResumed;
+        setX(sceneA, resumed->id, cubeA,
+             "obj(" + std::to_string(cubeA) + ").X + 100");
+        eg::Event* push = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, push->id, "1");
+        switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+        setX(sceneA, push->id, cubeA, "7");
+        eg::Event* after = sceneA.Events().AddEvent();
+        setX(sceneA, after->id, cubeA, "9");
+
+        eg::Scene sceneB;
+        sceneB.AddObject(eg::ObjectType::Cube);
+        eg::Event* back = sceneB.Events().AddEvent();
+        switchAction(sceneB, back->id, eg::ActionKind::ReturnToPreviousScene, "");
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "the push waits until the tick ends");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "the return waits until the tick ends");
+        tick(stack);
+        // 9 (the sheet finished on A) + 100 (resumed) proves both halves.
+        Check(posX(stack.ActiveScene(), cubeA) == 109.0F,
+              "the rest of the sheet ran before the switch");
+    }
+    // Return at the bottom and switches to unknown scenes do nothing; when
+    // several switches fire in one tick, the last one wins; Stop clears all.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* mixed = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, mixed->id, "1");
+        switchAction(sceneA, mixed->id, eg::ActionKind::ChangeScene, "\"B\"");
+        switchAction(sceneA, mixed->id, eg::ActionKind::ReturnToPreviousScene, "");
+        eg::Event* unknown = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, unknown->id, "2");
+        switchAction(sceneA, unknown->id, eg::ActionKind::ChangeScene, "\"Nope\"");
+        eg::Event* always = sceneA.Events().AddEvent();
+        addX(sceneA, always->id, cubeA);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", eg::Scene{}}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "the last switch of the tick wins");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "changing to an unknown scene does nothing");
+        Check(provider.loads >= 1, "the unknown scene was asked for");
+        Check(posX(stack.ActiveScene(), cubeA) == 2.0F,
+              "scene A kept running through the no-op switches");
+        stack.NotifyResumed();
+        stack.Stop();
+        Check(stack.Depth() == 0 && stack.ActiveScene() == nullptr &&
+                  stack.ActiveRuntime() == nullptr,
+              "Stop clears the whole stack");
+        tick(stack);
+        Check(stack.Depth() == 0, "ticking a stopped stack does nothing");
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeA) == 1.0F,
+              "a fresh Start begins the scene again");
+    }
+    // The new kinds round trip through the catalog, validation and the scene
+    // document (format v20).
+    {
+        Check(!eg::ToString(eg::ConditionKind::SceneJustResumed).empty() &&
+                  eg::ConditionKindFromString(eg::ToString(eg::ConditionKind::SceneJustResumed)) ==
+                      eg::ConditionKind::SceneJustResumed,
+              "scene just resumed round trips through its stable name");
+        for (const eg::ActionKind kind : {eg::ActionKind::ChangeScene,
+                                          eg::ActionKind::PauseSceneAndStart,
+                                          eg::ActionKind::ReturnToPreviousScene}) {
+            Check(!eg::ToString(kind).empty() &&
+                      eg::ActionKindFromString(eg::ToString(kind)) == kind,
+                  "the scene switch kinds round trip through their stable names");
+        }
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::SceneJustResumed;
+        switchAction(scene, event->id, eg::ActionKind::ChangeScene, "\"B\"");
+        switchAction(scene, event->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+        switchAction(scene, event->id, eg::ActionKind::ReturnToPreviousScene, "");
+        setX(scene, event->id, cubeId, "1");
+        Check(eg::ValidateEventSheet(scene.Events()), "the scene switch rows validate");
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "the switch rows serialize");
+        Check(document.find("\"version\": 20") != std::string::npos,
+              "scene documents are written at version 20");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "the switch rows load back");
+        const eg::Event& roundTripped = loaded.Events().events.front();
+        Check(roundTripped.conditions.size() == 1 &&
+                  roundTripped.conditions[0].kind == eg::ConditionKind::SceneJustResumed &&
+                  roundTripped.actions.size() == 4 &&
+                  roundTripped.actions[0].kind == eg::ActionKind::ChangeScene &&
+                  roundTripped.actions[0].text == "\"B\"" &&
+                  roundTripped.actions[1].kind == eg::ActionKind::PauseSceneAndStart &&
+                  roundTripped.actions[2].kind == eg::ActionKind::ReturnToPreviousScene,
+              "every scene switch row survives the document round trip");
+    }
 }
 
 void TestInputLatch()
@@ -6593,6 +6858,7 @@ int main()
     TestTriggerOnceAndCompareNumbersRuntime();
     TestStringComparison();
     TestBasicSceneConditions();
+    TestSceneStack();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

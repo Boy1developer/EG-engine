@@ -196,6 +196,9 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_triggerStates.clear();
     m_resumedPending = false;
     m_resumedThisTick = false;
+    m_sceneResumedPending = false;
+    m_sceneResumedThisTick = false;
+    m_pendingSwitch = SceneSwitchRequest{};
     m_requestedCursor = CursorMode::Normal;
     // A new run starts with no hover history and no drag.
     m_hoverFrame = 0xffffffffU;
@@ -247,6 +250,9 @@ void EventRuntime::Stop()
     m_runtimeInstances = 0;
     m_resumedPending = false;
     m_resumedThisTick = false;
+    m_sceneResumedPending = false;
+    m_sceneResumedThisTick = false;
+    m_pendingSwitch = SceneSwitchRequest{};
 }
 
 void EventRuntime::SetDebugTrace(const bool enabled)
@@ -1217,6 +1223,9 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
     case ConditionKind::GameJustResumed:
         compiled.opcode = ConditionOp::GameJustResumed;
         break;
+    case ConditionKind::SceneJustResumed:
+        compiled.opcode = ConditionOp::SceneJustResumed;
+        break;
     case ConditionKind::SceneExists:
         compiled.opcode = ConditionOp::SceneExists;
         if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
@@ -1240,6 +1249,26 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         compiled.opcode = ActionOp::SetCursorMode;
         compiled.mode = action.mode;
         m_sheet.mouse.cursorLock = true;
+        m_sheet.actions.push_back(compiled);
+        return true;
+    }
+    if (action.kind == ActionKind::ChangeScene ||
+        action.kind == ActionKind::PauseSceneAndStart ||
+        action.kind == ActionKind::ReturnToPreviousScene) {
+        // Global actions: they record a switch request the scene stack
+        // applies after the tick. The name is a string expression.
+        compiled.opcode = action.kind == ActionKind::ChangeScene
+            ? ActionOp::ChangeScene
+            : action.kind == ActionKind::PauseSceneAndStart
+            ? ActionOp::PauseSceneAndStart
+            : ActionOp::ReturnToPreviousScene;
+        if (action.kind != ActionKind::ReturnToPreviousScene) {
+            if (!AppendStringExpression(action.text, scene, compiled.stringValue))
+                return false; // dropped row, reported at Play start
+            // The name evaluates into this buffer every tick it runs.
+            if (m_sceneNameBuffer.capacity() < kMaxStringResultBytes)
+                m_sceneNameBuffer.reserve(kMaxStringResultBytes);
+        }
         m_sheet.actions.push_back(compiled);
         return true;
     }
@@ -2044,6 +2073,9 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
     case ConditionOp::GameJustResumed:
         result = m_resumedThisTick;
         break;
+    case ConditionOp::SceneJustResumed:
+        result = m_sceneResumedThisTick;
+        break;
     case ConditionOp::SceneExists: {
         if (!EvaluateString(condition.stringValue, context, m_stringLeft)) {
             ReportInvalidCondition(conditionIndex, condition);
@@ -2663,6 +2695,26 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             return;
         }
         DeleteRuntimeObject(*context.scene, resolvedObject);
+        return;
+    }
+    if (action.opcode == ActionOp::ChangeScene ||
+        action.opcode == ActionOp::PauseSceneAndStart ||
+        action.opcode == ActionOp::ReturnToPreviousScene) {
+        // Record the request only: the scene stack applies it after this
+        // tick ends, so the rest of the sheet still runs on this scene.
+        // When several switch actions fire in one tick, the last one wins.
+        if (action.opcode == ActionOp::ReturnToPreviousScene) {
+            m_pendingSwitch = SceneSwitchRequest{SceneSwitchKind::Return, {}};
+            return;
+        }
+        if (!EvaluateString(action.stringValue, context, m_sceneNameBuffer)) {
+            ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+            return;
+        }
+        m_pendingSwitch = SceneSwitchRequest{
+            action.opcode == ActionOp::ChangeScene ? SceneSwitchKind::Change
+                                                   : SceneSwitchKind::PauseAndStart,
+            m_sceneNameBuffer};
         return;
     }
     if (action.opcode == ActionOp::SetCursorMode) {
@@ -3496,6 +3548,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     ++m_tickCount;
     m_resumedThisTick = m_resumedPending;
     m_resumedPending = false;
+    m_sceneResumedThisTick = m_sceneResumedPending;
+    m_sceneResumedPending = false;
     if (m_sheet.events.empty())
         return;
     if (m_debugTrace)

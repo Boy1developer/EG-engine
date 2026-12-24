@@ -90,6 +90,7 @@ enum class ConditionOp : std::uint8_t {
     AtBeginningOfScene,
     SceneExists,
     GameJustResumed,
+    SceneJustResumed, // this scene became active again through Pop
     AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
@@ -125,6 +126,9 @@ enum class ActionOp : std::uint8_t {
     SetLightShadowQuality,
     CreateObject,
     DeleteObject,
+    ChangeScene,           // replace this scene (applied by the scene stack)
+    PauseSceneAndStart,    // push the named scene over this one
+    ReturnToPreviousScene, // pop back to the scene below
     Count,
 };
 
@@ -196,6 +200,9 @@ struct CompiledAction {
     // Texture actions: the validated path and its hash (assigned at Tick).
     std::string text;
     std::uint64_t textHash = 0;
+    // Scene switch actions: index into CompiledSheet::stringValues holding
+    // the scene name expression.
+    std::uint32_t stringValue = 0;
 };
 
 struct CompiledEvent {
@@ -262,6 +269,24 @@ struct MeshProvider {
     const CollisionMesh* (*find)(void* context, const SceneObject& object) = nullptr;
 };
 
+// Supplies a fresh copy of a named scene for the scene stack (the editor
+// loads it from the project). Returning false means the scene does not
+// exist (or cannot be loaded): the switch silently does nothing.
+struct SceneProvider {
+    void* context = nullptr;
+    bool (*load)(void* context, const std::string& name, Scene& outScene) = nullptr;
+};
+
+// What a scene switch action asked for during a tick. The event runtime
+// only records the request; the scene stack applies it after the tick ends,
+// so a switch never interrupts the sheet that asked for it.
+enum class SceneSwitchKind : std::uint8_t { None, Change, PauseAndStart, Return };
+
+struct SceneSwitchRequest {
+    SceneSwitchKind kind = SceneSwitchKind::None;
+    std::string name; // evaluated scene name (empty for Return)
+};
+
 // Plain counters for the editor's debug display. They only ever increment,
 // so the cost is a few adds in the collision path.
 struct EventRuntimeStats {
@@ -307,6 +332,7 @@ struct CollisionEdgeState {
 struct EventRuntimeSettings {
     BoundsProvider bounds;
     MeshProvider mesh;
+    SceneProvider sceneProvider;
     EventLogSink logSink = nullptr;
     void* logContext = nullptr;
     std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;
@@ -347,6 +373,18 @@ public:
     // The game was paused and resumed (RuntimeSession::Resume or the play
     // window regaining focus): GameJustResumed holds for the next tick.
     void NotifyResumed() { m_resumedPending = true; }
+    // This scene became active again after a scene above it returned: the
+    // SceneJustResumed condition holds for the next tick.
+    void NotifySceneResumed() { m_sceneResumedPending = true; }
+    // The switch the sheet asked for during the last tick (None when it did
+    // not). SceneRuntime consumes it after the tick with TakeSceneSwitch().
+    const SceneSwitchRequest& PendingSceneSwitch() const { return m_pendingSwitch; }
+    SceneSwitchRequest TakeSceneSwitch()
+    {
+        SceneSwitchRequest taken = std::move(m_pendingSwitch);
+        m_pendingSwitch = SceneSwitchRequest{};
+        return taken;
+    }
 
     // Debug highlighting: when enabled, Tick records the source ids of the
     // events that ran. Off by default and costs one branch per event.
@@ -562,6 +600,14 @@ private:
     // GameJustResumed latch: set by NotifyResumed, consumed by the next Tick.
     bool m_resumedPending = false;
     bool m_resumedThisTick = false;
+    // SceneJustResumed latch: set by NotifySceneResumed, consumed likewise.
+    bool m_sceneResumedPending = false;
+    bool m_sceneResumedThisTick = false;
+    // Scene switch requested by an action this tick; the last one wins.
+    SceneSwitchRequest m_pendingSwitch;
+    // Scratch buffer for evaluating a switch action's scene name, reserved
+    // at Compile when the sheet has switch actions.
+    std::string m_sceneNameBuffer;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
     std::size_t m_droppedRows = 0;
     // Live instances created by the create action (reset by Start and Stop).

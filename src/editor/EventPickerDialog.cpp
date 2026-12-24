@@ -1620,6 +1620,41 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
                     OpenParameters(Page::GlobalItems);
                 }
             }
+            if (MatchesSearch("Change scene", m_search)) {
+                ImGui::PushID(9102);
+                const bool clicked = IconSelectable(EventIcon::Object, "Change scene");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::ChangeScene;
+                    m_actionKind = ActionKind::ChangeScene;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
+            if (MatchesSearch("Pause scene and start scene", m_search)) {
+                ImGui::PushID(9103);
+                const bool clicked =
+                    IconSelectable(EventIcon::Object, "Pause scene and start scene");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::PauseSceneAndStart;
+                    m_actionKind = ActionKind::PauseSceneAndStart;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
+            if (MatchesSearch("Return to previous scene", m_search)) {
+                ImGui::PushID(9104);
+                const bool clicked =
+                    IconSelectable(EventIcon::Object, "Return to previous scene");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::ReturnToPreviousScene;
+                    m_actionKind = ActionKind::ReturnToPreviousScene;
+                    return Confirm(scene);
+                }
+            }
             ImGui::TreePop();
         }
         return std::nullopt;
@@ -1738,6 +1773,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
             othersItem("At the beginning of the scene", ConditionKind::AtBeginningOfScene, false);
             othersItem("Does scene exist", ConditionKind::SceneExists, true);
             othersItem("Game has just resumed", ConditionKind::GameJustResumed, false);
+            othersItem("Scene has just resumed", ConditionKind::SceneJustResumed, false);
             ImGui::TreePop();
         }
         ImGui::TreePop();
@@ -1897,7 +1933,8 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::Not:
         case ConditionKind::TriggerOnceWhileTrue:
         case ConditionKind::AtBeginningOfScene:
-        case ConditionKind::GameJustResumed: return true;
+        case ConditionKind::GameJustResumed:
+        case ConditionKind::SceneJustResumed: return true;
         case ConditionKind::CompareNumbers:
             return ExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
                 ExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
@@ -1909,7 +1946,15 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         default: return false;
         }
     }
-    if (m_actionDraft.kind != ActionKind::SetCursorMode && m_actionDraft.objectId == 0)
+    const bool needsObject = m_actionDraft.kind != ActionKind::SetCursorMode &&
+        m_actionDraft.kind != ActionKind::ChangeScene &&
+        m_actionDraft.kind != ActionKind::PauseSceneAndStart &&
+        m_actionDraft.kind != ActionKind::ReturnToPreviousScene;
+    if (needsObject && m_actionDraft.objectId == 0)
+        return false;
+    if ((m_actionDraft.kind == ActionKind::ChangeScene ||
+         m_actionDraft.kind == ActionKind::PauseSceneAndStart) &&
+        !StringExpressionCheck(m_actionDraft.text, scene).error.empty())
         return false;
     if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
         return false;
@@ -2231,7 +2276,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
             }
         }
-        } else if (draft.kind == ConditionKind::CompareNumbers) {
+        else if (draft.kind == ConditionKind::CompareNumbers) {
             compareAndValue();
             ExpressionField(scene, "Second value to compare", draft.secondValue, overlay);
         } else if (draft.kind == ConditionKind::CompareStrings) {
@@ -2264,6 +2309,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             ImGui::TextDisabled("True only on the first tick of the scene.");
         } else if (draft.kind == ConditionKind::GameJustResumed) {
             ImGui::TextDisabled("True for one tick after the game resumes from a pause.");
+        } else if (draft.kind == ConditionKind::SceneJustResumed) {
+            ImGui::TextDisabled(
+                "True for one tick when this scene becomes active again through\n"
+                "a Return to previous scene action.");
         }
     } else {
         Action& draft = m_actionDraft;
@@ -2289,6 +2338,19 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             ImGui::TextDisabled(
                 "This object follows a created instance in the same event;\n"
                 "every instance removes the runtime copies and keeps the source.");
+        }
+        if (draft.kind == ActionKind::ChangeScene ||
+            draft.kind == ActionKind::PauseSceneAndStart) {
+            ImGui::TextUnformatted("Scene name");
+            StringExpressionField(scene, "Scene name or text expression", draft.text);
+            ImGui::TextDisabled(
+                "For example \"Level 2\". The switch happens after the tick ends;\n"
+                "a scene that does not exist changes nothing.");
+        }
+        if (draft.kind == ActionKind::ReturnToPreviousScene) {
+            ImGui::TextDisabled(
+                "Returns to the scene below this one in the stack.\n"
+                "Does nothing when there is none.");
         }
         if (draft.kind == ActionKind::SetCursorMode) {
             ImGui::TextUnformatted("Cursor mode");

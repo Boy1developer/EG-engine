@@ -822,9 +822,18 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 if (action.mode > 1)
                     return fail("Event sheet delete action has an invalid mode.");
                 break;
+            case ActionKind::ChangeScene:
+            case ActionKind::PauseSceneAndStart:
+                // The scene name is a string expression, bounded like the
+                // other expressions instead of the shorter material text.
+                if (action.text.size() > EventSheet::MaxExpressionLength)
+                    return fail("Event sheet scene name exceeds the length limit.");
+                break;
             default: break;
             }
-            if (action.text.size() > EventSheet::MaxMaterialTextLength)
+            if (action.kind != ActionKind::ChangeScene &&
+                action.kind != ActionKind::PauseSceneAndStart &&
+                action.text.size() > EventSheet::MaxMaterialTextLength)
                 return fail("Event sheet material text exceeds the length limit.");
         }
     }

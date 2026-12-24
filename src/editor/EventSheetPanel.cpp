@@ -66,6 +66,27 @@ bool Compiles(const std::string& text)
     return CompileExpression(text, {}, expression, &error);
 }
 
+// The string-expression counterpart for the Others rows: object names in
+// ToString(...) resolve against the scene, like the picker's field check.
+bool StringCompiles(const std::string& text, const eg::Scene& scene)
+{
+    if (text.empty())
+        return false;
+    eg::ExpressionContext context;
+    context.resolveObject = [](void* userContext, const std::string_view name) {
+        const eg::Scene& resolvedScene = *static_cast<const eg::Scene*>(userContext);
+        for (const eg::SceneObject& object : resolvedScene.Objects()) {
+            if (object.name == name)
+                return object.id;
+        }
+        return std::uint64_t{0};
+    };
+    context.objectContext = const_cast<eg::Scene*>(&scene);
+    eg::CompiledStringExpression compiled;
+    eg::StringExpressionError error;
+    return CompileStringExpression(text, context, "", compiled, &error);
+}
+
 // First expression error for a stored value, plus the first warning.
 std::string FirstExpressionError(const std::string& text, std::string& warning)
 {
@@ -196,6 +217,35 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
             return "This condition needs a light object.";
         return {};
     }
+    if (condition.kind == ConditionKind::And || condition.kind == ConditionKind::Or ||
+        condition.kind == ConditionKind::Not ||
+        condition.kind == ConditionKind::TriggerOnceWhileTrue ||
+        condition.kind == ConditionKind::AtBeginningOfScene ||
+        condition.kind == ConditionKind::GameJustResumed ||
+        condition.kind == ConditionKind::SceneJustResumed)
+        return {};
+    if (condition.kind == ConditionKind::CompareNumbers) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return "A value to compare is empty.";
+        if (!Compiles(condition.value) || !Compiles(condition.secondValue))
+            return "A value is not a valid expression.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::CompareStrings) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return "A text to compare is empty.";
+        if (!StringCompiles(condition.value, scene) ||
+            !StringCompiles(condition.secondValue, scene))
+            return "A text is not a valid text expression.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::SceneExists) {
+        if (condition.value.empty())
+            return "No scene name is given.";
+        if (!StringCompiles(condition.value, scene))
+            return "The scene name is not a valid text expression.";
+        return {};
+    }
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
         condition.key == KeyCode::None)
@@ -208,6 +258,16 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
     if (action.kind == ActionKind::SetCursorMode) {
         if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
             return "The cursor mode is invalid.";
+        return {};
+    }
+    if (action.kind == ActionKind::ReturnToPreviousScene)
+        return {};
+    if (action.kind == ActionKind::ChangeScene ||
+        action.kind == ActionKind::PauseSceneAndStart) {
+        if (action.text.empty())
+            return "No scene name is given.";
+        if (!StringCompiles(action.text, scene))
+            return "The scene name is not a valid text expression.";
         return {};
     }
     if (action.objectId == 0 || scene.FindObject(action.objectId) == nullptr)

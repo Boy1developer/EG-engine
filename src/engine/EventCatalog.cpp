@@ -57,7 +57,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "light_enabled", "light_shadows_enabled", "light_shadow_quality",
                         "and", "or", "not", "trigger_once_while_true",
                         "compare_two_numbers", "compare_two_strings",
-                        "at_beginning_of_scene", "scene_exists", "game_just_resumed"};
+                        "at_beginning_of_scene", "scene_exists", "game_just_resumed",
+                        "scene_just_resumed"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -68,7 +69,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Coun
                      "tween_material_color", "reset_material_property", "fade_opacity",
                      "set_cursor_mode", "set_light_color", "set_light_enabled",
                      "set_light_shadows_enabled", "set_light_shadow_quality",
-                     "create_object", "delete_object"};
+                     "create_object", "delete_object", "change_scene",
+                     "pause_scene_and_start", "return_to_previous_scene"};
 // Must stay in the same order as KeyCode.hpp.
 constexpr auto kKeyCodeNames = std::to_array<std::string_view>({
     "None",
@@ -528,6 +530,9 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
     case ConditionKind::GameJustResumed:
         sentence += "The game has just resumed";
         break;
+    case ConditionKind::SceneJustResumed:
+        sentence += "The scene has just resumed";
+        break;
     default: sentence += "Unknown condition"; break;
     }
     return sentence;
@@ -653,6 +658,14 @@ std::string DescribeAction(const Scene& scene, const Action& action)
     case ActionKind::DeleteObject:
         return action.mode == 1 ? "Delete every instance of " + name
                                 : "Delete " + name;
+    case ActionKind::ChangeScene:
+        return "Change the scene to " +
+            (action.text.empty() ? std::string("?") : action.text);
+    case ActionKind::PauseSceneAndStart:
+        return "Pause this scene and start " +
+            (action.text.empty() ? std::string("?") : action.text);
+    case ActionKind::ReturnToPreviousScene:
+        return "Return to the previous scene";
     default: return "Unknown action";
     }
 }

@@ -4,6 +4,7 @@
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneRuntime.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
@@ -87,6 +88,19 @@ public:
 
 private:
     void DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer);
+    // Play-mode helpers over the scene stack: the active scene's runtime,
+    // its prewarm/dropped-row notes, and the provider that loads scenes
+    // for switch actions from the project.
+    eg::EventRuntime* PlayRuntime() { return m_sceneRuntime.ActiveRuntime(); }
+    const eg::EventRuntime* PlayRuntime() const { return m_sceneRuntime.ActiveRuntime(); }
+    bool PlayUsesMouse() const
+    {
+        const eg::EventRuntime* runtime = PlayRuntime();
+        return runtime != nullptr && runtime->Sheet().usesMouse();
+    }
+    void NotePlaySceneStarted(eg::render::IRenderer& renderer);
+    static bool LoadPlayScene(void* context, const std::string& name, Scene& outScene);
+    static void PlaySceneSwitch(void* context, SceneRuntime& runtime);
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
@@ -195,7 +209,15 @@ private:
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
-    EventRuntime m_eventRuntime;
+    // The clock lives in m_runtimeSession; the scenes and their event
+    // runtimes live in the stack (switch actions push/pop/replace entries).
+    SceneRuntime m_sceneRuntime;
+    // Copy of the untitled scene at Play start, so a switch back to it (its
+    // name is empty without a project) can reload it from the provider.
+    std::optional<Scene> m_untitledPlayScene;
+    // Set by the switch sink when a tick changed the active scene; the next
+    // Draw prewarms the new top scene's materials.
+    bool m_playSceneSwitched = false;
     InputLatch m_inputLatch;
     // Play Input Capture: the viewport mouse goes to the events (Alt gives it
     // back to the editor temporarily). Persisted in EditorSettings.

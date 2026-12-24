@@ -131,6 +131,7 @@ enum class ConditionKind : std::uint8_t {
     AtBeginningOfScene, // true on the first tick of this scene instance only
     SceneExists,        // value (string expression) names a project scene
     GameJustResumed,    // true for one tick after EventRuntime::NotifyResumed
+    SceneJustResumed,   // true for one tick after this scene became active again
     Count,
 };
 
@@ -168,6 +169,12 @@ enum class ActionKind : std::uint8_t {
     // Others: runtime instances.
     CreateObject, // objectId = source, args: X, Y, Z
     DeleteObject, // objectId = target, mode: 0 this object, 1 all instances of it
+    // Scene stack (global actions, no object). The scene name for the first
+    // two is a string expression in Action::text; the switch itself is
+    // applied by the scene stack after the current tick ends.
+    ChangeScene,            // replace the current scene with the named one
+    PauseSceneAndStart,     // keep the current scene paused under the named one
+    ReturnToPreviousScene,  // pop back to the scene below (no-op at the bottom)
     Count,
 };
 

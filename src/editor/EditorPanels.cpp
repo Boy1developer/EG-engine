@@ -942,7 +942,8 @@ void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
 {
     if (m_runtimeSession.IsPlaying()) {
         m_runtimeSession.Stop();
-        m_eventRuntime.Stop();
+        m_sceneRuntime.Stop();
+        m_untitledPlayScene.reset();
         m_inputLatch.ReleaseAll();
     }
     m_eventSheetPanel.Reset();
@@ -1394,7 +1395,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     const ImGuiIO& inputIo = ImGui::GetIO();
     // Regaining focus counts as a resume for the event sheets (one tick).
     if (!m_appFocused && !inputIo.AppFocusLost && m_runtimeSession.IsPlaying())
-        m_eventRuntime.NotifyResumed();
+        m_sceneRuntime.NotifyResumed();
     m_appFocused = !inputIo.AppFocusLost;
     const bool anyPopupOpen = ImGui::IsPopupOpen(
         nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
@@ -1417,7 +1418,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
             mouseContext.viewportWidth = m_playViewportWidth;
             mouseContext.viewportHeight = m_playViewportHeight;
             mouseContext.captureAllowed = m_playMouseToEvents &&
-                m_eventRuntime.Sheet().usesMouse() && m_playViewportHovered &&
+                PlayUsesMouse() && m_playViewportHovered &&
                 !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
                 !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
             mouseContext.locked = m_cursorLockDecision.lockedByGame;
@@ -1449,18 +1450,25 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         m_playMouseHeld = 0;
         m_inputLatch.ReleaseAll(); // no stuck keys while unfocused, typing or in a dialog
     }
-    m_eventRuntime.SetDebugTrace(m_runtimeSession.IsPlaying() &&
-                                 m_centerView == CenterView::Events);
-    m_runtimeSession.Advance(ImGui::GetIO().DeltaTime,
-                             [this](Scene& runtimeScene, double fixedDelta) {
-                                 m_eventRuntime.Tick(runtimeScene,
-                                                     static_cast<float>(fixedDelta),
-                                                     m_inputLatch.ConsumeForTick());
-                             });
+    if (eg::EventRuntime* playRuntime = PlayRuntime())
+        playRuntime->SetDebugTrace(m_runtimeSession.IsPlaying() &&
+                                   m_centerView == CenterView::Events);
+    m_runtimeSession.AdvanceClock(ImGui::GetIO().DeltaTime,
+                                  [this](double fixedDelta) {
+                                      m_sceneRuntime.Tick(static_cast<float>(fixedDelta),
+                                                          m_inputLatch.ConsumeForTick());
+                                  });
+    if (m_playSceneSwitched) {
+        // A tick switched scenes: prewarm the new top scene once per frame.
+        m_playSceneSwitched = false;
+        NotePlaySceneStarted(renderer);
+    }
     // Cursor decision once per frame: the events ask, the policy decides.
     {
         eg::CursorLockInputs lockInputs;
-        lockInputs.requested = m_eventRuntime.RequestedCursorMode();
+        lockInputs.requested = PlayRuntime() != nullptr
+            ? PlayRuntime()->RequestedCursorMode()
+            : eg::CursorMode::Normal;
         lockInputs.playing = m_runtimeSession.IsPlaying();
         lockInputs.paused = m_runtimeSession.IsPaused();
         lockInputs.windowFocused = !inputIo.AppFocusLost;
@@ -1470,8 +1478,8 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         m_cursorLockDecision =
             eg::ResolveCursorLock(lockInputs, m_cursorLockDecision.effective);
     }
-    Scene& frameScene = m_runtimeSession.RuntimeScene() != nullptr
-        ? *m_runtimeSession.RuntimeScene() : scene;
+    Scene& frameScene = m_sceneRuntime.ActiveScene() != nullptr
+        ? *m_sceneRuntime.ActiveScene() : scene;
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0F, 0.0F));
     const ImVec2 available = ImGui::GetContentRegionAvail();
@@ -1547,6 +1555,55 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     // clear it here so it cannot pile up when the viewport is not drawn.
     m_rawMouseDeltaX = 0.0F;
     m_rawMouseDeltaY = 0.0F;
+}
+
+void EditorPanels::NotePlaySceneStarted(eg::render::IRenderer& renderer)
+{
+    const eg::EventRuntime* runtime = PlayRuntime();
+    if (runtime == nullptr)
+        return;
+    for (const eg::MaterialPrewarmRequest& request : runtime->PrewarmRequests())
+        renderer.PrewarmMaterial(request.material, request.variantMask);
+    if (runtime->PrewarmOverflowed())
+        m_consoleMessages.push_back(
+            "Some texture swap combinations are not prewarmed; they will load on first use");
+    if (runtime->DroppedRowCount() > 0) {
+        m_consoleMessages.push_back(
+            std::to_string(runtime->DroppedRowCount()) +
+            " rows will not run because of invalid expressions");
+    }
+}
+
+bool EditorPanels::LoadPlayScene(void* context, const std::string& name, Scene& outScene)
+{
+    EditorPanels& self = *static_cast<EditorPanels*>(context);
+    if (!self.m_hasProject) {
+        // Without a project only the scene that started Play exists (its
+        // name is empty), reloadable from the copy taken at Play start.
+        if (name.empty() && self.m_untitledPlayScene.has_value()) {
+            outScene = *self.m_untitledPlayScene;
+            return true;
+        }
+        return false;
+    }
+    for (const ProjectScene& entry : self.m_project.scenes) {
+        if (entry.name != name)
+            continue;
+        std::string error;
+        if (!DeserializeScene(entry.document, outScene, &error)) {
+            self.m_consoleMessages.push_back(
+                "Could not load scene '" + name + "': " + error);
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+void EditorPanels::PlaySceneSwitch(void* context, SceneRuntime& runtime)
+{
+    (void)runtime;
+    static_cast<EditorPanels*>(context)->m_playSceneSwitched = true;
 }
 
 void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer)
@@ -1713,11 +1770,25 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
     if (!m_runtimeSession.IsPlaying()) {
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
-            m_runtimeSession.Start(scene);
+            // Refresh the stored document of the open scene so a switch back
+            // to it loads the current edits, not the last save.
+            if (m_hasProject && m_currentSceneIndex < m_project.scenes.size()) {
+                std::string document;
+                std::string error;
+                if (SerializeScene(scene, document, &error))
+                    m_project.scenes[m_currentSceneIndex].document = std::move(document);
+            }
+            if (m_hasProject)
+                m_untitledPlayScene.reset();
+            else
+                m_untitledPlayScene = scene;
+            m_runtimeSession.StartClockOnly();
+            m_sceneRuntime.SetSwitchSink(&EditorPanels::PlaySceneSwitch, this);
             m_inputLatch.ReleaseAll();
             EventRuntimeSettings runtimeSettings;
             runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
             runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
+            runtimeSettings.sceneProvider = {this, &EditorPanels::LoadPlayScene};
             runtimeSettings.logSink = RuntimeLogSink;
             runtimeSettings.logContext = &m_consoleMessages;
             runtimeSettings.projectRoot = m_project.rootPath;
@@ -1726,17 +1797,9 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
                 for (const ProjectScene& entry : m_project.scenes)
                     runtimeSettings.sceneNames.push_back(entry.name);
             }
-            m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
-            for (const eg::MaterialPrewarmRequest& request : m_eventRuntime.PrewarmRequests())
-                renderer.PrewarmMaterial(request.material, request.variantMask);
-            if (m_eventRuntime.PrewarmOverflowed())
-                m_consoleMessages.push_back(
-                    "Some texture swap combinations are not prewarmed; they will load on first use");
-            if (m_eventRuntime.DroppedRowCount() > 0) {
-                m_consoleMessages.push_back(
-                    std::to_string(m_eventRuntime.DroppedRowCount()) +
-                    " rows will not run because of invalid expressions");
-            }
+            m_sceneRuntime.Start(CurrentSceneName(), Scene(scene), runtimeSettings);
+            m_playSceneSwitched = false;
+            NotePlaySceneStarted(renderer);
             SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
@@ -1745,7 +1808,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
             toolbar.Place(76.0F);
             if (ImGui::Button("Resume")) {
                 m_runtimeSession.Resume();
-                m_eventRuntime.NotifyResumed();
+                m_sceneRuntime.NotifyResumed();
                 m_inputLatch.ReleaseAll();
                 SetStatus("Runtime resumed");
             }
@@ -1762,7 +1825,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
         toolbar.Place(60.0F);
         if (ImGui::Button("Stop")) {
             m_runtimeSession.Stop();
-            m_eventRuntime.Stop();
+            m_sceneRuntime.Stop();
+            m_untitledPlayScene.reset();
             renderer.ClearMaterialCache();
             m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
@@ -1873,8 +1937,8 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
     // During Play the panels show the runtime scene: a created (or deleted)
     // instance must not clear the selection against the edit scene.
     const Scene* selectionScene = &scene;
-    if (m_runtimeSession.RuntimeScene() != nullptr)
-        selectionScene = m_runtimeSession.RuntimeScene();
+    if (m_sceneRuntime.ActiveScene() != nullptr)
+        selectionScene = m_sceneRuntime.ActiveScene();
     if (selectionScene->FindObject(m_selectedObjectId) == nullptr) {
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
@@ -2640,7 +2704,9 @@ void EditorPanels::DrawEventSheet(Scene& scene)
     } else {
         EventSheetPanelContext context;
         context.readOnly = readOnly;
-        context.firedEvents = &m_eventRuntime.FiredEvents();
+        context.firedEvents = PlayRuntime() != nullptr
+            ? &PlayRuntime()->FiredEvents()
+            : nullptr;
         context.sceneOrigin = m_hasProject
             ? eg::PathToUtf8(m_project.rootPath) + "|" + CurrentSceneName()
             : "unsaved:" + CurrentSceneName();
@@ -2783,7 +2849,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         // the events; Alt gives it back to the editor for a moment.
         const bool playMouseCapture = m_runtimeSession.IsPlaying() &&
             !m_runtimeSession.IsPaused() && m_playMouseToEvents &&
-            m_eventRuntime.Sheet().usesMouse() && !io.KeyAlt;
+            PlayUsesMouse() && !io.KeyAlt;
         const bool editorMouse = !playMouseCapture;
         const bool cameraInputAllowed = !io.WantTextInput && !m_addLightPopupOpen;
         const bool viewportShortcutsAllowed = eg::editor::AllowViewportShortcuts(
@@ -2877,9 +2943,9 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         const float rayScreenY = lockedByGame
             ? viewportPosition.y + size.y * 0.5F
             : io.MousePos.y;
-        m_playRayValid = m_runtimeSession.IsPlaying() &&
-            (m_eventRuntime.Sheet().mouse.objectPick ||
-             m_eventRuntime.Sheet().mouse.ground) &&
+        m_playRayValid = m_runtimeSession.IsPlaying() && PlayRuntime() != nullptr &&
+            (PlayRuntime()->Sheet().mouse.objectPick ||
+             PlayRuntime()->Sheet().mouse.ground) &&
             viewport.MakeRay(rayScreenX, rayScreenY, viewportPosition.x,
                              viewportPosition.y, size.x, size.y, playRayOrigin,
                              playRayDirection);
@@ -2941,7 +3007,10 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         if (m_showViewportStats) {
             const ImGuiIO& statsIo = ImGui::GetIO();
             const eg::render::RendererStats stats = renderer.Stats();
-            const eg::EventRuntimeStats& eventStats = m_eventRuntime.Stats();
+            static const eg::EventRuntimeStats kEmptyEventStats{};
+            const eg::EventRuntimeStats& eventStats = PlayRuntime() != nullptr
+                ? PlayRuntime()->Stats()
+                : kEmptyEventStats;
             char overlay[400]{};
             const FrameTimeSummary timing = m_frameTimeProfiler.Summary();
             std::snprintf(overlay, sizeof(overlay),
@@ -3164,7 +3233,8 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                     // transform stamp; an external edit must invalidate them
                     // or the event sheet keeps seeing the old transform.
                     if (m_runtimeSession.IsPlaying())
-                        m_eventRuntime.InvalidateTransforms();
+                        if (eg::EventRuntime* playRuntime = PlayRuntime())
+                            playRuntime->InvalidateTransforms();
                     const Transform primaryBefore = [&]() {
                         for (const TransformState& state : m_gizmoBefore)
                             if (state.objectId == selected->id) return state.transform;
@@ -3441,7 +3511,8 @@ void EditorPanels::DrawProperties(Scene& scene, eg::render::IRenderer& renderer)
         ImGui::EndTable();
     }
     if (editCommitted && m_runtimeSession.IsPlaying())
-        m_eventRuntime.InvalidateTransforms();
+        if (eg::EventRuntime* playRuntime = PlayRuntime())
+            playRuntime->InvalidateTransforms();
     if (object->type != ObjectType::DirectionalLight) {
         ImGui::Checkbox("Cast Shadow", &object->castShadow);
         editActivated |= ImGui::IsItemActivated();
