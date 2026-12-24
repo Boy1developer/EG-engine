@@ -203,6 +203,7 @@ private:
     // Buttons whose press started inside the viewport; only those reach the
     // events (a press outside and dragged in must not count).
     std::uint8_t m_playMouseHeld = 0;
+    bool m_appFocused = true; // last frame's focus, for the resume edge
     // Last viewport rectangle, hover state and world ray drawn (the input
     // sampling above the viewport reads them one frame behind).
     float m_playViewportX = 0.0F;

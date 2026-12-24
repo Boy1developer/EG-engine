@@ -1392,6 +1392,10 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     DrawSceneToolbar(scene, renderer);
     DrawUnsavedChangesPrompt();
     const ImGuiIO& inputIo = ImGui::GetIO();
+    // Regaining focus counts as a resume for the event sheets (one tick).
+    if (!m_appFocused && !inputIo.AppFocusLost && m_runtimeSession.IsPlaying())
+        m_eventRuntime.NotifyResumed();
+    m_appFocused = !inputIo.AppFocusLost;
     const bool anyPopupOpen = ImGui::IsPopupOpen(
         nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     const bool samplingInput = m_runtimeSession.IsPlaying() &&
@@ -1717,6 +1721,11 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
             runtimeSettings.logSink = RuntimeLogSink;
             runtimeSettings.logContext = &m_consoleMessages;
             runtimeSettings.projectRoot = m_project.rootPath;
+            runtimeSettings.sceneName = CurrentSceneName();
+            if (m_hasProject) {
+                for (const ProjectScene& entry : m_project.scenes)
+                    runtimeSettings.sceneNames.push_back(entry.name);
+            }
             m_eventRuntime.Start(*m_runtimeSession.RuntimeScene(), runtimeSettings);
             for (const eg::MaterialPrewarmRequest& request : m_eventRuntime.PrewarmRequests())
                 renderer.PrewarmMaterial(request.material, request.variantMask);
@@ -1736,6 +1745,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
             toolbar.Place(76.0F);
             if (ImGui::Button("Resume")) {
                 m_runtimeSession.Resume();
+                m_eventRuntime.NotifyResumed();
                 m_inputLatch.ReleaseAll();
                 SetStatus("Runtime resumed");
             }

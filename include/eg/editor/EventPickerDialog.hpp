@@ -19,6 +19,9 @@ struct EventPickerResult {
     std::uint64_t eventId = 0;
     bool condition = true;
     std::uint64_t rowId = 0; // 0 = new row, otherwise the edited row
+    // New condition only: insert it as a child of this container (0 = append
+    // at the end of the event's conditions).
+    std::uint64_t parentConditionId = 0;
     Condition conditionValue{};
     Action actionValue{};
 };
@@ -29,6 +32,8 @@ struct EventPickerResult {
 class EventPickerDialog {
 public:
     void OpenForNewCondition(std::uint64_t eventId);
+    // New condition inserted as a child of the given container condition.
+    void OpenForNewConditionInContainer(std::uint64_t eventId, std::uint64_t parentConditionId);
     void OpenForNewAction(std::uint64_t eventId);
     void OpenForCondition(std::uint64_t eventId, const Condition& condition);
     void OpenForAction(std::uint64_t eventId, const Action& action);
@@ -74,6 +79,7 @@ private:
     bool m_condition = true;
     std::uint64_t m_eventId = 0;
     std::uint64_t m_editingRowId = 0;
+    std::uint64_t m_parentConditionId = 0; // container to insert a new condition into
     Page m_page = Page::SourceChoice;
     Page m_parametersParent = Page::ObjectItems;
     std::uint64_t m_objectId = 0;

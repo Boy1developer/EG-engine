@@ -8,6 +8,7 @@
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/StringExpression.hpp>
 #include <eg/engine/ValueRange.hpp>
 
 #include <imgui.h>
@@ -387,6 +388,50 @@ struct ExpressionFeedback {
     std::string error;
     std::string warning;
 };
+
+// Same idea for a string-expression field: the error text shows under the
+// field and blocks OK until the expression parses.
+ExpressionFeedback StringExpressionCheck(const std::string& text, const Scene& scene)
+{
+    if (text.empty())
+        return {"Enter a text expression", {}};
+    ExpressionContext context;
+    context.resolveObject = ResolveSceneObjectName;
+    context.objectContext = const_cast<Scene*>(&scene);
+    eg::CompiledStringExpression compiled;
+    eg::StringExpressionError error;
+    if (!eg::CompileStringExpression(text, context, "", compiled, &error)) {
+        std::string hint = error.message.empty() ? "Invalid text expression" : error.message;
+        if (error.column > 0)
+            hint += " (column " + std::to_string(error.column) + ")";
+        return {hint, {}};
+    }
+    return {};
+}
+
+// Text input for a string expression: red border + the reason underneath
+// while it does not parse (which also keeps OK disabled through DraftValid).
+bool StringExpressionField(const Scene& scene, const char* label, std::string& value)
+{
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    char buffer[EventSheet::MaxExpressionLength + 1];
+    std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
+    const ExpressionFeedback feedback = StringExpressionCheck(value, scene);
+    const bool valid = feedback.error.empty();
+    if (!valid)
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    const bool edited = ImGui::InputText("##text", buffer, sizeof(buffer));
+    if (!valid) {
+        ImGui::PopStyleColor();
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", feedback.error.c_str());
+    }
+    ImGui::PopID();
+    if (edited)
+        value = buffer;
+    return edited;
+}
 
 ExpressionFeedback ExpressionCheck(const std::string& text, const Scene& scene)
 {
@@ -894,6 +939,13 @@ void EventPickerDialog::OpenForNewCondition(const std::uint64_t eventId)
     Open(eventId, true, 0, nullptr, nullptr);
 }
 
+void EventPickerDialog::OpenForNewConditionInContainer(const std::uint64_t eventId,
+                                                       const std::uint64_t parentConditionId)
+{
+    Open(eventId, true, 0, nullptr, nullptr);
+    m_parentConditionId = parentConditionId;
+}
+
 void EventPickerDialog::OpenForNewAction(const std::uint64_t eventId)
 {
     Open(eventId, false, 0, nullptr, nullptr);
@@ -918,6 +970,7 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_condition = condition;
     m_eventId = eventId;
     m_editingRowId = rowId;
+    m_parentConditionId = 0;
     m_page = Page::SourceChoice;
     m_parametersParent = Page::ObjectItems;
     m_objectId = 0;
@@ -1653,6 +1706,42 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
         }
         ImGui::TreePop();
     }
+    IconItem(EventIcon::Object);
+    if (ImGui::TreeNodeEx("Others", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto othersItem = [&](const char* label, const ConditionKind kind,
+                                    const bool needsParameters) {
+            if (!MatchesSearch(label, m_search))
+                return;
+            ImGui::PushID(9200 + static_cast<int>(kind));
+            const bool clicked = IconSelectable(EventIcon::Object, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_conditionDraft = Condition{};
+            m_conditionDraft.kind = kind;
+            if (needsParameters) {
+                OpenParameters(Page::GlobalItems);
+            } else {
+                confirmed = Confirm(scene);
+            }
+        };
+        if (ImGui::TreeNodeEx("Events and control flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+            othersItem("And", ConditionKind::And, false);
+            othersItem("Or", ConditionKind::Or, false);
+            othersItem("Not", ConditionKind::Not, false);
+            othersItem("Trigger once while true", ConditionKind::TriggerOnceWhileTrue, false);
+            othersItem("Compare two numbers", ConditionKind::CompareNumbers, true);
+            othersItem("Compare two strings", ConditionKind::CompareStrings, true);
+            ImGui::TreePop();
+        }
+        if (ImGui::TreeNodeEx("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
+            othersItem("At the beginning of the scene", ConditionKind::AtBeginningOfScene, false);
+            othersItem("Does scene exist", ConditionKind::SceneExists, true);
+            othersItem("Game has just resumed", ConditionKind::GameJustResumed, false);
+            ImGui::TreePop();
+        }
+        ImGui::TreePop();
+    }
     if (confirmed)
         return confirmed;
     return std::nullopt;
@@ -1803,6 +1892,20 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::LightEnabled:
         case ConditionKind::LightShadowsEnabled:
         case ConditionKind::LightShadowQuality: return m_conditionDraft.objectId != 0;
+        case ConditionKind::And:
+        case ConditionKind::Or:
+        case ConditionKind::Not:
+        case ConditionKind::TriggerOnceWhileTrue:
+        case ConditionKind::AtBeginningOfScene:
+        case ConditionKind::GameJustResumed: return true;
+        case ConditionKind::CompareNumbers:
+            return ExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
+                ExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
+        case ConditionKind::CompareStrings:
+            return StringExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
+                StringExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
+        case ConditionKind::SceneExists:
+            return StringExpressionCheck(m_conditionDraft.value, scene).error.empty();
         default: return false;
         }
     }
@@ -1839,6 +1942,7 @@ std::optional<EventPickerResult> EventPickerDialog::Confirm(const Scene& scene)
     result.rowId = m_editingRowId;
     if (m_condition) {
         result.conditionValue = m_conditionDraft;
+        result.parentConditionId = m_editingRowId == 0 ? m_parentConditionId : 0;
         // Navigating to another item rebuilds the draft; an edited row keeps
         // its original id so the sheet row is updated, never orphaned.
         if (m_editingRowId != 0)
@@ -1855,10 +1959,23 @@ bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
 {
     // The fields show object names; the sheet stores ids.
     if (m_condition) {
-        std::string stored;
-        if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
-            return false;
-        m_conditionDraft.value = std::move(stored);
+        // String-expression fields stay in display form: the numeric
+        // converter would mangle the quoted literals around them. Their
+        // ToString(...) numbers resolve names again at Play compile time.
+        const bool stringKind = m_conditionDraft.kind == ConditionKind::CompareStrings ||
+            m_conditionDraft.kind == ConditionKind::SceneExists;
+        if (!stringKind) {
+            std::string stored;
+            if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
+                return false;
+            m_conditionDraft.value = std::move(stored);
+            if (m_conditionDraft.kind == ConditionKind::CompareNumbers) {
+                std::string storedSecond;
+                if (!ToStorageForm(m_conditionDraft.secondValue, scene, storedSecond, &error))
+                    return false;
+                m_conditionDraft.secondValue = std::move(storedSecond);
+            }
+        }
         for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, m_conditionDraft)) {
             if (diagnostic.severity == RowDiagnosticSeverity::Error) {
                 error = diagnostic.message;
@@ -2113,6 +2230,40 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                     }
                 }
             }
+        }
+        } else if (draft.kind == ConditionKind::CompareNumbers) {
+            compareAndValue();
+            ExpressionField(scene, "Second value to compare", draft.secondValue, overlay);
+        } else if (draft.kind == ConditionKind::CompareStrings) {
+            ImGui::TextUnformatted("Sign of the test");
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##stringCompare", CompareLabel(draft.compare).c_str())) {
+                for (const CompareOp op : {CompareOp::Equal, CompareOp::NotEqual}) {
+                    if (ImGui::Selectable(CompareLabel(op).c_str(), draft.compare == op))
+                        draft.compare = op;
+                }
+                ImGui::EndCombo();
+            }
+            StringExpressionField(scene, "First text", draft.value);
+            StringExpressionField(scene, "Second text", draft.secondValue);
+            ImGui::TextDisabled(
+                "Text expressions: \"literal\", SceneName(), ToString(number), joined with +.");
+        } else if (draft.kind == ConditionKind::SceneExists) {
+            StringExpressionField(scene, "Scene name or text expression", draft.value);
+            ImGui::TextDisabled("For example \"Level 2\" or SceneName() + \" copy\".");
+        } else if (draft.kind == ConditionKind::And || draft.kind == ConditionKind::Or ||
+                   draft.kind == ConditionKind::Not) {
+            ImGui::TextDisabled(
+                "Add conditions inside it with its + Add condition button.\n"
+                "An empty container never passes.");
+        } else if (draft.kind == ConditionKind::TriggerOnceWhileTrue) {
+            ImGui::TextDisabled(
+                "True once when everything before it becomes true.\n"
+                "It works best as the last condition of its group.");
+        } else if (draft.kind == ConditionKind::AtBeginningOfScene) {
+            ImGui::TextDisabled("True only on the first tick of the scene.");
+        } else if (draft.kind == ConditionKind::GameJustResumed) {
+            ImGui::TextDisabled("True for one tick after the game resumes from a pause.");
         }
     } else {
         Action& draft = m_actionDraft;
