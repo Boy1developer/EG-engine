@@ -194,6 +194,8 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_running = true;
     m_runtimeInstances = 0;
     m_triggerStates.clear();
+    m_resumedPending = false;
+    m_resumedThisTick = false;
     m_requestedCursor = CursorMode::Normal;
     // A new run starts with no hover history and no drag.
     m_hoverFrame = 0xffffffffU;
@@ -243,6 +245,8 @@ void EventRuntime::Stop()
     m_elapsed = 0.0;
     m_tickCount = 0;
     m_runtimeInstances = 0;
+    m_resumedPending = false;
+    m_resumedThisTick = false;
 }
 
 void EventRuntime::SetDebugTrace(const bool enabled)
@@ -1207,6 +1211,17 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
                                     compiled.secondStringValue))
             return false;
         break;
+    case ConditionKind::AtBeginningOfScene:
+        compiled.opcode = ConditionOp::AtBeginningOfScene;
+        break;
+    case ConditionKind::GameJustResumed:
+        compiled.opcode = ConditionOp::GameJustResumed;
+        break;
+    case ConditionKind::SceneExists:
+        compiled.opcode = ConditionOp::SceneExists;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
+            return false;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -2019,6 +2034,24 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
         }
         const bool equal = m_stringLeft == m_stringRight;
         result = condition.compare == CompareOp::Equal ? equal : !equal;
+        break;
+    }
+    case ConditionOp::AtBeginningOfScene:
+        // m_tickCount is the running tick number (reset only by Start), so
+        // a recompile mid-run can never make the beginning come back.
+        result = m_tickCount == 1;
+        break;
+    case ConditionOp::GameJustResumed:
+        result = m_resumedThisTick;
+        break;
+    case ConditionOp::SceneExists: {
+        if (!EvaluateString(condition.stringValue, context, m_stringLeft)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = m_stringLeft == m_settings.sceneName;
+        for (const std::string& name : m_settings.sceneNames)
+            result = result || m_stringLeft == name;
         break;
     }
     default: return ConditionOutcome::Invalid;
@@ -3461,6 +3494,8 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
         Compile(scene);
     m_elapsed += static_cast<double>(fixedDelta);
     ++m_tickCount;
+    m_resumedThisTick = m_resumedPending;
+    m_resumedPending = false;
     if (m_sheet.events.empty())
         return;
     if (m_debugTrace)

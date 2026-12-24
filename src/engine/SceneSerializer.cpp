@@ -47,6 +47,8 @@ using json::ReadString;
 using json::SetError;
 using json::WriteEscaped;
 
+// v19: adds the at-beginning-of-scene, scene-exists and game-just-resumed
+//      condition kinds.
 // v18: adds the compare-two-strings condition kind (string expressions).
 // v17: adds the optional condition "secondValue" (compare two numbers) and
 //      the trigger-once condition kind.
@@ -60,7 +62,7 @@ using json::WriteEscaped;
 // v10: adds the optional "eventSheet" key (per-scene visual logic).
 // v9: stored asset paths are relative to the project root. The loader keeps
 // reading v1-v8, whose paths stay relative to the scene file as before.
-constexpr std::uint64_t kSceneFormatVersion = 18;
+constexpr std::uint64_t kSceneFormatVersion = 19;
 constexpr std::size_t kMaximumDocumentBytes = 64U * 1024U * 1024U;
 
 bool WriteFloat(std::ostream& stream, const float value)

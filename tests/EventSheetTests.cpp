@@ -325,7 +325,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 18") != std::string::npos,
+    Check(document.find("\"version\": 19") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -341,7 +341,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 18";
+    const std::string version11 = "\"version\": 19";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1655,7 +1655,7 @@ void TestConditionTreeModel()
         Check(eg::SerializeScene(scene, document, &error),
               "a condition tree serializes: " + error);
         Check(document.find("\"depth\": 1") != std::string::npos &&
-                  document.find("\"version\": 18") != std::string::npos,
+                  document.find("\"version\": 19") != std::string::npos,
               "the document stores condition depths at format 16");
         eg::Scene loaded;
         Check(eg::DeserializeScene(document, loaded, &error),
@@ -1671,9 +1671,9 @@ void TestConditionTreeModel()
         for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
              at = legacy.find(depthField2))
             legacy.erase(at, depthField2.size());
-        const std::size_t versionAt = legacy.find("\"version\": 18");
+        const std::size_t versionAt = legacy.find("\"version\": 19");
         Check(versionAt != std::string::npos, "the legacy fixture carries the version");
-        legacy.replace(versionAt, std::string("\"version\": 18").size(), "\"version\": 15");
+        legacy.replace(versionAt, std::string("\"version\": 19").size(), "\"version\": 15");
         eg::Scene legacyScene;
         Check(eg::DeserializeScene(legacy, legacyScene, &error),
               "a pre-tree document still loads: " + error);
@@ -1986,7 +1986,7 @@ void TestTriggerOnceAndCompareNumbersModel()
     std::string document;
     Check(eg::SerializeScene(scene, document, &error), "the new rows serialize: " + error);
     Check(document.find("\"secondValue\": \"3\"") != std::string::npos &&
-              document.find("\"version\": 18") != std::string::npos,
+              document.find("\"version\": 19") != std::string::npos,
           "the document stores the second value at format 17");
     eg::Scene loaded;
     Check(eg::DeserializeScene(document, loaded, &error), "the new rows load: " + error);
@@ -1997,8 +1997,8 @@ void TestTriggerOnceAndCompareNumbersModel()
     const std::size_t at = legacy.find(field);
     Check(at != std::string::npos, "the legacy fixture carries the field");
     legacy.erase(at, field.size());
-    const std::size_t versionAt = legacy.find("\"version\": 18");
-    legacy.replace(versionAt, std::string("\"version\": 18").size(), "\"version\": 16");
+    const std::size_t versionAt = legacy.find("\"version\": 19");
+    legacy.replace(versionAt, std::string("\"version\": 19").size(), "\"version\": 16");
     eg::Scene legacyScene;
     Check(eg::DeserializeScene(legacy, legacyScene, &error),
           "a v16 document still loads: " + error);
@@ -2238,7 +2238,9 @@ void TestStringComparison()
         settings.sceneName = sceneName;
         eg::EventRuntime runtime;
         runtime.Start(scene, settings);
-        Check(runtime.DroppedRowCount() == 0, "a string comparison compiles");
+        const std::string compileMessage =
+            std::string("a string comparison compiles: ") + left + " vs " + right;
+        Check(runtime.DroppedRowCount() == 0, compileMessage);
         runtime.Tick(scene, delta, eg::InputSnapshot{});
         return scene.FindObject(cubeId)->transform.position.y == 99.0F;
     };
@@ -2308,6 +2310,103 @@ void TestStringComparison()
         Check(eg::DeserializeScene(document, loaded, &error), "a string row loads: " + error);
         Check(loaded.Events() == scene.Events(), "a string row round trips");
     }
+}
+
+void TestBasicSceneConditions()
+{
+    const auto addMarker = [](eg::Scene& scene, const std::uint64_t eventId,
+                              const std::uint64_t cubeId) {
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Add;
+        mark->args = {"1"};
+    };
+    const auto count = [](const eg::Scene& scene, const std::uint64_t cubeId) {
+        return scene.FindObject(cubeId)->transform.position.y;
+    };
+    // At the beginning: first tick only, and a recompile cannot revive it.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::AtBeginningOfScene;
+        addMarker(scene, event->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the beginning holds on the first tick");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the beginning does not hold on the second tick");
+        scene.AddObject(eg::ObjectType::Cube); // bumps the revision: recompile next tick
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "a recompile does not revive the beginning");
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 2.0F, "a fresh Start begins the scene again");
+    }
+    // Does scene exist: project names, the current name alone, dynamics.
+    const auto existsFires = [](const char* text, const std::string& current,
+                                const std::vector<std::string>& names) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::SceneExists;
+        row->value = text;
+        addMarker(scene, event->id, cubeId);
+        eg::EventRuntimeSettings settings;
+        settings.sceneName = current;
+        settings.sceneNames = names;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        return count(scene, cubeId) == 1.0F;
+    };
+    Check(existsFires("\"Level 2\"", "Main", {"Main", "Level 2"}),
+          "a project scene exists by name");
+    Check(existsFires("\"Main\"", "Main", {"Main", "Level 2"}),
+          "the current scene exists");
+    Check(!existsFires("\"Menu\"", "Main", {"Main", "Level 2"}),
+          "an unknown scene does not exist");
+    Check(existsFires("SceneName()", "Main", {"Main"}),
+          "SceneName() exists as itself");
+    Check(existsFires("\"Solo\"", "Solo", {}),
+          "without a project only the current scene exists");
+    Check(!existsFires("\"Other\"", "Solo", {}),
+          "without a project other names do not exist");
+    Check(existsFires("\"Lev\" + \"el 2\"", "Main", {"Main", "Level 2"}),
+          "a concatenated name exists");
+    // Game just resumed: one tick per NotifyResumed.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::GameJustResumed;
+        addMarker(scene, event->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 0.0F, "no resume, no fire");
+        runtime.NotifyResumed();
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the tick after a resume fires");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the resume fires for one tick only");
+        runtime.NotifyResumed();
+        runtime.NotifyResumed();
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 2.0F,
+              "repeated notifies still fire for a single tick");
+    }
+    Check(!eg::ToString(eg::ConditionKind::AtBeginningOfScene).empty() &&
+              !eg::ToString(eg::ConditionKind::SceneExists).empty() &&
+              !eg::ToString(eg::ConditionKind::GameJustResumed).empty(),
+          "the scene condition kinds have stable names");
 }
 
 void TestInputLatch()
@@ -6491,6 +6590,7 @@ int main()
     TestTriggerOnceAndCompareNumbersModel();
     TestTriggerOnceAndCompareNumbersRuntime();
     TestStringComparison();
+    TestBasicSceneConditions();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

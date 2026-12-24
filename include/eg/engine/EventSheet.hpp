@@ -127,6 +127,10 @@ enum class ConditionKind : std::uint8_t {
     TriggerOnceWhileTrue, // reached this tick, not reached on the previous one
     CompareNumbers,       // value (left) vs secondValue (right)
     CompareStrings,       // value vs secondValue, string expressions, = and != only
+    // Others: scene (the ones that need no scene stack or preloader yet).
+    AtBeginningOfScene, // true on the first tick of this scene instance only
+    SceneExists,        // value (string expression) names a project scene
+    GameJustResumed,    // true for one tick after EventRuntime::NotifyResumed
     Count,
 };
 

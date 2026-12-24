@@ -56,7 +56,8 @@ constexpr std::array<std::string_view, static_cast<std::size_t>(ConditionKind::C
                         "object_clicked", "object_dragging", "cursor_locked",
                         "light_enabled", "light_shadows_enabled", "light_shadow_quality",
                         "and", "or", "not", "trigger_once_while_true",
-                        "compare_two_numbers", "compare_two_strings"};
+                        "compare_two_numbers", "compare_two_strings",
+                        "at_beginning_of_scene", "scene_exists", "game_just_resumed"};
 constexpr std::array<std::string_view, static_cast<std::size_t>(ActionKind::Count)>
     kActionKindNames{"object_number", "set_position", "set_center_position", "set_size",
                      "set_scale", "put_around_object", "put_around_position",
@@ -516,6 +517,16 @@ std::string DescribeCondition(const Scene& scene, const Condition& condition)
             (condition.value.empty() ? std::string("?") : condition.value) + " " +
             std::string(CompareOpWords(condition.compare)) + " " +
             (condition.secondValue.empty() ? std::string("?") : condition.secondValue);
+        break;
+    case ConditionKind::AtBeginningOfScene:
+        sentence += "It is the beginning of the scene";
+        break;
+    case ConditionKind::SceneExists:
+        sentence += "Scene " +
+            (condition.value.empty() ? std::string("?") : condition.value) + " exists";
+        break;
+    case ConditionKind::GameJustResumed:
+        sentence += "The game has just resumed";
         break;
     default: sentence += "Unknown condition"; break;
     }

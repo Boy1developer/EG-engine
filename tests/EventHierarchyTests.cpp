@@ -344,9 +344,9 @@ void TestSceneSerialization()
 
     // A v11 document (no depth fields) loads as a flat sheet.
     std::string oldDocument = StripDepths(document);
-    const std::size_t versionAt = oldDocument.find("\"version\": 18");
+    const std::size_t versionAt = oldDocument.find("\"version\": 19");
     Check(versionAt != std::string::npos, "the document carries the new version");
-    oldDocument.replace(versionAt, std::string("\"version\": 18").size(), "\"version\": 11");
+    oldDocument.replace(versionAt, std::string("\"version\": 19").size(), "\"version\": 11");
     Scene oldLoaded;
     Check(DeserializeScene(oldDocument, oldLoaded, &error),
           "an old document without depths loads: " + error);

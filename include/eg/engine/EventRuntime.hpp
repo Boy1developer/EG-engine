@@ -87,6 +87,9 @@ enum class ConditionOp : std::uint8_t {
     TriggerOnce,       // reached this tick, not on the previous one
     CompareTwoNumbers, // value vs second value
     CompareTwoStrings, // string expressions, = and != only
+    AtBeginningOfScene,
+    SceneExists,
+    GameJustResumed,
     AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
@@ -341,6 +344,9 @@ public:
     // scene's structure revision changed since the last compile.
     void Tick(Scene& scene, float fixedDelta, const InputSnapshot& input);
     void Stop();
+    // The game was paused and resumed (RuntimeSession::Resume or the play
+    // window regaining focus): GameJustResumed holds for the next tick.
+    void NotifyResumed() { m_resumedPending = true; }
 
     // Debug highlighting: when enabled, Tick records the source ids of the
     // events that ran. Off by default and costs one branch per event.
@@ -553,6 +559,9 @@ private:
     // warmed-up Tick allocates nothing.
     std::string m_stringLeft;
     std::string m_stringRight;
+    // GameJustResumed latch: set by NotifyResumed, consumed by the next Tick.
+    bool m_resumedPending = false;
+    bool m_resumedThisTick = false;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
     std::size_t m_droppedRows = 0;
     // Live instances created by the create action (reset by Start and Stop).
