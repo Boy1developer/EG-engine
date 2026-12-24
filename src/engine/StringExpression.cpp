@@ -76,8 +76,8 @@ struct Parser {
                 }
             }
             term.kind = Kind::Literal;
+            folded = literal;
             term.literal = std::move(literal);
-            folded = term.literal;
             isFolded = true;
             return true;
         }

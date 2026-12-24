@@ -2348,7 +2348,7 @@ void TestBasicSceneConditions()
         Check(count(scene, cubeId) == 2.0F, "a fresh Start begins the scene again");
     }
     // Does scene exist: project names, the current name alone, dynamics.
-    const auto existsFires = [](const char* text, const std::string& current,
+    const auto existsFires = [&](const char* text, const std::string& current,
                                 const std::vector<std::string>& names) {
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
