@@ -446,4 +446,205 @@ do nothing. The startup log is written to
 
 ### Picking a renderer
 
-On Wind
+On Windows the startup picker, the `--renderer` flag, and the
+`EG_ENGINE_RENDERER_BACKEND` environment variable all select which Diligent
+backend to use (Direct3D 11 or Direct3D 12 underneath); every rendering path
+goes through Diligent. On Linux there is no picker: Vulkan is the only
+graphics backend, and `--renderer=null` exists for GPU-less CI.
+
+| Backend | Platform | Status |
+| --- | --- | --- |
+| **Direct3D 11** | Windows | Default, and the safe choice |
+| **Direct3D 12** | Windows | Builds in CI, but has not had a full manual test pass yet |
+| **Vulkan** | Linux | Default (and only) backend on Linux |
+| **Null** | Any | Headless runs and CI; draws nothing |
+
+```powershell
+.\EGEngine.exe --renderer=d3d12
+# or
+$env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
+# or
+.\EGEngine.exe --renderer=d3d11
+```
+
+```bash
+./EGEngine --renderer=vulkan   # Linux default
+./EGEngine --renderer=null --smoke-test=60
+```
+
+### Troubleshooting
+
+If the editor will not start, it shows which initialization step failed and
+writes a log: `%TEMP%\EGEngine-startup.log` on Windows and
+`~/.local/state/EGEngine/startup.log` on Linux. Attach that file if you
+[open an issue](https://github.com/Boy1developer/EG-engine/issues). The
+window title shows the build commit (for example `EG Engine [a2a0852]`), so
+you can tell exactly which artifact is running.
+
+---
+
+## Running the tests
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+```
+
+CI runs every binary on each push to `main`, on Windows and Linux.
+
+| Binary | Covers |
+| --- | --- |
+| Smoke tests | Scene serialization (including light round trips), hierarchy, templates, undo/redo, camera input guards, image loading, light and shadow math, DirectXMath matrices |
+| Renderer guard | Renderer backend naming |
+| Platform tests | GLFW window/input layer: window creation, native handles, clipboard, cursor modes, backend availability |
+| Vulkan tests *(Linux)* | Real Diligent Vulkan device and swap chain, scene rendering with shadows, offscreen render targets and resize, shadow pixel probe |
+| Event tests | Event sheet data model (sub-event hierarchy and subtree operations), expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick, parent gating), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection, event clipboard (copy/paste/duplicate, hostile input), drop math |
+| Material property tests | PBR registry, allocation-free binding keys, binding LRU |
+| Angle tests | Shared rotation math: wrapping, Euler extraction, look-at, azimuth, elevation |
+| Math safety tests | Strict numeric kernel, value-range analysis, invalid-condition and invalid-write semantics, fuzz and soak pass |
+
+<details>
+<summary><strong>Verifying visual or runtime fixes</strong></summary>
+
+<br>
+
+A green CI build is not the same as a working editor, so visual and runtime
+fixes are verified interactively before they are called done:
+
+1. Download the Release CI artifact for the exact commit under test (see
+   [Build instructions](#build-instructions)) and extract the full folder
+   (executable plus `assets`), not just `EGEngine.exe`.
+2. Reproduce the problem in a small controlled scene with known object
+   transforms and settings, and capture the editor viewport.
+3. Compute what should happen independently (for example, project the scene
+   through the light/shadow math) and compare it with what the GPU shows. If
+   the math predicts one thing and the screen shows another, the bug is in
+   GPU data or binding, not in the math.
+4. Measure the result numerically (sample pixel colors at named points: lit
+   surface, caster, shadow) against baselines with the feature turned off,
+   instead of judging a screenshot by eye alone.
+5. Check the wiring before tuning parameters: committed shader-resource
+   bindings, bound samplers, input-layout strides matching the vertex
+   format, and the pipeline state for the pass being drawn.
+6. After the fix, repeat the same reproduction scenes on a fresh CI artifact
+   for the fix commit. Only then is the fix considered verified.
+
+</details>
+
+---
+
+## Project layout
+
+```text
+EG-engine/
+├── include/eg/     public headers (engine, editor, platform, render)
+├── src/
+│   ├── engine/     scene, lights, projects, serialization, FBX/image loading
+│   ├── editor/     camera, history, panels, viewport, platform hosts
+│   ├── platform/   window/input layer (GLFW) and UI platform backends
+│   └── render/     renderer (viewport drawn through Diligent Engine)
+├── assets/         icons and shaders
+├── compat/         portable shims (sal.h for DirectXMath outside Windows)
+├── docs/           manual test checklists
+├── resources/      Windows icon resource template
+├── scripts/        local build helper
+├── tests/          smoke, platform, Vulkan and engine tests
+└── CMakeLists.txt
+```
+
+### Dependencies
+
+| Library | Used for |
+| --- | --- |
+| [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) | Rendering backends (Direct3D 11 / 12 on Windows, Vulkan on Linux) |
+| [GLFW](https://www.glfw.org/) | Window and input on Linux |
+| Dear ImGui | Editor UI |
+| ImGuizmo | Gizmos |
+| DirectXMath | Math |
+| ufbx | FBX import |
+| stb_image | Image decoding |
+| GTK 3 *(optional)* | Linux file dialogs |
+
+Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
+## Roadmap
+
+**Done**
+
+- [x] Scene editor with primitives, materials, selection, gizmos, undo/redo
+- [x] Editor camera and resizable panels
+- [x] Scene save/load and an isolated Play mode
+- [x] Renderer with D3D11 and D3D12 backends (viewport drawn through Diligent)
+- [x] Windows CI with tests and Debug/Release artifacts
+- [x] PBR materials (`.egmat`, texture slots, ORM packing)
+- [x] Extended PBR: specular workflow, clear coat, anisotropy, sheen, transmission, parallax, triplanar, detail maps, UV tiling/offset, surface types with face culling
+- [x] FBX import with live preview and Edit Object
+- [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
+- [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including sub-events, copy/paste and drag & drop, full PBR material control from events and mouse input (conditions, picking, expressions)
+- [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe) with pixel probes
+
+**Next**
+
+1. **Preview window**
+   - [ ] Run the scene in a separate, dockable window instead of the editor viewport
+   - [ ] Uses the scene's own camera, with resolution and aspect-ratio presets
+   - [ ] Keeps the editor viewport free for editing while the scene runs
+2. **Components and physics**
+   - [ ] Component system: attach reusable components to objects, edit them in the inspector, and save them in `.egscene` files
+   - [ ] Rigid body and collider components, built on the component system
+   - [ ] Integrate [Jolt Physics](https://github.com/jrouwe/JoltPhysics) for rigid bodies and collision
+   - [ ] Physics runs only in Play mode; Stop restores the edit scene
+
+**Renderer**
+
+- [ ] Test D3D12 properly and harden the renderer (model import/Apply/Edit has only had a partial manual pass on D3D11)
+- [ ] Image-based lighting (skybox/environment textures) to replace the gradient ambient approximation
+
+**Later**
+
+- [ ] Optional C++ scripting
+- [ ] Mesh and texture hot reload
+- [ ] Library thumbnails
+- [ ] Custom gizmo axis highlights
+- [ ] More object types and editor tools
+
+### Current limitations
+
+- The object Library (master objects with linked instances) is experimental.
+- At most eight directional lights are shaded at once; additional lights
+  stay in the scene data but contribute nothing.
+- On Linux the Vulkan backend is verified in CI on lavapipe; a real-GPU and
+  input pass still follows docs/linux-manual-test.md.
+- There is no physics or scripting yet.
+
+---
+
+## Contributing
+
+Contributions are welcome, but every change starts with an issue: open one first and discuss what you want to add or change. Only after we agree that the work can start should a pull request appear - pull requests opened without that preparation are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree that your contribution is licensed under Apache-2.0 WITH LLVM-exception.
+
+## License
+
+EG Engine is licensed under the
+[Apache License 2.0 with LLVM Exceptions](LICENSE)
+(`Apache-2.0 WITH LLVM-exception`).
+
+In short:
+
+- You may use, modify, and share the engine, including in closed-source and
+  commercial products.
+- If you distribute the engine or code taken from it, keep the copyright and
+  attribution notices (including [NOTICE](NOTICE)), include the license, and
+  mark the files you changed.
+- Games made with the engine belong to their creators, who may release them as
+  open or closed source. Engine portions embedded in compiled output, as
+  described in the LLVM exception, do not require attribution.
+
+This summary does not replace the [license text](LICENSE).
+
+Third-party libraries keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Developed by Mostafa Fathy.
