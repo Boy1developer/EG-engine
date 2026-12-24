@@ -15,6 +15,7 @@
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/StringExpression.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -324,7 +325,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 17") != std::string::npos,
+    Check(document.find("\"version\": 18") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +341,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 17";
+    const std::string version11 = "\"version\": 18";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1654,7 +1655,7 @@ void TestConditionTreeModel()
         Check(eg::SerializeScene(scene, document, &error),
               "a condition tree serializes: " + error);
         Check(document.find("\"depth\": 1") != std::string::npos &&
-                  document.find("\"version\": 17") != std::string::npos,
+                  document.find("\"version\": 18") != std::string::npos,
               "the document stores condition depths at format 16");
         eg::Scene loaded;
         Check(eg::DeserializeScene(document, loaded, &error),
@@ -1670,9 +1671,9 @@ void TestConditionTreeModel()
         for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
              at = legacy.find(depthField2))
             legacy.erase(at, depthField2.size());
-        const std::size_t versionAt = legacy.find("\"version\": 17");
+        const std::size_t versionAt = legacy.find("\"version\": 18");
         Check(versionAt != std::string::npos, "the legacy fixture carries the version");
-        legacy.replace(versionAt, std::string("\"version\": 17").size(), "\"version\": 15");
+        legacy.replace(versionAt, std::string("\"version\": 18").size(), "\"version\": 15");
         eg::Scene legacyScene;
         Check(eg::DeserializeScene(legacy, legacyScene, &error),
               "a pre-tree document still loads: " + error);
@@ -1985,7 +1986,7 @@ void TestTriggerOnceAndCompareNumbersModel()
     std::string document;
     Check(eg::SerializeScene(scene, document, &error), "the new rows serialize: " + error);
     Check(document.find("\"secondValue\": \"3\"") != std::string::npos &&
-              document.find("\"version\": 17") != std::string::npos,
+              document.find("\"version\": 18") != std::string::npos,
           "the document stores the second value at format 17");
     eg::Scene loaded;
     Check(eg::DeserializeScene(document, loaded, &error), "the new rows load: " + error);
@@ -1996,8 +1997,8 @@ void TestTriggerOnceAndCompareNumbersModel()
     const std::size_t at = legacy.find(field);
     Check(at != std::string::npos, "the legacy fixture carries the field");
     legacy.erase(at, field.size());
-    const std::size_t versionAt = legacy.find("\"version\": 17");
-    legacy.replace(versionAt, std::string("\"version\": 17").size(), "\"version\": 16");
+    const std::size_t versionAt = legacy.find("\"version\": 18");
+    legacy.replace(versionAt, std::string("\"version\": 18").size(), "\"version\": 16");
     eg::Scene legacyScene;
     Check(eg::DeserializeScene(legacy, legacyScene, &error),
           "a v16 document still loads: " + error);
@@ -2013,14 +2014,16 @@ void TestTriggerOnceAndCompareNumbersModel()
         eg::Event* outer = nested.Events().AddEvent();
         eg::Condition* group = nested.Events().AddCondition(outer->id);
         group->kind = eg::ConditionKind::Or;
-        eg::Condition* child = nested.Events().AddChildCondition(outer->id, group->id);
+        const std::uint64_t groupId = group->id;
+        eg::Condition* child = nested.Events().AddChildCondition(outer->id, groupId);
         child->kind = eg::ConditionKind::TriggerOnceWhileTrue;
         Check(!eg::ValidateEventSheet(nested.Events(), &error),
               "trigger once inside Or is rejected");
-        group->kind = eg::ConditionKind::Not;
+        // Mutate by index: the insert above may have reallocated the rows.
+        nested.Events().events[0].conditions[0].kind = eg::ConditionKind::Not;
         Check(!eg::ValidateEventSheet(nested.Events(), &error),
               "trigger once inside Not is rejected");
-        group->kind = eg::ConditionKind::And;
+        nested.Events().events[0].conditions[0].kind = eg::ConditionKind::And;
         Check(eg::ValidateEventSheet(nested.Events(), &error),
               "trigger once inside And is allowed: " + error);
     }
@@ -2155,6 +2158,156 @@ void TestTriggerOnceAndCompareNumbersRuntime()
           "compare numbers: Not(false comparison) passes");
     Check(compareFires("2", "3", eg::CompareOp::Greater, true),
           "compare numbers: negated false comparison passes at the top level");
+}
+
+void TestStringComparison()
+{
+    // The standalone string compiler: literals, escapes, concatenation,
+    // SceneName() and ToString(), plus its parse errors.
+    const auto compile = [](const std::string_view text, const std::string_view name = "") {
+        eg::CompiledStringExpression compiled;
+        eg::StringExpressionError error;
+        const bool ok = eg::CompileStringExpression(text, {}, name, compiled, &error);
+        return std::pair{ok, compiled};
+    };
+    {
+        const auto [ok, compiled] = compile("\"a\" + \"b\"");
+        Check(ok && compiled.isConstant && compiled.constant == "ab",
+              "string literals concatenate and fold");
+    }
+    {
+        const auto [ok, compiled] = compile("\"a\\\"b\\\\c\"");
+        Check(ok && compiled.constant == "a\"b\\c", "escapes \\\" and \\\\ read literally");
+    }
+    {
+        const auto [ok, compiled] = compile("ToString(1 + 2)");
+        Check(ok && compiled.isConstant && compiled.constant == "3",
+              "ToString folds a constant number");
+    }
+    {
+        const auto [ok, compiled] = compile("ToString(1.5) + \"!\"");
+        Check(ok && compiled.constant == "1.5!", "ToString formats fractions");
+    }
+    {
+        const auto [ok, compiled] = compile("SceneName()", "Main");
+        Check(ok && compiled.isConstant && compiled.constant == "Main",
+              "SceneName folds to the given name");
+    }
+    {
+        const auto [ok, compiled] = compile("\"a\" + ToString(TimeDelta)");
+        Check(ok && !compiled.isConstant && compiled.terms.size() == 2,
+              "a dynamic ToString stays dynamic");
+    }
+    for (const char* bad : {"", "\"unterminated", "\"bad\\nescape\"", "Foo()", "\"a\" \"b\"",
+                            "ToString()", "ToString(1", "\"a\" +", "SceneName(1)", "1 + 2"}) {
+        const auto [ok, compiled] = compile(bad);
+        (void)compiled;
+        Check(!ok, std::string("invalid string expression is rejected: ") + bad);
+    }
+    Check(eg::FormatStringNumber(3.0F) == "3" && eg::FormatStringNumber(-0.5F) == "-0.5",
+          "number formatting is the shortest round-trip form");
+
+    // Runtime comparisons, including a NaN ToString under Not and the
+    // 4096-byte result limit.
+    const auto fires = [](const char* left, const char* right, const eg::CompareOp op,
+                          const std::string& sceneName = "Main", const bool wrapNot = false,
+                          const float delta = 1.0F / 60.0F) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        std::uint8_t depth = 0;
+        if (wrapNot) {
+            eg::Condition* group = scene.Events().AddCondition(eventId);
+            group->kind = eg::ConditionKind::Not;
+            depth = 1;
+        }
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = eg::ConditionKind::CompareStrings;
+        row->value = left;
+        row->secondValue = right;
+        row->compare = op;
+        row->depth = depth;
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::EventRuntimeSettings settings;
+        settings.sceneName = sceneName;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        Check(runtime.DroppedRowCount() == 0, "a string comparison compiles");
+        runtime.Tick(scene, delta, eg::InputSnapshot{});
+        return scene.FindObject(cubeId)->transform.position.y == 99.0F;
+    };
+    Check(fires("\"a\" + \"b\"", "\"ab\"", eg::CompareOp::Equal),
+          "string concatenation compares equal");
+    Check(fires("\"a\"", "\"b\"", eg::CompareOp::NotEqual),
+          "string not-equal passes");
+    Check(!fires("\"a\"", "\"b\"", eg::CompareOp::Equal), "string equal fails when different");
+    Check(fires("SceneName()", "\"Main\"", eg::CompareOp::Equal),
+          "SceneName() reads the runtime scene name");
+    Check(!fires("SceneName()", "\"Other\"", eg::CompareOp::Equal),
+          "SceneName() does not invent other names");
+    Check(fires("ToString(TimeDelta)", "\"1\"", eg::CompareOp::Equal, "Main", false, 1.0F),
+          "a dynamic ToString evaluates per tick");
+    Check(!fires("ToString(sqrt(-1))", "\"nan\"", eg::CompareOp::Equal, "Main", true),
+          "a NaN ToString inside Not does not pass");
+    {
+        const std::string longName(eg::kMaxStringResultBytes + 100, 'x');
+        Check(!fires("SceneName()", "\"x\"", eg::CompareOp::Equal, longName, true),
+              "an over-long string result is invalid, even under Not");
+    }
+    // No allocation after warm-up with a dynamic string term.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::CompareStrings;
+        row->value = "ToString(TimeDelta)";
+        row->secondValue = "\"0.016666668\"";
+        row->compare = eg::CompareOp::Equal;
+        eg::Action* mark = scene.Events().AddAction(event->id);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Add;
+        mark->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 3; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 100; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a warmed-up string comparison allocates nothing");
+    }
+    // Validation and serialization.
+    {
+        eg::Scene scene;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::CompareStrings;
+        row->value = "\"a\"";
+        row->secondValue = "\"b\"";
+        row->compare = eg::CompareOp::Less;
+        std::string error;
+        Check(!eg::ValidateEventSheet(scene.Events(), &error),
+              "a string comparison with < is rejected");
+        row->compare = eg::CompareOp::NotEqual;
+        Check(eg::ValidateEventSheet(scene.Events(), &error),
+              "a string comparison with != is valid: " + error);
+        std::string document;
+        Check(eg::SerializeScene(scene, document, &error), "a string row serializes: " + error);
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "a string row loads: " + error);
+        Check(loaded.Events() == scene.Events(), "a string row round trips");
+    }
 }
 
 void TestInputLatch()
@@ -6337,6 +6490,7 @@ int main()
     TestConditionTreeRuntime();
     TestTriggerOnceAndCompareNumbersModel();
     TestTriggerOnceAndCompareNumbersRuntime();
+    TestStringComparison();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

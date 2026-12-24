@@ -1237,12 +1237,20 @@ void TestSoak()
     g_allocationCount = 0;
     g_countAllocations = true;
     for (int tick = 0; tick < kSoakTicks; ++tick) {
-        const std::size_t objectCount = scene.Objects().size();
+        // Live instances, not list size: reusing a dead slot keeps the size
+        // but still creates (and may allocate for) a new instance.
+        const auto liveCount = [&scene]() {
+            std::size_t count = 0;
+            for (const eg::SceneObject& object : scene.Objects())
+                count += object.runtimeDead ? 0 : 1;
+            return count;
+        };
+        const std::size_t objectCount = liveCount();
         g_allocationCount = 0;
         runtime.Tick(scene, 1.0F / 60.0F, input);
         // A tick that creates an object may allocate (the append is reserved
         // and bounded); every other tick must not.
-        if (scene.Objects().size() == objectCount)
+        if (liveCount() == objectCount)
             Check(g_allocationCount == 0, "the soak allocates nothing per tick");
         for (const eg::SceneObject& object : scene.Objects()) {
             const eg::Vec3& position = object.transform.position;

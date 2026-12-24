@@ -86,6 +86,7 @@ enum class ConditionOp : std::uint8_t {
     Not, // container: not every child true
     TriggerOnce,       // reached this tick, not on the previous one
     CompareTwoNumbers, // value vs second value
+    CompareTwoStrings, // string expressions, = and != only
     AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
@@ -167,6 +168,9 @@ struct CompiledCondition {
     // Trigger-once rows: index into the runtime's reached-tick table,
     // remapped by row id at every Compile so a recompile keeps the history.
     std::uint32_t triggerSlot = 0xffffffffU;
+    // String rows: indices into CompiledSheet::stringValues.
+    std::uint32_t stringValue = 0;
+    std::uint32_t secondStringValue = 0;
 };
 
 struct CompiledAction {
@@ -220,11 +224,28 @@ struct MouseUsage {
 };
 
 struct CompiledSheet {
+    // One term of a string expression: a literal slice owned by the sheet,
+    // the current scene name, or a numeric value index.
+    struct StringTerm {
+        enum class Kind : std::uint8_t { Literal, SceneName, Number };
+        Kind kind = Kind::Literal;
+        std::string literal;
+        std::uint32_t value = 0;
+    };
+    // One string expression: either a folded constant or a term range.
+    struct StringValue {
+        std::uint32_t termsBegin = 0;
+        std::uint16_t termCount = 0;
+        bool isConstant = false;
+        std::string constant;
+    };
     std::vector<CompiledEvent> events;
     std::vector<CompiledCondition> conditions;
     std::vector<CompiledAction> actions;
     std::vector<CompiledValue> values;
     std::vector<ExprOp> bytecode;
+    std::vector<StringValue> stringValues;
+    std::vector<StringTerm> stringTerms;
     std::uint64_t sceneRevision = 0;
     MouseUsage mouse;
     bool empty() const { return events.empty(); }
@@ -289,6 +310,11 @@ struct EventRuntimeSettings {
     // Project root for validating texture paths at Compile (empty = the
     // syntactic rules only).
     std::filesystem::path projectRoot;
+    // Name of the scene being played (SceneName() / Does scene exist). The
+    // editor fills it from the project; empty outside a project.
+    std::string sceneName;
+    // Every project scene name for Does scene exist (empty = only sceneName).
+    std::vector<std::string> sceneNames;
 };
 
 // One material the renderer should prepare at Play start: the material and
@@ -425,6 +451,12 @@ private:
     bool CompileCondition(const Condition& condition, const Scene& scene);
     bool CompileAction(const Action& action, Scene& scene);
     bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
+    bool RewriteNumberOps(CompiledExpression& expression, const Scene& scene);
+    bool AppendCompiledNumber(const CompiledExpression& expression,
+                              std::uint32_t& valueIndex);
+    bool AppendStringExpression(const std::string& text, const Scene& scene,
+                                std::uint32_t& valueIndex);
+    bool EvaluateString(std::uint32_t valueIndex, TickContext& context, std::string& out);
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
     // Three-state leaf result: a missing/deleted object or a non-finite
     // comparison is Invalid (false even negated), never a plain false a
@@ -517,6 +549,10 @@ private:
     CursorMode m_requestedCursor = CursorMode::Normal;
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
+    // String comparison scratch buffers, capacity reserved at Compile so a
+    // warmed-up Tick allocates nothing.
+    std::string m_stringLeft;
+    std::string m_stringRight;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
     std::size_t m_droppedRows = 0;
     // Live instances created by the create action (reset by Start and Stop).

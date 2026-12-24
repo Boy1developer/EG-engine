@@ -692,6 +692,10 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             }
             if (IsConditionContainer(condition.kind) && condition.negate)
                 return fail("And, Or and Not conditions cannot be negated.");
+            if (condition.kind == ConditionKind::CompareStrings &&
+                condition.compare != CompareOp::Equal &&
+                condition.compare != CompareOp::NotEqual)
+                return fail("Event sheet string comparison needs = or !=.");
             if (condition.kind == ConditionKind::TriggerOnceWhileTrue) {
                 if (condition.negate)
                     return fail("Trigger once while true cannot be negated.");

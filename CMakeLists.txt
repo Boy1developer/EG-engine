@@ -82,6 +82,7 @@ add_library(eg_engine_core
     src/engine/CollisionMath.cpp
     src/engine/CollisionMesh.cpp
     src/engine/Expression.cpp
+    src/engine/StringExpression.cpp
     src/engine/ObjectMetrics.cpp
     src/engine/RayMath.cpp
     src/engine/CursorLockPolicy.cpp

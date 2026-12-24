@@ -452,7 +452,7 @@ void TestModelObjects()
     std::string encoded;
     std::string error;
     Check(eg::SerializeScene(scene, encoded, &error), "model scene serializes: " + error);
-    Check(encoded.find("\"version\": 17") != std::string::npos,
+    Check(encoded.find("\"version\": 18") != std::string::npos,
           "model data is written as scene format version 12");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "model scene deserializes: " + error);
@@ -1033,7 +1033,7 @@ void TestSceneSerialization()
     std::string error;
     Check(eg::SerializeScene(source, encoded, &error), "scene serializes: " + error);
     Check(encoded.find("eg-engine-scene") != std::string::npos, "scene document has a format marker");
-    Check(encoded.find("\"version\": 17") != std::string::npos,
+    Check(encoded.find("\"version\": 18") != std::string::npos,
           "library masters and links are written as scene format version 12");
     eg::Scene loaded;
     Check(eg::DeserializeScene(encoded, loaded, &error), "scene deserializes: " + error);
@@ -1562,7 +1562,7 @@ void TestLights()
         // The same bytes labeled version 7 load with defaults for the new
         // fields (flags on, no hemisphere lights).
         std::string asVersion7 = encoded;
-        const std::string_view currentVersion = "\"version\": 17";
+        const std::string_view currentVersion = "\"version\": 18";
         if (const std::size_t at = asVersion7.find(currentVersion); at != std::string::npos)
             asVersion7.replace(at, currentVersion.size(), "\"version\": 7");
         eg::Scene legacy;
@@ -1918,9 +1918,9 @@ void TestProjectSystem()
     std::string legacySceneText;
     Check(eg::SerializeScene(legacyScene, legacySceneText, &error),
           "the legacy scene serializes: " + error);
-    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 17");
+    const std::size_t legacyVersionTag = legacySceneText.find("\"version\": 18");
     Check(legacyVersionTag != std::string::npos, "the legacy scene has a version tag");
-    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 17").size(),
+    legacySceneText.replace(legacyVersionTag, std::string("\"version\": 18").size(),
                             "\"version\": 8");
     {
         std::ofstream sceneFile(legacyDir / "scenes" / "Main.egscene", std::ios::binary);
@@ -1965,13 +1965,13 @@ void TestProjectSystem()
     std::string versionEleven;
     Check(eg::SerializeScene(versionSource, versionEleven, &error),
           "scene serializes for the version 12 test: " + error);
-    Check(versionEleven.find("\"version\": 17") != std::string::npos,
+    Check(versionEleven.find("\"version\": 18") != std::string::npos,
           "scenes are written as format version 12");
 
     std::string versionEight = versionEleven;
-    const std::size_t versionTag = versionEight.find("\"version\": 17");
+    const std::size_t versionTag = versionEight.find("\"version\": 18");
     Check(versionTag != std::string::npos, "the version 12 tag is present to forge a v8 twin");
-    versionEight.replace(versionTag, std::string("\"version\": 17").size(), "\"version\": 8");
+    versionEight.replace(versionTag, std::string("\"version\": 18").size(), "\"version\": 8");
 
     eg::Scene fromLegacy;
     Check(eg::DeserializeScene(versionEight, fromLegacy, &error),
@@ -1979,7 +1979,7 @@ void TestProjectSystem()
     std::string resaved;
     Check(eg::SerializeScene(fromLegacy, resaved, &error),
           "a legacy scene re-saves cleanly: " + error);
-    Check(resaved.find("\"version\": 17") != std::string::npos,
+    Check(resaved.find("\"version\": 18") != std::string::npos,
           "legacy scenes are rewritten as version 12 on save");
     Check(resaved == versionEleven,
           "legacy load then save reproduces the original document exactly");
@@ -2001,7 +2001,7 @@ void TestProjectSystem()
 
     // Phase 3 engine operations: scene-version peeking, project creation,
     // folder copying for Save As, and legacy path rebasing.
-    Check(eg::PeekSceneFormatVersion(versionEleven) == std::optional<std::uint64_t>{17},
+    Check(eg::PeekSceneFormatVersion(versionEleven) == std::optional<std::uint64_t>{18},
           "the current scene version peeks as 14");
     Check(eg::PeekSceneFormatVersion(versionEight) == std::optional<std::uint64_t>{8},
           "a legacy scene version peeks as 8");

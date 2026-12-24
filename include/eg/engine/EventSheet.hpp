@@ -126,6 +126,7 @@ enum class ConditionKind : std::uint8_t {
     // Others: events and control flow.
     TriggerOnceWhileTrue, // reached this tick, not reached on the previous one
     CompareNumbers,       // value (left) vs secondValue (right)
+    CompareStrings,       // value vs secondValue, string expressions, = and != only
     Count,
 };
 

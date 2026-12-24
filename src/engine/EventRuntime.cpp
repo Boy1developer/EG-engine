@@ -6,8 +6,10 @@
 #include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/RayMath.hpp>
+#include <eg/engine/StringExpression.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <string>
 
@@ -470,6 +472,9 @@ void EventRuntime::Compile(Scene& scene)
     CompileMaterialTweens(scene);
     CompileMaterialTextures(scene);
     BuildPrewarmRequests(scene);
+    // String scratch capacity is reserved here so Tick never allocates.
+    m_stringLeft.reserve(kMaxStringResultBytes);
+    m_stringRight.reserve(kMaxStringResultBytes);
 }
 
 void EventRuntime::CompileMaterialPromotions()
@@ -1195,6 +1200,13 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.secondConstant = m_sheet.values[compiled.secondValue].constant;
         break;
     }
+    case ConditionKind::CompareStrings:
+        compiled.opcode = ConditionOp::CompareTwoStrings;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue) ||
+            !AppendStringExpression(condition.secondValue, scene,
+                                    compiled.secondStringValue))
+            return false;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1480,6 +1492,11 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
     ExpressionError error;
     if (!CompileExpression(text, context, expression, &error))
         return false;
+    return RewriteNumberOps(expression, scene) && AppendCompiledNumber(expression, valueIndex);
+}
+
+bool EventRuntime::RewriteNumberOps(CompiledExpression& expression, const Scene& scene)
+{
     for (ExprOp& op : expression.code) {
         if (op.opcode == ExprOpCode::PushMouse) {
             // A mouse value in any expression means the sheet needs the
@@ -1497,6 +1514,12 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
             return false;
         op.object = index;
     }
+    return true;
+}
+
+bool EventRuntime::AppendCompiledNumber(const CompiledExpression& expression,
+                                        std::uint32_t& valueIndex)
+{
     CompiledValue value;
     value.isConstant = expression.isConstant;
     value.constant = expression.constantValue;
@@ -1508,6 +1531,96 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
     }
     valueIndex = static_cast<std::uint32_t>(m_sheet.values.size());
     m_sheet.values.push_back(value);
+    return true;
+}
+
+bool EventRuntime::AppendStringExpression(const std::string& text, const Scene& scene,
+                                          std::uint32_t& valueIndex)
+{
+    ExpressionContext context;
+    context.resolveObject = [](void* userContext, const std::string_view name) {
+        return ResolveObjectName(*static_cast<const Scene*>(userContext), name);
+    };
+    context.objectContext = const_cast<Scene*>(&scene);
+    CompiledStringExpression compiled;
+    StringExpressionError error;
+    if (!CompileStringExpression(text, context, m_settings.sceneName, compiled, &error))
+        return false;
+    CompiledSheet::StringValue value;
+    value.isConstant = compiled.isConstant;
+    if (compiled.isConstant) {
+        value.constant = std::move(compiled.constant);
+    } else {
+        value.termsBegin = static_cast<std::uint32_t>(m_sheet.stringTerms.size());
+        for (CompiledStringExpression::Term& term : compiled.terms) {
+            CompiledSheet::StringTerm stored;
+            switch (term.kind) {
+            case CompiledStringExpression::Term::Kind::Literal:
+                stored.kind = CompiledSheet::StringTerm::Kind::Literal;
+                stored.literal = std::move(term.literal);
+                break;
+            case CompiledStringExpression::Term::Kind::SceneName:
+                stored.kind = CompiledSheet::StringTerm::Kind::SceneName;
+                break;
+            case CompiledStringExpression::Term::Kind::Number:
+                stored.kind = CompiledSheet::StringTerm::Kind::Number;
+                if (!RewriteNumberOps(term.number, scene) ||
+                    !AppendCompiledNumber(term.number, stored.value))
+                    return false;
+                break;
+            }
+            m_sheet.stringTerms.push_back(std::move(stored));
+        }
+        value.termCount = static_cast<std::uint16_t>(m_sheet.stringTerms.size() -
+                                                     value.termsBegin);
+    }
+    valueIndex = static_cast<std::uint32_t>(m_sheet.stringValues.size());
+    m_sheet.stringValues.push_back(std::move(value));
+    return true;
+}
+
+bool EventRuntime::EvaluateString(const std::uint32_t valueIndex, TickContext& context,
+                                  std::string& out)
+{
+    out.clear();
+    const CompiledSheet::StringValue& value = m_sheet.stringValues[valueIndex];
+    if (value.isConstant) {
+        if (value.constant.size() > kMaxStringResultBytes)
+            return false;
+        out.assign(value.constant);
+        return true;
+    }
+    const auto append = [&out](const std::string_view piece) {
+        if (out.size() + piece.size() > kMaxStringResultBytes)
+            return false;
+        out.append(piece);
+        return true;
+    };
+    for (std::uint16_t index = 0; index < value.termCount; ++index) {
+        const CompiledSheet::StringTerm& term =
+            m_sheet.stringTerms[value.termsBegin + index];
+        switch (term.kind) {
+        case CompiledSheet::StringTerm::Kind::Literal:
+            if (!append(term.literal))
+                return false;
+            break;
+        case CompiledSheet::StringTerm::Kind::SceneName:
+            if (!append(m_settings.sceneName))
+                return false;
+            break;
+        case CompiledSheet::StringTerm::Kind::Number: {
+            const float number = EvaluateValue(term.value, context);
+            if (!std::isfinite(number))
+                return false;
+            char buffer[64]{};
+            const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), number);
+            if (converted.ec != std::errc{} ||
+                !append(std::string_view(buffer, converted.ptr)))
+                return false;
+            break;
+        }
+        }
+    }
     return true;
 }
 
@@ -1891,6 +2004,21 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
             return ConditionOutcome::Invalid;
         }
         result = CompareValues(left, right, condition.compare);
+        break;
+    }
+    case ConditionOp::CompareTwoStrings: {
+        if (condition.compare != CompareOp::Equal &&
+            condition.compare != CompareOp::NotEqual) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        if (!EvaluateString(condition.stringValue, context, m_stringLeft) ||
+            !EvaluateString(condition.secondStringValue, context, m_stringRight)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        const bool equal = m_stringLeft == m_stringRight;
+        result = condition.compare == CompareOp::Equal ? equal : !equal;
         break;
     }
     default: return ConditionOutcome::Invalid;
