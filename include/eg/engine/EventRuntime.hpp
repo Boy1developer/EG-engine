@@ -84,6 +84,8 @@ enum class ConditionOp : std::uint8_t {
     And, // container: every child true
     Or,  // container: any child true
     Not, // container: not every child true
+    TriggerOnce,       // reached this tick, not on the previous one
+    CompareTwoNumbers, // value vs second value
     AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
@@ -135,6 +137,7 @@ struct CompiledCondition {
     std::uint32_t object = kNoObjectIndex;
     std::uint32_t otherObject = kNoObjectIndex;
     std::uint32_t value = 0; // index into CompiledSheet::values
+    std::uint32_t secondValue = 0; // right side of CompareTwoNumbers
     std::uint64_t rowId = 0;
     std::uint32_t edge = 0xffffffffU; // index into the runtime's edge state
     // Index into CompiledSheet::conditions just past this row's subtree
@@ -145,6 +148,8 @@ struct CompiledCondition {
     ConditionOp opcode = ConditionOp::AnyKeyPressed;
     bool negate = false;
     bool constantValue = false;
+    bool secondConstantValue = false;
+    float secondConstant = 0.0F;
     ObjectProperty property = ObjectProperty::PositionX;
     CompareOp compare = CompareOp::Equal;
     KeyCode key = KeyCode::None;
@@ -159,6 +164,9 @@ struct CompiledCondition {
     // Mouse hover rows: index into the per-frame hover results (sized at
     // Compile), 0xffffffff when the row does not use one.
     std::uint32_t hoverSlot = 0xffffffffU;
+    // Trigger-once rows: index into the runtime's reached-tick table,
+    // remapped by row id at every Compile so a recompile keeps the history.
+    std::uint32_t triggerSlot = 0xffffffffU;
 };
 
 struct CompiledAction {
@@ -466,6 +474,14 @@ private:
     std::vector<bool> m_conditionLogged;
     std::vector<CollisionCacheEntry> m_pairCache;
     std::vector<CollisionEdgeState> m_edgeStates;
+    // Last tick each trigger-once row was reached, remapped by row id at
+    // Compile (sized 1:1 with the trigger rows).
+    struct TriggerOnceState {
+        std::uint64_t rowId = 0;
+        std::uint64_t lastReachedTick = 0;
+        bool hasReached = false;
+    };
+    std::vector<TriggerOnceState> m_triggerStates;
     std::vector<MaterialPromotion> m_promotions;
     std::uint32_t m_promotionMask = 0;
     std::vector<std::pair<std::uint32_t, std::uint8_t>> m_pendingPromotions;

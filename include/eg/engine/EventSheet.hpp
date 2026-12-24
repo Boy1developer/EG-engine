@@ -123,6 +123,9 @@ enum class ConditionKind : std::uint8_t {
     And, // every child true
     Or,  // any child true
     Not, // not every child true (invalid children stay invalid)
+    // Others: events and control flow.
+    TriggerOnceWhileTrue, // reached this tick, not reached on the previous one
+    CompareNumbers,       // value (left) vs secondValue (right)
     Count,
 };
 
@@ -185,7 +188,8 @@ struct Condition {
     std::uint16_t materialProperty = 0;
     std::uint8_t slot = 0;
     std::string text;
-    std::string value; // expression source
+    std::string value; // expression source (left side for CompareNumbers)
+    std::string secondValue; // right side for CompareNumbers
     bool operator==(const Condition&) const = default;
 };
 

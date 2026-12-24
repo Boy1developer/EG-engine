@@ -324,7 +324,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 16") != std::string::npos,
+    Check(document.find("\"version\": 17") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +340,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 16";
+    const std::string version11 = "\"version\": 17";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1654,7 +1654,7 @@ void TestConditionTreeModel()
         Check(eg::SerializeScene(scene, document, &error),
               "a condition tree serializes: " + error);
         Check(document.find("\"depth\": 1") != std::string::npos &&
-                  document.find("\"version\": 16") != std::string::npos,
+                  document.find("\"version\": 17") != std::string::npos,
               "the document stores condition depths at format 16");
         eg::Scene loaded;
         Check(eg::DeserializeScene(document, loaded, &error),
@@ -1670,9 +1670,9 @@ void TestConditionTreeModel()
         for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
              at = legacy.find(depthField2))
             legacy.erase(at, depthField2.size());
-        const std::size_t versionAt = legacy.find("\"version\": 16");
+        const std::size_t versionAt = legacy.find("\"version\": 17");
         Check(versionAt != std::string::npos, "the legacy fixture carries the version");
-        legacy.replace(versionAt, std::string("\"version\": 16").size(), "\"version\": 15");
+        legacy.replace(versionAt, std::string("\"version\": 17").size(), "\"version\": 15");
         eg::Scene legacyScene;
         Check(eg::DeserializeScene(legacy, legacyScene, &error),
               "a pre-tree document still loads: " + error);
@@ -1824,7 +1824,7 @@ void TestConditionTreeRuntime()
               add(ConditionKind::And, 0); t(1); t(1);
           }),
           "And(true, true) passes");
-    Check(run([](auto& add, auto& t, auto& f, auto&) {
+    Check(!run([](auto& add, auto& t, auto& f, auto&) {
               add(ConditionKind::And, 0); t(1); f(1);
           }),
           "And(true, false) fails");
@@ -1832,11 +1832,11 @@ void TestConditionTreeRuntime()
               add(ConditionKind::Or, 0); f(1); t(1);
           }),
           "Or(false, true) passes");
-    Check(run([](auto& add, auto&, auto& f, auto&) {
+    Check(!run([](auto& add, auto&, auto& f, auto&) {
               add(ConditionKind::Or, 0); f(1); f(1);
           }),
           "Or(false, false) fails");
-    Check(run([](auto& add, auto& t, auto&, auto&) {
+    Check(!run([](auto& add, auto& t, auto&, auto&) {
               add(ConditionKind::Not, 0); t(1);
           }),
           "Not(true) fails");
@@ -1848,11 +1848,11 @@ void TestConditionTreeRuntime()
               add(ConditionKind::Not, 0); t(1); f(1);
           }),
           "Not(true, false) passes (not all true)");
-    Check(run([](auto& add, auto&, auto&, auto& invalid) {
+    Check(!run([](auto& add, auto&, auto&, auto& invalid) {
               add(ConditionKind::Not, 0); invalid(1);
           }),
           "Not(invalid) fails: invalid is never inverted into a pass");
-    Check(run([](auto& add, auto& t, auto&, auto& invalid) {
+    Check(!run([](auto& add, auto& t, auto&, auto& invalid) {
               add(ConditionKind::Not, 0); add(ConditionKind::And, 1); invalid(2); t(2);
           }),
           "Not(And(invalid, true)) fails");
@@ -1864,7 +1864,7 @@ void TestConditionTreeRuntime()
               add(ConditionKind::Not, 0); add(ConditionKind::And, 1); invalid(2); f(2);
           }),
           "Not(And(invalid, false)) passes (order-independent dominance)");
-    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+    Check(!run([](auto& add, auto&, auto& f, auto& invalid) {
               add(ConditionKind::Not, 0); add(ConditionKind::Or, 1); invalid(2); f(2);
           }),
           "Not(Or(invalid, false)) fails");
@@ -1873,16 +1873,16 @@ void TestConditionTreeRuntime()
               add(ConditionKind::Or, 2); invalid(3); t(3);
           }),
           "Not(Not(Or(invalid, true))) passes (true dominates invalid)");
-    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+    Check(!run([](auto& add, auto&, auto& f, auto& invalid) {
               add(ConditionKind::Not, 0); add(ConditionKind::Not, 1);
               add(ConditionKind::Or, 2); invalid(3); f(3);
           }),
           "Not(Not(Or(invalid, false))) fails");
-    Check(run([](auto& add, auto&, auto&, auto&) {
+    Check(!run([](auto& add, auto&, auto&, auto&) {
               add(ConditionKind::And, 0);
           }),
           "an empty And fails");
-    Check(run([](auto& add, auto&, auto&, auto&) {
+    Check(!run([](auto& add, auto&, auto&, auto&) {
               add(ConditionKind::Not, 0); add(ConditionKind::Or, 1);
           }),
           "Not(empty) fails instead of passing");
@@ -1892,12 +1892,12 @@ void TestConditionTreeRuntime()
               add(ConditionKind::Not, 1); f(2);
           }),
           "And(Or(false, true), Not(false)) passes");
-    Check(run([](auto& add, auto& t, auto&, auto& invalid) {
+    Check(!run([](auto& add, auto& t, auto&, auto& invalid) {
               (void)t;
               invalid(0, true);
           }),
           "a negated invalid top-level condition still fails");
-    Check(run([](auto& add, auto&, auto&, auto& invalid) {
+    Check(!run([](auto& add, auto&, auto&, auto& invalid) {
               add(ConditionKind::Not, 0); invalid(1, true);
           }),
           "Not(negated invalid) fails: negation cannot clean an invalid row");
@@ -1906,7 +1906,7 @@ void TestConditionTreeRuntime()
               add(ConditionKind::Or, 0); f(1); t(1);
           }),
           "top-level rows and containers are ANDed together");
-    Check(run([](auto& add, auto& t, auto& f, auto&) {
+    Check(!run([](auto& add, auto& t, auto& f, auto&) {
               f(0);
               add(ConditionKind::Or, 0); f(1); t(1);
           }),
@@ -1962,6 +1962,199 @@ void TestConditionTreeRuntime()
         Check(scene.FindObject(firstId)->transform.position.y == 99.0F,
               "the skipped collision-ended edge still fires on tick 2");
     }
+}
+
+void TestTriggerOnceAndCompareNumbersModel()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Condition* trigger = scene.Events().AddCondition(event->id);
+    trigger->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+    eg::Condition* compare = scene.Events().AddCondition(event->id);
+    compare->kind = eg::ConditionKind::CompareNumbers;
+    compare->value = "1 + 2";
+    compare->secondValue = "3";
+    compare->compare = eg::CompareOp::Equal;
+    Check(!eg::ToString(eg::ConditionKind::TriggerOnceWhileTrue).empty() &&
+              !eg::ToString(eg::ConditionKind::CompareNumbers).empty(),
+          "the new condition kinds have stable names");
+    std::string error;
+    Check(eg::ValidateEventSheet(scene.Events(), &error),
+          "trigger once and compare numbers are valid: " + error);
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error), "the new rows serialize: " + error);
+    Check(document.find("\"secondValue\": \"3\"") != std::string::npos &&
+              document.find("\"version\": 17") != std::string::npos,
+          "the document stores the second value at format 17");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "the new rows load: " + error);
+    Check(loaded.Events() == scene.Events(), "the new rows round trip");
+    // A v16 document (no secondValue field) still loads, with it empty.
+    std::string legacy = document;
+    const std::string field = ", \"secondValue\": \"3\"";
+    const std::size_t at = legacy.find(field);
+    Check(at != std::string::npos, "the legacy fixture carries the field");
+    legacy.erase(at, field.size());
+    const std::size_t versionAt = legacy.find("\"version\": 17");
+    legacy.replace(versionAt, std::string("\"version\": 17").size(), "\"version\": 16");
+    eg::Scene legacyScene;
+    Check(eg::DeserializeScene(legacy, legacyScene, &error),
+          "a v16 document still loads: " + error);
+    Check(legacyScene.Events().events[0].conditions[1].secondValue.empty(),
+          "a v16 document loads with an empty second value");
+    // Validation rules for the new rows.
+    scene.Events().events[0].conditions[0].negate = true;
+    Check(!eg::ValidateEventSheet(scene.Events(), &error),
+          "a negated trigger once is rejected");
+    scene.Events().events[0].conditions[0].negate = false;
+    {
+        eg::Scene nested;
+        eg::Event* outer = nested.Events().AddEvent();
+        eg::Condition* group = nested.Events().AddCondition(outer->id);
+        group->kind = eg::ConditionKind::Or;
+        eg::Condition* child = nested.Events().AddChildCondition(outer->id, group->id);
+        child->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+        Check(!eg::ValidateEventSheet(nested.Events(), &error),
+              "trigger once inside Or is rejected");
+        group->kind = eg::ConditionKind::Not;
+        Check(!eg::ValidateEventSheet(nested.Events(), &error),
+              "trigger once inside Not is rejected");
+        group->kind = eg::ConditionKind::And;
+        Check(eg::ValidateEventSheet(nested.Events(), &error),
+              "trigger once inside And is allowed: " + error);
+    }
+    scene.Events().events[0].conditions[1].secondValue =
+        std::string(eg::EventSheet::MaxExpressionLength + 1, '1');
+    Check(!eg::ValidateEventSheet(scene.Events(), &error),
+          "an over-long second value is rejected");
+    (void)cubeId;
+}
+
+void TestTriggerOnceAndCompareNumbersRuntime()
+{
+    const auto held = []() {
+        eg::InputSnapshot input;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        return input;
+    };
+    const auto keyDown = [&](eg::EventSheet& sheet, const std::uint64_t eventId,
+                             const std::uint8_t depth) {
+        eg::Condition* row = sheet.AddCondition(eventId);
+        row->kind = eg::ConditionKind::KeyPressed;
+        row->key = eg::KeyCode::W;
+        row->depth = depth;
+        return row->id;
+    };
+    const auto marker = [&](eg::EventSheet& sheet, const std::uint64_t eventId,
+                            const std::uint64_t cubeId) {
+        eg::Action* action = sheet.AddAction(eventId);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+    };
+    // Held key: fires once, stays quiet while the key stays down, and fires
+    // again after a tick where the event was not reached.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        keyDown(scene.Events(), event->id, 0);
+        eg::Condition* trigger = scene.Events().AddCondition(event->id);
+        trigger->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+        marker(scene.Events(), event->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "trigger once fires on the first reached tick");
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "trigger once stays quiet while reached every tick");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "trigger once does not fire when not reached");
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 2.0F,
+              "trigger once fires again after an unreached tick");
+        // A recompile (a new object bumps the structure revision) keeps the
+        // reached history by row id.
+        scene.AddObject(eg::ObjectType::Cube);
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 2.0F,
+              "a recompile does not re-fire a reached trigger once");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 3.0F,
+              "trigger once still works after the recompile");
+    }
+    // In a sub-event: reached only while the parent passes.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* parent = scene.Events().AddEvent();
+        keyDown(scene.Events(), parent->id, 0);
+        eg::Event* child = scene.Events().AddChildEvent(parent->id);
+        eg::Condition* trigger = scene.Events().AddCondition(child->id);
+        trigger->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+        marker(scene.Events(), child->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "a sub-event trigger once fires once");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 2.0F,
+              "a sub-event trigger once resets while the parent fails");
+    }
+    // Compare two numbers: constants, a dynamic side, NaN under Not.
+    const auto compareFires = [&](const char* left, const char* right,
+                                  const eg::CompareOp op, const bool negated = false,
+                                  const bool wrapNot = false) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        std::uint8_t depth = 0;
+        if (wrapNot) {
+            eg::Condition* group = scene.Events().AddCondition(eventId);
+            group->kind = eg::ConditionKind::Not;
+            depth = 1;
+        }
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = eg::ConditionKind::CompareNumbers;
+        row->value = left;
+        row->secondValue = right;
+        row->compare = op;
+        row->depth = depth;
+        row->negate = negated;
+        marker(scene.Events(), eventId, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F, eg::InputSnapshot{}); // TimeDelta = 1
+        return scene.FindObject(cubeId)->transform.position.y == 1.0F;
+    };
+    Check(compareFires("1 + 2", "3", eg::CompareOp::Equal),
+          "compare numbers: equal constants pass");
+    Check(compareFires("1 + 2", "4", eg::CompareOp::Less),
+          "compare numbers: less passes");
+    Check(!compareFires("1 + 2", "4", eg::CompareOp::Greater),
+          "compare numbers: greater fails");
+    Check(compareFires("TimeDelta + 1", "2", eg::CompareOp::Equal),
+          "compare numbers: a dynamic side evaluates");
+    Check(compareFires("TimeDelta + 1", "2", eg::CompareOp::NotEqual, true),
+          "compare numbers: a negated false comparison passes");
+    Check(compareFires("sqrt(-1)", "0", eg::CompareOp::Equal, false, true) == false,
+          "compare numbers: NaN inside Not does not pass");
+    Check(compareFires("2", "3", eg::CompareOp::Greater, false, true),
+          "compare numbers: Not(false comparison) passes");
+    Check(compareFires("2", "3", eg::CompareOp::Greater, true),
+          "compare numbers: negated false comparison passes at the top level");
 }
 
 void TestInputLatch()
@@ -6142,6 +6335,8 @@ int main()
     TestDeleteObjectRuntime();
     TestConditionTreeModel();
     TestConditionTreeRuntime();
+    TestTriggerOnceAndCompareNumbersModel();
+    TestTriggerOnceAndCompareNumbersRuntime();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

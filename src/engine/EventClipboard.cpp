@@ -46,6 +46,7 @@ std::optional<EventClipboardKind> KindFromName(const std::string& text)
 bool ValidConditionLengths(const Condition& condition, std::string* error)
 {
     if (condition.value.size() > EventSheet::MaxExpressionLength ||
+        condition.secondValue.size() > EventSheet::MaxExpressionLength ||
         condition.text.size() > EventSheet::MaxMaterialTextLength) {
         json::SetError(error, "Event clipboard condition exceeds the field length limit.");
         return false;

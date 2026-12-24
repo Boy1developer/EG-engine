@@ -3,6 +3,7 @@
 #include <eg/engine/MaterialProperties.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <unordered_set>
 #include <utility>
@@ -652,6 +653,7 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             return fail("Event has too many conditions.");
         if (event.actions.size() > EventSheet::MaxActionsPerEvent)
             return fail("Event has too many actions.");
+        std::array<ConditionKind, EventSheet::MaxConditionDepth + 1> ancestorKinds{};
         for (std::size_t row = 0; row < event.conditions.size(); ++row) {
             const Condition& condition = event.conditions[row];
             if (!acceptId(condition.id,
@@ -690,10 +692,22 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             }
             if (IsConditionContainer(condition.kind) && condition.negate)
                 return fail("And, Or and Not conditions cannot be negated.");
+            if (condition.kind == ConditionKind::TriggerOnceWhileTrue) {
+                if (condition.negate)
+                    return fail("Trigger once while true cannot be negated.");
+                for (std::uint8_t level = 0; level < condition.depth; ++level) {
+                    if (ancestorKinds[level] == ConditionKind::Or ||
+                        ancestorKinds[level] == ConditionKind::Not)
+                        return fail("Trigger once while true cannot be inside Or or Not.");
+                }
+            }
+            ancestorKinds[condition.depth] = condition.kind;
             if (condition.mode > ConditionModeLimit(condition.kind))
                 return fail("Event sheet condition has an invalid mode.");
             if (condition.value.size() > EventSheet::MaxExpressionLength)
                 return fail("Event sheet expression exceeds the length limit.");
+            if (condition.secondValue.size() > EventSheet::MaxExpressionLength)
+                return fail("Event sheet second expression exceeds the length limit.");
             const MaterialPropertyInfo* material =
                 MaterialPropertyAt(condition.materialProperty);
             switch (condition.kind) {

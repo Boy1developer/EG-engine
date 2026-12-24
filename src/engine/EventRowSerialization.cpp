@@ -119,6 +119,11 @@ bool ReadCondition(const json::JsonValue& value, Condition& result, std::string*
         json::SetError(error, "Event sheet condition value must be a string.");
         return false;
     }
+    if (json::Find(*object, "secondValue") != nullptr &&
+        !json::ReadString(*object, "secondValue", result.secondValue)) {
+        json::SetError(error, "Event sheet condition second value must be a string.");
+        return false;
+    }
     return true;
 }
 
@@ -284,6 +289,10 @@ void WriteCondition(std::ostream& stream, const Condition& condition)
     if (!condition.value.empty()) {
         stream << ", \"value\": ";
         json::WriteEscaped(stream, condition.value);
+    }
+    if (!condition.secondValue.empty()) {
+        stream << ", \"secondValue\": ";
+        json::WriteEscaped(stream, condition.secondValue);
     }
     if (const MaterialPropertyInfo* material = MaterialPropertyAt(condition.materialProperty))
         stream << ", \"materialProperty\": \"" << material->id << '"';

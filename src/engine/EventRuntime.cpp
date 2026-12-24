@@ -191,6 +191,7 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_randomState = settings.randomSeed;
     m_running = true;
     m_runtimeInstances = 0;
+    m_triggerStates.clear();
     m_requestedCursor = CursorMode::Normal;
     // A new run starts with no hover history and no drag.
     m_hoverFrame = 0xffffffffU;
@@ -209,6 +210,7 @@ void EventRuntime::Stop()
     m_conditionLogged.clear();
     m_pairCache.clear();
     m_edgeStates.clear();
+    m_triggerStates.clear();
     m_promotions.clear();
     m_pendingPromotions.clear();
     m_resetSnapshots.clear();
@@ -382,6 +384,26 @@ void EventRuntime::Compile(Scene& scene)
         CollisionEdgeState state;
         state.condition = static_cast<std::uint32_t>(index);
         m_edgeStates.push_back(state);
+    }
+    // Trigger-once history survives a recompile by row id: a recompiled row
+    // keeps whether (and when) it was last reached.
+    {
+        const std::vector<TriggerOnceState> previous = m_triggerStates;
+        m_triggerStates.clear();
+        for (CompiledCondition& condition : m_sheet.conditions) {
+            if (condition.opcode != ConditionOp::TriggerOnce)
+                continue;
+            TriggerOnceState state;
+            state.rowId = condition.rowId;
+            for (const TriggerOnceState& saved : previous) {
+                if (saved.rowId == condition.rowId) {
+                    state = saved;
+                    break;
+                }
+            }
+            condition.triggerSlot = static_cast<std::uint32_t>(m_triggerStates.size());
+            m_triggerStates.push_back(state);
+        }
     }
     // Unique objects referenced by hover rows; the per-frame hover results
     // are sized here so Tick never allocates.
@@ -1157,6 +1179,22 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             : condition.kind == ConditionKind::Or ? ConditionOp::Or : ConditionOp::Not;
         compiled.negate = false;
         break;
+    case ConditionKind::TriggerOnceWhileTrue:
+        compiled.opcode = ConditionOp::TriggerOnce;
+        break;
+    case ConditionKind::CompareNumbers: {
+        compiled.opcode = ConditionOp::CompareTwoNumbers;
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        if (!AppendExpression(condition.secondValue, scene, compiled.secondValue))
+            return false;
+        compiled.secondConstantValue =
+            m_sheet.values[compiled.secondValue].isConstant;
+        compiled.secondConstant = m_sheet.values[compiled.secondValue].constant;
+        break;
+    }
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1825,6 +1863,34 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
             return ConditionOutcome::Invalid;
         }
         result = tweening;
+        break;
+    }
+    case ConditionOp::TriggerOnce: {
+        // Reached means the evaluator got here: every earlier condition of
+        // the event (and every And ancestor) already passed. A row skipped
+        // by a short-circuit was not reached and keeps its older tick.
+        if (condition.triggerSlot >= m_triggerStates.size())
+            return ConditionOutcome::Invalid;
+        TriggerOnceState& state = m_triggerStates[condition.triggerSlot];
+        const bool reachedLastTick =
+            state.hasReached && state.lastReachedTick + 1 == m_tickCount;
+        result = !reachedLastTick;
+        state.hasReached = true;
+        state.lastReachedTick = m_tickCount;
+        break;
+    }
+    case ConditionOp::CompareTwoNumbers: {
+        const float left = condition.constantValue
+            ? condition.constant
+            : EvaluateValue(condition.value, context);
+        const float right = condition.secondConstantValue
+            ? condition.secondConstant
+            : EvaluateValue(condition.secondValue, context);
+        if (!std::isfinite(left) || !std::isfinite(right)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = CompareValues(left, right, condition.compare);
         break;
     }
     default: return ConditionOutcome::Invalid;
