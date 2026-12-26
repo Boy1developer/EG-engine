@@ -239,11 +239,26 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
             return "A text is not a valid text expression.";
         return {};
     }
-    if (condition.kind == ConditionKind::SceneExists) {
+    if (condition.kind == ConditionKind::SceneExists ||
+        condition.kind == ConditionKind::ScenePreloaded) {
         if (condition.value.empty())
             return "No scene name is given.";
         if (!StringCompiles(condition.value, scene))
             return "The scene name is not a valid text expression.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::ObjectPreloaded) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::SceneLoadingProgress) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return "No scene name or progress value is given.";
+        if (!StringCompiles(condition.value, scene))
+            return "The scene name is not a valid text expression.";
+        if (!Compiles(condition.secondValue))
+            return "The progress value is not a valid expression.";
         return {};
     }
     if (condition.kind != ConditionKind::AnyKeyPressed &&
@@ -263,11 +278,17 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
     if (action.kind == ActionKind::ReturnToPreviousScene)
         return {};
     if (action.kind == ActionKind::ChangeScene ||
-        action.kind == ActionKind::PauseSceneAndStart) {
+        action.kind == ActionKind::PauseSceneAndStart ||
+        action.kind == ActionKind::PreloadScene) {
         if (action.text.empty())
             return "No scene name is given.";
         if (!StringCompiles(action.text, scene))
             return "The scene name is not a valid text expression.";
+        return {};
+    }
+    if (action.kind == ActionKind::PreloadObject) {
+        if (action.objectId == 0)
+            return "No object is selected.";
         return {};
     }
     if (action.objectId == 0 || scene.FindObject(action.objectId) == nullptr)

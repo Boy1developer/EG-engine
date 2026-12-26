@@ -8,6 +8,9 @@ void SceneRuntime::Start(std::string name, Scene scene, const EventRuntimeSettin
 {
     Stop();
     m_settings = settings;
+    m_preloader.Configure(settings.projectRoot,
+                          AssetSceneProvider{settings.sceneProvider.context,
+                                             settings.sceneProvider.load});
     m_stack.reserve(8);
     PushEntry(std::move(name), std::move(scene));
 }
@@ -17,6 +20,7 @@ void SceneRuntime::Stop()
     for (Entry& entry : m_stack)
         entry.runtime.Stop();
     m_stack.clear();
+    m_preloader.Stop();
 }
 
 void SceneRuntime::NotifyResumed()
@@ -48,6 +52,7 @@ bool SceneRuntime::PushEntry(std::string name, Scene&& scene)
     entry.scene = std::move(scene);
     EventRuntimeSettings settings = m_settings;
     settings.sceneName = entry.name;
+    settings.preloader = &m_preloader;
     entry.runtime.Start(entry.scene, settings);
     m_stack.push_back(std::move(entry));
     return true;

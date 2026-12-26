@@ -824,6 +824,7 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 break;
             case ActionKind::ChangeScene:
             case ActionKind::PauseSceneAndStart:
+            case ActionKind::PreloadScene:
                 // The scene name is a string expression, bounded like the
                 // other expressions instead of the shorter material text.
                 if (action.text.size() > EventSheet::MaxExpressionLength)
@@ -833,6 +834,7 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             }
             if (action.kind != ActionKind::ChangeScene &&
                 action.kind != ActionKind::PauseSceneAndStart &&
+                action.kind != ActionKind::PreloadScene &&
                 action.text.size() > EventSheet::MaxMaterialTextLength)
                 return fail("Event sheet material text exceeds the length limit.");
         }

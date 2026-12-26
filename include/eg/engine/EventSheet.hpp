@@ -132,6 +132,10 @@ enum class ConditionKind : std::uint8_t {
     SceneExists,        // value (string expression) names a project scene
     GameJustResumed,    // true for one tick after EventRuntime::NotifyResumed
     SceneJustResumed,   // true for one tick after this scene became active again
+    // Others: preloading (the scene stack's AssetPreloader).
+    ScenePreloaded,        // value (string expression) names the scene
+    ObjectPreloaded,       // the object's file assets are all ready
+    SceneLoadingProgress,  // value: scene name expression, secondValue: progress
     Count,
 };
 
@@ -175,6 +179,9 @@ enum class ActionKind : std::uint8_t {
     ChangeScene,            // replace the current scene with the named one
     PauseSceneAndStart,     // keep the current scene paused under the named one
     ReturnToPreviousScene,  // pop back to the scene below (no-op at the bottom)
+    // Others: preloading.
+    PreloadScene,  // text (string expression) names the scene to read assets for
+    PreloadObject, // objectId = the object whose assets to read
     Count,
 };
 

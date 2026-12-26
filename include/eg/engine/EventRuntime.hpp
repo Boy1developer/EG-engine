@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/AssetPreloader.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/CollisionMesh.hpp>
 #include <eg/engine/Expression.hpp>
@@ -91,6 +92,9 @@ enum class ConditionOp : std::uint8_t {
     SceneExists,
     GameJustResumed,
     SceneJustResumed, // this scene became active again through Pop
+    ScenePreloaded,       // every asset of the named scene is ready
+    ObjectPreloaded,      // every file asset of the object is ready
+    SceneLoadingProgress, // ready/total of the named scene vs second value
     AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
@@ -129,6 +133,8 @@ enum class ActionOp : std::uint8_t {
     ChangeScene,           // replace this scene (applied by the scene stack)
     PauseSceneAndStart,    // push the named scene over this one
     ReturnToPreviousScene, // pop back to the scene below
+    PreloadScene,          // start reading the named scene's assets
+    PreloadObject,         // start reading the object's assets
     Count,
 };
 
@@ -333,6 +339,11 @@ struct EventRuntimeSettings {
     BoundsProvider bounds;
     MeshProvider mesh;
     SceneProvider sceneProvider;
+    // Shared asset preloader for the preload actions/conditions. Owned by
+    // the caller (the scene stack or the host); null disables preloading
+    // (the rows then never pass / do nothing). Its lifetime must outlast
+    // the runtime.
+    AssetPreloader* preloader = nullptr;
     EventLogSink logSink = nullptr;
     void* logContext = nullptr;
     std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;

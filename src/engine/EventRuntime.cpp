@@ -1231,6 +1231,27 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
             return false;
         break;
+    case ConditionKind::ScenePreloaded:
+        compiled.opcode = ConditionOp::ScenePreloaded;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
+            return false;
+        break;
+    case ConditionKind::ObjectPreloaded:
+        compiled.opcode = ConditionOp::ObjectPreloaded;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    case ConditionKind::SceneLoadingProgress:
+        compiled.opcode = ConditionOp::SceneLoadingProgress;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
+            return false;
+        if (!AppendExpression(condition.secondValue, scene, compiled.secondValue))
+            return false;
+        compiled.secondConstantValue =
+            m_sheet.values[compiled.secondValue].isConstant;
+        compiled.secondConstant = m_sheet.values[compiled.secondValue].constant;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1254,13 +1275,16 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
     }
     if (action.kind == ActionKind::ChangeScene ||
         action.kind == ActionKind::PauseSceneAndStart ||
-        action.kind == ActionKind::ReturnToPreviousScene) {
+        action.kind == ActionKind::ReturnToPreviousScene ||
+        action.kind == ActionKind::PreloadScene) {
         // Global actions: they record a switch request the scene stack
         // applies after the tick. The name is a string expression.
         compiled.opcode = action.kind == ActionKind::ChangeScene
             ? ActionOp::ChangeScene
             : action.kind == ActionKind::PauseSceneAndStart
             ? ActionOp::PauseSceneAndStart
+            : action.kind == ActionKind::PreloadScene
+            ? ActionOp::PreloadScene
             : ActionOp::ReturnToPreviousScene;
         if (action.kind != ActionKind::ReturnToPreviousScene) {
             if (!AppendStringExpression(action.text, scene, compiled.stringValue))
@@ -1507,6 +1531,10 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
             return true; // lights are scene places: events never delete them
         compiled.opcode = ActionOp::DeleteObject;
         compiled.mode = action.mode;
+        argumentCount = 0;
+        break;
+    case ActionKind::PreloadObject:
+        compiled.opcode = ActionOp::PreloadObject;
         argumentCount = 0;
         break;
     default: return false;
@@ -2084,6 +2112,38 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
         result = m_stringLeft == m_settings.sceneName;
         for (const std::string& name : m_settings.sceneNames)
             result = result || m_stringLeft == name;
+        break;
+    }
+    case ConditionOp::ScenePreloaded: {
+        if (m_settings.preloader == nullptr || !EvaluateString(condition.stringValue, context, m_stringLeft)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = m_settings.preloader->IsScenePreloaded(m_stringLeft);
+        break;
+    }
+    case ConditionOp::ObjectPreloaded: {
+        if (m_settings.preloader == nullptr ||
+            objectIndex >= context.scene->Objects().size()) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = m_settings.preloader->IsObjectPreloaded(
+            context.scene->Objects()[objectIndex]);
+        break;
+    }
+    case ConditionOp::SceneLoadingProgress: {
+        const float expected = condition.secondConstantValue
+            ? condition.secondConstant
+            : EvaluateValue(condition.secondValue, context);
+        float progress = 0.0F;
+        if (m_settings.preloader == nullptr || !std::isfinite(expected) ||
+            !EvaluateString(condition.stringValue, context, m_stringLeft) ||
+            !m_settings.preloader->SceneProgress(m_stringLeft, progress)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = CompareValues(progress, expected, condition.compare);
         break;
     }
     default: return ConditionOutcome::Invalid;
@@ -2697,6 +2757,18 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         DeleteRuntimeObject(*context.scene, resolvedObject);
         return;
     }
+    if (action.opcode == ActionOp::PreloadScene) {
+        if (m_settings.preloader == nullptr) {
+            ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!EvaluateString(action.stringValue, context, m_sceneNameBuffer)) {
+            ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+            return;
+        }
+        m_settings.preloader->RequestScene(m_sceneNameBuffer);
+        return;
+    }
     if (action.opcode == ActionOp::ChangeScene ||
         action.opcode == ActionOp::PauseSceneAndStart ||
         action.opcode == ActionOp::ReturnToPreviousScene) {
@@ -2742,6 +2814,13 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     const auto invalidate = [&]() { context.derived->Invalidate(resolvedObject); };
 
     switch (action.opcode) {
+    case ActionOp::PreloadObject:
+        if (m_settings.preloader == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        m_settings.preloader->RequestObject(object);
+        return;
     case ActionOp::SetLightColor: {
         // All-or-nothing: every channel must be finite before any write.
         const float red = argument(0);
@@ -3550,6 +3629,10 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     m_resumedPending = false;
     m_sceneResumedThisTick = m_sceneResumedPending;
     m_sceneResumedPending = false;
+    // Install a bounded number of finished preload reads before the sheet
+    // reads their progress this tick.
+    if (m_settings.preloader != nullptr)
+        m_settings.preloader->Pump(kPreloadInstallsPerTick);
     if (m_sheet.events.empty())
         return;
     if (m_debugTrace)

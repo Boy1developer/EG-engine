@@ -1,5 +1,6 @@
 #include <eg/editor/EditorHistory.hpp>
 
+#include <eg/engine/AssetPreloader.hpp>
 #include <eg/engine/AngleMath.hpp>
 #include <eg/engine/CursorLockPolicy.hpp>
 #include <eg/engine/EventCatalog.hpp>
@@ -31,7 +32,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 #include <vector>
 
 namespace {
@@ -327,7 +330,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 20") != std::string::npos,
+    Check(document.find("\"version\": 21") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -343,7 +346,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 20";
+    const std::string version11 = "\"version\": 21";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1657,7 +1660,7 @@ void TestConditionTreeModel()
         Check(eg::SerializeScene(scene, document, &error),
               "a condition tree serializes: " + error);
         Check(document.find("\"depth\": 1") != std::string::npos &&
-                  document.find("\"version\": 20") != std::string::npos,
+                  document.find("\"version\": 21") != std::string::npos,
               "the document stores condition depths at format 16");
         eg::Scene loaded;
         Check(eg::DeserializeScene(document, loaded, &error),
@@ -1673,9 +1676,9 @@ void TestConditionTreeModel()
         for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
              at = legacy.find(depthField2))
             legacy.erase(at, depthField2.size());
-        const std::size_t versionAt = legacy.find("\"version\": 20");
+        const std::size_t versionAt = legacy.find("\"version\": 21");
         Check(versionAt != std::string::npos, "the legacy fixture carries the version");
-        legacy.replace(versionAt, std::string("\"version\": 20").size(), "\"version\": 15");
+        legacy.replace(versionAt, std::string("\"version\": 21").size(), "\"version\": 15");
         eg::Scene legacyScene;
         Check(eg::DeserializeScene(legacy, legacyScene, &error),
               "a pre-tree document still loads: " + error);
@@ -1988,7 +1991,7 @@ void TestTriggerOnceAndCompareNumbersModel()
     std::string document;
     Check(eg::SerializeScene(scene, document, &error), "the new rows serialize: " + error);
     Check(document.find("\"secondValue\": \"3\"") != std::string::npos &&
-              document.find("\"version\": 20") != std::string::npos,
+              document.find("\"version\": 21") != std::string::npos,
           "the document stores the second value at format 17");
     eg::Scene loaded;
     Check(eg::DeserializeScene(document, loaded, &error), "the new rows load: " + error);
@@ -1999,8 +2002,8 @@ void TestTriggerOnceAndCompareNumbersModel()
     const std::size_t at = legacy.find(field);
     Check(at != std::string::npos, "the legacy fixture carries the field");
     legacy.erase(at, field.size());
-    const std::size_t versionAt = legacy.find("\"version\": 20");
-    legacy.replace(versionAt, std::string("\"version\": 20").size(), "\"version\": 16");
+    const std::size_t versionAt = legacy.find("\"version\": 21");
+    legacy.replace(versionAt, std::string("\"version\": 21").size(), "\"version\": 16");
     eg::Scene legacyScene;
     Check(eg::DeserializeScene(legacy, legacyScene, &error),
           "a v16 document still loads: " + error);
@@ -2571,7 +2574,9 @@ void TestSceneStack()
         switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
         setX(sceneA, push->id, cubeA, "7");
         eg::Event* after = sceneA.Events().AddEvent();
-        setX(sceneA, after->id, cubeA, "9");
+        // Add (not Set) so the outcome still shows both halves: the sheet
+        // finished on A (7 + 1), then the resume added 100 on the next tick.
+        addX(sceneA, after->id, cubeA);
 
         eg::Scene sceneB;
         sceneB.AddObject(eg::ObjectType::Cube);
@@ -2589,8 +2594,8 @@ void TestSceneStack()
         Check(stack.Depth() == 1 && stack.ActiveName() == "A",
               "the return waits until the tick ends");
         tick(stack);
-        // 9 (the sheet finished on A) + 100 (resumed) proves both halves.
-        Check(posX(stack.ActiveScene(), cubeA) == 109.0F,
+        // (7 + 1 from the finished sheet) + 100 (resumed) proves both halves.
+        Check(posX(stack.ActiveScene(), cubeA) == 108.0F,
               "the rest of the sheet ran before the switch");
     }
     // Return at the bottom and switches to unknown scenes do nothing; when
@@ -2660,7 +2665,7 @@ void TestSceneStack()
         std::string document;
         std::string error;
         Check(eg::SerializeScene(scene, document, &error), "the switch rows serialize");
-        Check(document.find("\"version\": 20") != std::string::npos,
+        Check(document.find("\"version\": 21") != std::string::npos,
               "scene documents are written at version 20");
         eg::Scene loaded;
         Check(eg::DeserializeScene(document, loaded, &error), "the switch rows load back");
@@ -2674,6 +2679,212 @@ void TestSceneStack()
                   roundTripped.actions[2].kind == eg::ActionKind::ReturnToPreviousScene,
               "every scene switch row survives the document round trip");
     }
+}
+
+void TestPreloader()
+{
+    const auto writeFile = [](const std::filesystem::path& path) {
+        std::ofstream stream(path, std::ios::binary);
+        stream << "test asset bytes";
+        return static_cast<bool>(stream);
+    };
+    const auto pumpUntil = [](eg::AssetPreloader& preloader, const std::function<bool()>& done) {
+        for (int attempt = 0; attempt < 200 && !done(); ++attempt) {
+            preloader.Pump(eg::kPreloadInstallsPerTick);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        preloader.Pump(64);
+    };
+
+    // A temporary project with real files on disk (worker-thread reads).
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg-preload-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root / "assets", ignored);
+
+    eg::Scene sceneB;
+    eg::SceneObject& model = sceneB.AddObject(eg::ObjectType::Model);
+    model.modelPath = "assets/model.fbx";
+    model.material.albedoMap = "assets/albedo.png";
+    eg::SceneObject& missing = sceneB.AddObject(eg::ObjectType::Cube);
+    missing.material.normalMap = "assets/missing.png";
+    eg::SceneObject& plain = sceneB.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t plainId = plain.id;
+
+    struct ProviderContext {
+        eg::Scene scene;
+        int loads = 0;
+    };
+    ProviderContext provider{sceneB, 0};
+    const auto loadScene = [](void* context, const std::string& name, eg::Scene& outScene) {
+        auto& self = *static_cast<ProviderContext*>(context);
+        ++self.loads;
+        if (name != "B")
+            return false;
+        outScene = self.scene;
+        return true;
+    };
+
+    {
+        // Asset collection: model + textures, deduplicated, missing kept.
+        const std::vector<std::string> assets = eg::CollectObjectAssets(model);
+        Check(assets.size() == 2 && assets[0] == "assets/model.fbx" &&
+                  assets[1] == "assets/albedo.png",
+              "object assets collect the model and its textures");
+        Check(eg::CollectObjectAssets(plain).empty(),
+              "an object without files has no assets");
+    }
+    {
+        eg::AssetPreloader preloader;
+        preloader.Configure(root, {&provider, loadScene});
+        float progress = -1.0F;
+        Check(preloader.SceneProgress("B", progress) && progress == 0.0F,
+              "progress starts at zero");
+        Check(!preloader.IsScenePreloaded("B"), "nothing is preloaded yet");
+        Check(preloader.IsObjectPreloaded(plain), "a fileless object is always ready");
+        preloader.RequestScene("B");
+        preloader.RequestScene("B"); // duplicate request is a no-op
+        Check(preloader.TrackedAssetCount() == 3, "duplicate requests do not requeue paths");
+        Check(writeFile(root / "assets/model.fbx"), "the model fixture writes");
+        Check(writeFile(root / "assets/albedo.png"), "the texture fixture writes");
+        // The missing file fails: progress caps below 1 and never reaches it.
+        pumpUntil(preloader, [&]() { return preloader.TrackedAssetCount() == 3; });
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            preloader.Pump(eg::kPreloadInstallsPerTick);
+            if (preloader.SceneProgress("B", progress) && progress >= 2.0F / 3.0F)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        float after = 0.0F;
+        Check(preloader.SceneProgress("B", after) && after == 2.0F / 3.0F,
+              "a missing file keeps progress below one");
+        Check(!preloader.IsScenePreloaded("B"), "a scene with a failed asset is not preloaded");
+        Check(preloader.IsObjectPreloaded(model), "the model object became ready");
+        Check(!preloader.IsObjectPreloaded(missing), "the missing-texture object is not ready");
+        float unknown = 0.0F;
+        Check(!preloader.SceneProgress("Nowhere", unknown),
+              "an unknown scene has no progress");
+        Check(!preloader.IsScenePreloaded("Nowhere"),
+              "an unknown scene is never preloaded");
+        preloader.Stop();
+        Check(!preloader.IsWorkerRunning(), "Stop joins the worker");
+        // Writing the missing file now must stay unread (cancelled): Stop
+        // already dropped the queue, readiness does not change afterwards.
+        Check(writeFile(root / "assets/missing.png"), "the late fixture writes");
+        Check(!preloader.IsObjectPreloaded(missing), "a cancelled read stays unready");
+        (void)plainId;
+    }
+    {
+        // Runtime wiring: PreloadScene/Object actions and the three
+        // conditions on a live tick loop.
+        eg::Scene sceneA;
+        const std::uint64_t cubeId = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* preload = sceneA.Events().AddEvent();
+        eg::Action* preloadScene = sceneA.Events().AddAction(preload->id);
+        preloadScene->kind = eg::ActionKind::PreloadScene;
+        preloadScene->text = "\"B\"";
+        eg::Event* ready = sceneA.Events().AddEvent();
+        eg::Condition* readyRow = sceneA.Events().AddCondition(ready->id);
+        readyRow->kind = eg::ConditionKind::ScenePreloaded;
+        readyRow->value = "\"B\"";
+        eg::Event* half = sceneA.Events().AddEvent();
+        eg::Condition* halfRow = sceneA.Events().AddCondition(half->id);
+        halfRow->kind = eg::ConditionKind::SceneLoadingProgress;
+        halfRow->value = "\"B\"";
+        halfRow->secondValue = "2 / 3";
+        halfRow->compare = eg::CompareOp::GreaterEqual;
+        eg::Action* mark = sceneA.Events().AddAction(half->id);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionX;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"1"};
+        eg::Event* numbers = sceneA.Events().AddEvent();
+        eg::Condition* numRow = sceneA.Events().AddCondition(numbers->id);
+        numRow->kind = eg::ConditionKind::SceneLoadingProgress;
+        numRow->value = "\"B\"";
+        numRow->secondValue = "1";
+        numRow->compare = eg::CompareOp::Equal;
+
+        eg::AssetPreloader preloader;
+        preloader.Configure(root, {&provider, loadScene});
+        eg::EventRuntimeSettings settings;
+        settings.projectRoot = root;
+        settings.preloader = &preloader;
+        settings.sceneProvider = {&provider, loadScene};
+        settings.sceneNames = {"A", "B"};
+        eg::EventRuntime runtime;
+        runtime.Start(sceneA, settings);
+        Check(runtime.DroppedRowCount() == 0, "the preload rows compile");
+        float lastProgress = 0.0F;
+        bool monotonic = true;
+        for (int tickIndex = 0; tickIndex < 300; ++tickIndex) {
+            runtime.Tick(sceneA, 1.0F / 60.0F, eg::InputSnapshot{});
+            float now = 0.0F;
+            if (preloader.SceneProgress("B", now)) {
+                monotonic = monotonic && now >= lastProgress;
+                lastProgress = now;
+            }
+            if (sceneA.FindObject(cubeId)->transform.position.x == 1.0F)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(monotonic, "loading progress never goes backwards");
+        Check(sceneA.FindObject(cubeId)->transform.position.x == 1.0F,
+              "progress reaches two thirds and the row fires");
+        Check(lastProgress == 2.0F / 3.0F, "progress stalls at the missing asset");
+        Check(!preloader.IsScenePreloaded("B"), "the scene never completes");
+        preloader.Stop();
+        Check(!preloader.IsWorkerRunning(), "Stop cancels the worker during Play");
+        runtime.Stop();
+    }
+    {
+        // The new kinds round trip (catalog + validation + document v21).
+        for (const eg::ConditionKind kind : {eg::ConditionKind::ScenePreloaded,
+                                             eg::ConditionKind::ObjectPreloaded,
+                                             eg::ConditionKind::SceneLoadingProgress}) {
+            Check(!eg::ToString(kind).empty() &&
+                      eg::ConditionKindFromString(eg::ToString(kind)) == kind,
+                  "the preload condition kinds round trip through their stable names");
+        }
+        for (const eg::ActionKind kind : {eg::ActionKind::PreloadScene,
+                                          eg::ActionKind::PreloadObject}) {
+            Check(!eg::ToString(kind).empty() &&
+                      eg::ActionKindFromString(eg::ToString(kind)) == kind,
+                  "the preload action kinds round trip through their stable names");
+        }
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* objectRow = scene.Events().AddCondition(event->id);
+        objectRow->kind = eg::ConditionKind::ObjectPreloaded;
+        objectRow->objectId = cubeId;
+        eg::Condition* sceneRow = scene.Events().AddCondition(event->id);
+        sceneRow->kind = eg::ConditionKind::ScenePreloaded;
+        sceneRow->value = "\"B\"";
+        eg::Action* preloadScene = scene.Events().AddAction(event->id);
+        preloadScene->kind = eg::ActionKind::PreloadScene;
+        preloadScene->text = "\"B\"";
+        eg::Action* preloadObject = scene.Events().AddAction(event->id);
+        preloadObject->kind = eg::ActionKind::PreloadObject;
+        preloadObject->objectId = cubeId;
+        Check(eg::ValidateEventSheet(scene.Events()), "the preload rows validate");
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "the preload rows serialize");
+        Check(document.find("\"version\": 21") != std::string::npos,
+              "scene documents are written at version 21");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "the preload rows load back");
+        const eg::Event& roundTripped = loaded.Events().events.front();
+        Check(roundTripped.conditions.size() == 2 &&
+                  roundTripped.actions.size() == 2 &&
+                  roundTripped.actions[0].kind == eg::ActionKind::PreloadScene &&
+                  roundTripped.actions[0].text == "\"B\"",
+              "every preload row survives the document round trip");
+    }
+    std::filesystem::remove_all(root, ignored);
 }
 
 void TestInputLatch()
@@ -6859,6 +7070,7 @@ int main()
     TestStringComparison();
     TestBasicSceneConditions();
     TestSceneStack();
+    TestPreloader();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

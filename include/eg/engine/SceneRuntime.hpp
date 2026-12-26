@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/AssetPreloader.hpp>
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Scene.hpp>
 
@@ -64,6 +65,10 @@ public:
         static const std::string kEmpty;
         return m_stack.empty() ? kEmpty : m_stack.back().name;
     }
+    // The stack-owned preloader every entry's runtime shares (configured
+    // from the Start settings' project root and scene provider).
+    AssetPreloader& Preloader() { return m_preloader; }
+    const AssetPreloader& Preloader() const { return m_preloader; }
 
 private:
     struct Entry {
@@ -80,6 +85,7 @@ private:
 
     std::vector<Entry> m_stack;
     EventRuntimeSettings m_settings;
+    AssetPreloader m_preloader;
     SwitchSink m_switchSink = nullptr;
     void* m_switchContext = nullptr;
 };

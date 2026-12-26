@@ -1655,6 +1655,28 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
                     return Confirm(scene);
                 }
             }
+            if (MatchesSearch("Preload scene", m_search)) {
+                ImGui::PushID(9105);
+                const bool clicked = IconSelectable(EventIcon::Object, "Preload scene");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::PreloadScene;
+                    m_actionKind = ActionKind::PreloadScene;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
+            if (MatchesSearch("Preload an object", m_search)) {
+                ImGui::PushID(9106);
+                const bool clicked = IconSelectable(EventIcon::Object, "Preload an object");
+                ImGui::PopID();
+                if (clicked) {
+                    m_actionDraft = Action{};
+                    m_actionDraft.kind = ActionKind::PreloadObject;
+                    m_actionKind = ActionKind::PreloadObject;
+                    OpenParameters(Page::GlobalItems);
+                }
+            }
             ImGui::TreePop();
         }
         return std::nullopt;
@@ -1774,6 +1796,9 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
             othersItem("Does scene exist", ConditionKind::SceneExists, true);
             othersItem("Game has just resumed", ConditionKind::GameJustResumed, false);
             othersItem("Scene has just resumed", ConditionKind::SceneJustResumed, false);
+            othersItem("Scene is preloaded", ConditionKind::ScenePreloaded, true);
+            othersItem("Object is preloaded", ConditionKind::ObjectPreloaded, true);
+            othersItem("Scene loading progress", ConditionKind::SceneLoadingProgress, true);
             ImGui::TreePop();
         }
         ImGui::TreePop();
@@ -1942,18 +1967,26 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
             return StringExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
                 StringExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
         case ConditionKind::SceneExists:
+        case ConditionKind::ScenePreloaded:
             return StringExpressionCheck(m_conditionDraft.value, scene).error.empty();
+        case ConditionKind::ObjectPreloaded:
+            return m_conditionDraft.objectId != 0;
+        case ConditionKind::SceneLoadingProgress:
+            return StringExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
+                ExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
         default: return false;
         }
     }
     const bool needsObject = m_actionDraft.kind != ActionKind::SetCursorMode &&
         m_actionDraft.kind != ActionKind::ChangeScene &&
         m_actionDraft.kind != ActionKind::PauseSceneAndStart &&
-        m_actionDraft.kind != ActionKind::ReturnToPreviousScene;
+        m_actionDraft.kind != ActionKind::ReturnToPreviousScene &&
+        m_actionDraft.kind != ActionKind::PreloadScene;
     if (needsObject && m_actionDraft.objectId == 0)
         return false;
     if ((m_actionDraft.kind == ActionKind::ChangeScene ||
-         m_actionDraft.kind == ActionKind::PauseSceneAndStart) &&
+         m_actionDraft.kind == ActionKind::PauseSceneAndStart ||
+         m_actionDraft.kind == ActionKind::PreloadScene) &&
         !StringExpressionCheck(m_actionDraft.text, scene).error.empty())
         return false;
     if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
@@ -2008,18 +2041,21 @@ bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
         // converter would mangle the quoted literals around them. Their
         // ToString(...) numbers resolve names again at Play compile time.
         const bool stringKind = m_conditionDraft.kind == ConditionKind::CompareStrings ||
-            m_conditionDraft.kind == ConditionKind::SceneExists;
+            m_conditionDraft.kind == ConditionKind::SceneExists ||
+            m_conditionDraft.kind == ConditionKind::ScenePreloaded ||
+            m_conditionDraft.kind == ConditionKind::SceneLoadingProgress;
         if (!stringKind) {
             std::string stored;
             if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
                 return false;
             m_conditionDraft.value = std::move(stored);
-            if (m_conditionDraft.kind == ConditionKind::CompareNumbers) {
-                std::string storedSecond;
-                if (!ToStorageForm(m_conditionDraft.secondValue, scene, storedSecond, &error))
-                    return false;
-                m_conditionDraft.secondValue = std::move(storedSecond);
-            }
+        }
+        if (m_conditionDraft.kind == ConditionKind::CompareNumbers ||
+            m_conditionDraft.kind == ConditionKind::SceneLoadingProgress) {
+            std::string storedSecond;
+            if (!ToStorageForm(m_conditionDraft.secondValue, scene, storedSecond, &error))
+                return false;
+            m_conditionDraft.secondValue = std::move(storedSecond);
         }
         for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, m_conditionDraft)) {
             if (diagnostic.severity == RowDiagnosticSeverity::Error) {
@@ -2296,6 +2332,31 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         } else if (draft.kind == ConditionKind::SceneExists) {
             StringExpressionField(scene, "Scene name or text expression", draft.value);
             ImGui::TextDisabled("For example \"Level 2\" or SceneName() + \" copy\".");
+        } else if (draft.kind == ConditionKind::ScenePreloaded) {
+            StringExpressionField(scene, "Scene name or text expression", draft.value);
+            ImGui::TextDisabled(
+                "True when every asset file of the scene has been read.\n"
+                "Pair it with a Preload scene action.");
+        } else if (draft.kind == ConditionKind::ObjectPreloaded) {
+            ImGui::TextUnformatted("Object");
+            ObjectCombo("##preloadedObject", scene, draft.objectId);
+            ImGui::TextDisabled(
+                "True when the object's model and texture files have been read.\n"
+                "An object without file assets is always ready.");
+        } else if (draft.kind == ConditionKind::SceneLoadingProgress) {
+            ImGui::TextUnformatted("Sign of the test");
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##progressCompare", CompareLabel(draft.compare).c_str())) {
+                for (std::size_t index = 0; index < static_cast<std::size_t>(CompareOp::Count);
+                     ++index) {
+                    const auto op = static_cast<CompareOp>(index);
+                    if (ImGui::Selectable(CompareLabel(op).c_str(), draft.compare == op))
+                        draft.compare = op;
+                }
+                ImGui::EndCombo();
+            }
+            StringExpressionField(scene, "Scene name or text expression", draft.value);
+            ExpressionField(scene, "Progress to compare (0 to 1)", draft.secondValue, overlay);
         } else if (draft.kind == ConditionKind::And || draft.kind == ConditionKind::Or ||
                    draft.kind == ConditionKind::Not) {
             ImGui::TextDisabled(
@@ -2351,6 +2412,18 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             ImGui::TextDisabled(
                 "Returns to the scene below this one in the stack.\n"
                 "Does nothing when there is none.");
+        }
+        if (draft.kind == ActionKind::PreloadScene) {
+            ImGui::TextUnformatted("Scene name");
+            StringExpressionField(scene, "Scene name or text expression", draft.text);
+            ImGui::TextDisabled(
+                "Reads the scene's asset files in the background.\n"
+                "Pair it with Scene is preloaded or Scene loading progress.");
+        }
+        if (draft.kind == ActionKind::PreloadObject) {
+            ImGui::TextUnformatted("Object to preload");
+            ObjectCombo("##preloadObject", scene, draft.objectId, true);
+            ImGui::TextDisabled("Reads the object's model and texture files in the background.");
         }
         if (draft.kind == ActionKind::SetCursorMode) {
             ImGui::TextUnformatted("Cursor mode");
