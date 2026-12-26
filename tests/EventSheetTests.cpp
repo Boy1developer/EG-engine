@@ -2594,8 +2594,9 @@ void TestSceneStack()
         Check(stack.Depth() == 1 && stack.ActiveName() == "A",
               "the return waits until the tick ends");
         tick(stack);
-        // (7 + 1 from the finished sheet) + 100 (resumed) proves both halves.
-        Check(posX(stack.ActiveScene(), cubeA) == 108.0F,
+        // (7 + 1 from the finished sheet) + 100 (resumed) + 1 (the closing
+        // row runs again after the resume row) proves both halves.
+        Check(posX(stack.ActiveScene(), cubeA) == 109.0F,
               "the rest of the sheet ran before the switch");
     }
     // Return at the bottom and switches to unknown scenes do nothing; when

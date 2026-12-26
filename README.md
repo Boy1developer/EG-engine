@@ -243,6 +243,32 @@ document and runs in Play mode only; it is read-only while playing. Use the
 | **Material** | Any PBR property | Set (instant), tween, reset |
 | **Light** | Is on, casts shadows, shadow quality | Set color, on/off/toggle, shadows on/off/toggle, shadow quality |
 | **Cursor** | Cursor is locked | Set cursor mode |
+| **Others** | And, Or, Not (nested groups), Trigger once while true, Compare two numbers, Compare two strings, beginning of scene, scene exists, game/scene just resumed, scene/object preloaded, scene loading progress | Create an object, delete an object or its instances, change scene, pause scene and start another, return to previous scene, preload scene/object |
+
+### Conditions and control flow
+
+Conditions nest inside **And** / **Or** / **Not** groups (the group's own
+**+ Add condition** button adds rows inside it; nesting is up to 8 levels).
+Evaluation is three-state: a missing object or an undefined value is *invalid*,
+which is false even under Not, and an empty group never passes. **Trigger once
+while true** fires only on the tick the row is reached while it was not reached
+on the previous tick (put it last). Text comparisons use small text
+expressions: `"literal"`, `SceneName()`, `ToString(number)`, joined with `+`
+(`=` and `!=` only).
+
+**Create an object** makes a runtime copy at a position; following rows in the
+same event then target the new instance. **Delete an object** removes that
+instance (or, in the all-instances mode, every runtime copy of the source).
+Lights are never created or deleted by events.
+
+**Scene switching:** `Change scene` replaces the current scene, `Pause scene
+and start scene` pushes another scene over the paused one (its state is kept),
+and `Return to previous scene` pops back (doing nothing at the bottom of the
+stack). Switches apply after the current tick finishes, and switching to a
+scene that does not exist does nothing. `Preload scene` / `Preload an object`
+read asset files on a background thread; `Scene is preloaded`, `Object is
+preloaded` and `Scene loading progress` (0 to 1) report readiness — a missing
+file keeps progress below 1.
 
 ### Expressions
 
@@ -497,7 +523,7 @@ CI runs every binary on each push to `main`, on Windows and Linux.
 | Renderer guard | Renderer backend naming |
 | Platform tests | GLFW window/input layer: window creation, native handles, clipboard, cursor modes, backend availability |
 | Vulkan tests *(Linux)* | Real Diligent Vulkan device and swap chain, scene rendering with shadows, offscreen render targets and resize, shadow pixel probe |
-| Event tests | Event sheet data model (sub-event hierarchy and subtree operations), expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick, parent gating), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection, event clipboard (copy/paste/duplicate, hostile input), drop math |
+| Event tests | Event sheet data model (sub-event hierarchy and subtree operations, Others conditions including nested And/Or/Not, trigger once, number/string comparisons, basic scene conditions, the scene stack and asset preloading), expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick, parent gating), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection, event clipboard (copy/paste/duplicate, hostile input), drop math |
 | Material property tests | PBR registry, allocation-free binding keys, binding LRU |
 | Angle tests | Shared rotation math: wrapping, Euler extraction, look-at, azimuth, elevation |
 | Math safety tests | Strict numeric kernel, value-range analysis, invalid-condition and invalid-write semantics, fuzz and soak pass |
@@ -582,7 +608,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
-- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including sub-events, copy/paste and drag & drop, full PBR material control from events and mouse input (conditions, picking, expressions)
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including sub-events, copy/paste and drag & drop, full PBR material control from events and mouse input (conditions, picking, expressions), create/delete runtime instances, nested And/Or/Not and trigger-once conditions, scene switching with a stack, and background asset preloading
 - [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe) with pixel probes
 
 **Next**
