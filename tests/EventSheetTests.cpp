@@ -2708,8 +2708,10 @@ void TestPreloader()
     eg::SceneObject& model = sceneB.AddObject(eg::ObjectType::Model);
     model.modelPath = "assets/model.fbx";
     model.material.albedoMap = "assets/albedo.png";
+    const std::uint64_t modelId = model.id;
     eg::SceneObject& missing = sceneB.AddObject(eg::ObjectType::Cube);
     missing.material.normalMap = "assets/missing.png";
+    const std::uint64_t missingId = missing.id;
     eg::SceneObject& plain = sceneB.AddObject(eg::ObjectType::Cube);
     const std::uint64_t plainId = plain.id;
 
@@ -2729,7 +2731,9 @@ void TestPreloader()
 
     {
         // Asset collection: model + textures, deduplicated, missing kept.
-        const std::vector<std::string> assets = eg::CollectObjectAssets(model);
+        // (Re-read by id: adding later objects may reallocate the list.)
+        const std::vector<std::string> assets =
+            eg::CollectObjectAssets(*sceneB.FindObject(modelId));
         Check(assets.size() == 2 && assets[0] == "assets/model.fbx" &&
                   assets[1] == "assets/albedo.png",
               "object assets collect the model and its textures");
@@ -2743,7 +2747,8 @@ void TestPreloader()
         Check(preloader.SceneProgress("B", progress) && progress == 0.0F,
               "progress starts at zero");
         Check(!preloader.IsScenePreloaded("B"), "nothing is preloaded yet");
-        Check(preloader.IsObjectPreloaded(plain), "a fileless object is always ready");
+        Check(preloader.IsObjectPreloaded(*sceneB.FindObject(plainId)),
+              "a fileless object is always ready");
         preloader.RequestScene("B");
         preloader.RequestScene("B"); // duplicate request is a no-op
         Check(preloader.TrackedAssetCount() == 3, "duplicate requests do not requeue paths");
@@ -2761,8 +2766,10 @@ void TestPreloader()
         Check(preloader.SceneProgress("B", after) && after == 2.0F / 3.0F,
               "a missing file keeps progress below one");
         Check(!preloader.IsScenePreloaded("B"), "a scene with a failed asset is not preloaded");
-        Check(preloader.IsObjectPreloaded(model), "the model object became ready");
-        Check(!preloader.IsObjectPreloaded(missing), "the missing-texture object is not ready");
+        Check(preloader.IsObjectPreloaded(*sceneB.FindObject(modelId)),
+              "the model object became ready");
+        Check(!preloader.IsObjectPreloaded(*sceneB.FindObject(missingId)),
+              "the missing-texture object is not ready");
         float unknown = 0.0F;
         Check(!preloader.SceneProgress("Nowhere", unknown),
               "an unknown scene has no progress");
@@ -2773,7 +2780,8 @@ void TestPreloader()
         // Writing the missing file now must stay unread (cancelled): Stop
         // already dropped the queue, readiness does not change afterwards.
         Check(writeFile(root / "assets/missing.png"), "the late fixture writes");
-        Check(!preloader.IsObjectPreloaded(missing), "a cancelled read stays unready");
+        Check(!preloader.IsObjectPreloaded(*sceneB.FindObject(missingId)),
+              "a cancelled read stays unready");
         (void)plainId;
     }
     {
