@@ -99,6 +99,11 @@ private:
         return runtime != nullptr && runtime->Sheet().usesMouse();
     }
     void NotePlaySceneStarted(eg::render::IRenderer& renderer);
+    // This frame's world ray through the mouse (center when locked), using
+    // the current viewport size; called before the Play tick and again
+    // after the viewport is drawn so picking never uses a stale ray.
+    void ComputePlayRay(SceneViewportRenderer& viewport, const ImVec2& viewportMin,
+                        const ImVec2& viewportSize);
     static bool LoadPlayScene(void* context, const std::string& name, Scene& outScene);
     static void PlaySceneSwitch(void* context, SceneRuntime& runtime);
     void DrawObjectList(Scene& scene);
@@ -237,6 +242,8 @@ private:
     bool m_playRayValid = false;
     float m_playRayOrigin[3]{};
     float m_playRayDirection[3]{};
+    // Whether this frame's ray was already computed from the current size.
+    bool m_playRayComputedThisFrame = false;
     // An image picked for the event picker's texture field, waiting for the
     // next Events draw to be handed over.
     std::optional<std::string> m_pendingEventTexturePath;

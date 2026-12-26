@@ -1393,6 +1393,7 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     DrawSceneToolbar(scene, renderer);
     DrawUnsavedChangesPrompt();
     const ImGuiIO& inputIo = ImGui::GetIO();
+    m_playRayComputedThisFrame = false;
     // Regaining focus counts as a resume for the event sheets (one tick).
     if (!m_appFocused && !inputIo.AppFocusLost && m_runtimeSession.IsPlaying())
         m_sceneRuntime.NotifyResumed();
@@ -1403,6 +1404,37 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
         !m_runtimeSession.IsPaused() && !inputIo.WantTextInput && !inputIo.AppFocusLost &&
         !anyPopupOpen;
     if (samplingInput) {
+        // The hover conditions need this frame's ray: compute it now (with
+        // the size drawn so far) so the first tick of the frame already
+        // picks. In Events view the viewport is not drawn, so the last
+        // drawn size/position is all there is.
+        if (!m_playRayComputedThisFrame && m_playViewportWidth > 1.0F &&
+            m_playViewportHeight > 1.0F && PlayRuntime() != nullptr &&
+            (PlayRuntime()->Sheet().mouse.objectPick ||
+             PlayRuntime()->Sheet().mouse.ground)) {
+            Vec3 rayOrigin{};
+            Vec3 rayDirection{};
+            const float rayScreenX = m_cursorLockDecision.lockedByGame
+                ? m_playViewportX + m_playViewportWidth * 0.5F
+                : inputIo.MousePos.x;
+            const float rayScreenY = m_cursorLockDecision.lockedByGame
+                ? m_playViewportY + m_playViewportHeight * 0.5F
+                : inputIo.MousePos.y;
+            if (viewport.MakeRay(rayScreenX, rayScreenY, m_playViewportX, m_playViewportY,
+                                 m_playViewportWidth, m_playViewportHeight, rayOrigin,
+                                 rayDirection)) {
+                m_playRayOrigin[0] = rayOrigin.x;
+                m_playRayOrigin[1] = rayOrigin.y;
+                m_playRayOrigin[2] = rayOrigin.z;
+                m_playRayDirection[0] = rayDirection.x;
+                m_playRayDirection[1] = rayDirection.y;
+                m_playRayDirection[2] = rayDirection.z;
+                m_playRayValid = true;
+                m_playRayComputedThisFrame = true;
+            } else {
+                m_playRayValid = false;
+            }
+        }
         InputSnapshot frameInput = eg::editor::SampleKeyboard();
         if (inputIo.KeyAlt) {
             // Alt hands the mouse back to the editor: the events see none of
@@ -1419,8 +1451,6 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
             mouseContext.viewportHeight = m_playViewportHeight;
             mouseContext.captureAllowed = m_playMouseToEvents &&
                 PlayUsesMouse() && m_playViewportHovered &&
-                !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
-                !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
             mouseContext.locked = m_cursorLockDecision.lockedByGame;
             mouseContext.rayFromCenter = m_cursorLockDecision.lockedByGame;
             mouseContext.rayValid = m_playRayValid;
@@ -2928,8 +2958,9 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         }
 
         viewport.UpdateCameraState(m_camera, size.x, size.y);
-        // Remember the rectangle and the ray for the event sampling above
-        // (it runs before the viewport is drawn, so it uses last frame's).
+        // Remember the rectangle and the ray for the next frame's early
+        // sampling (the tick sampling above runs before the viewport is
+        // drawn, so it uses this frame's size with last frame's camera).
         m_playViewportX = viewportPosition.x;
         m_playViewportY = viewportPosition.y;
         m_playViewportWidth = size.x;
@@ -2955,6 +2986,7 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         m_playRayDirection[0] = playRayDirection.x;
         m_playRayDirection[1] = playRayDirection.y;
         m_playRayDirection[2] = playRayDirection.z;
+        m_playRayComputedThisFrame = true;
         renderer.ResizeViewport(static_cast<std::uint32_t>(size.x),
                                 static_cast<std::uint32_t>(size.y));
         renderer.SetAssetBasePath(AssetBaseDirectory());

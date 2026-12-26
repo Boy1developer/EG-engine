@@ -4204,6 +4204,44 @@ void TestMousePicking()
               "eight ticks of one frame run one pick");
     }
     {
+        // One frame snapshot across many ticks: the hover is picked once
+        // per frame (frame counter) and every tick of the frame sees it,
+        // including the ones after the latch consumed the press edge. A
+        // click fires on the press tick (hover + edge together).
+        eg::Scene scene;
+        std::uint64_t nearId = 0;
+        std::uint64_t farId = 0;
+        makePairScene(scene, 0, nearId, farId);
+        const EventFixture click = AddEventFixture(scene);
+        click.condition->kind = eg::ConditionKind::ObjectClicked;
+        click.condition->objectId = nearId;
+        click.condition->button = eg::MouseButton::Left;
+        click.action->kind = eg::ActionKind::ObjectNumber;
+        click.action->objectId = nearId;
+        click.action->property = eg::ObjectProperty::PositionX;
+        click.action->modify = eg::ModifyOp::Add;
+        click.action->args = {"10"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 11;
+        input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        for (int tick = 0; tick < 3; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 3.0F),
+              "every tick of the frame sees the hover");
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 30.0F),
+              "a click fires once per press");
+        input.mouse.frame = 12; // next frame: button still held, no new edge
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 4.0F),
+              "the next frame picks again");
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 30.0F),
+              "a held button does not re-click");
+    }
+    {
         // A sheet without mouse rows does no picking.
         eg::Scene scene;
         const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
