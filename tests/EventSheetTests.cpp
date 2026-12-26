@@ -2786,7 +2786,18 @@ void TestPreloader()
     }
     {
         // Runtime wiring: PreloadScene/Object actions and the three
-        // conditions on a live tick loop.
+        // conditions on a live tick loop. Uses its own scene whose missing
+        // texture is never written (the standalone block above writes its
+        // missing file late on purpose, which would unblock this one).
+        eg::Scene sceneC;
+        {
+            eg::SceneObject& modelC = sceneC.AddObject(eg::ObjectType::Model);
+            modelC.modelPath = "assets/model.fbx";
+            modelC.material.albedoMap = "assets/albedo.png";
+            eg::SceneObject& missingC = sceneC.AddObject(eg::ObjectType::Cube);
+            missingC.material.normalMap = "assets/absent.png"; // never written
+        }
+        ProviderContext providerC{sceneC, 0};
         eg::Scene sceneA;
         const std::uint64_t cubeId = sceneA.AddObject(eg::ObjectType::Cube).id;
         eg::Event* preload = sceneA.Events().AddEvent();
@@ -2817,11 +2828,11 @@ void TestPreloader()
         numRow->compare = eg::CompareOp::Equal;
 
         eg::AssetPreloader preloader;
-        preloader.Configure(root, {&provider, loadScene});
+        preloader.Configure(root, {&providerC, loadScene});
         eg::EventRuntimeSettings settings;
         settings.projectRoot = root;
         settings.preloader = &preloader;
-        settings.sceneProvider = {&provider, loadScene};
+        settings.sceneProvider = {&providerC, loadScene};
         settings.sceneNames = {"A", "B"};
         eg::EventRuntime runtime;
         runtime.Start(sceneA, settings);
