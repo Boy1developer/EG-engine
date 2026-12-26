@@ -1767,11 +1767,12 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
         };
         for (const auto& item : items)
             mouseItem(item.label, item.kind);
-        if (ImGui::TreeNodeEx("Objects", ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (const auto& item : objectItems)
-                mouseItem(item.label, item.kind);
-            ImGui::TreePop();
-        }
+        ImGui::TreePop();
+    }
+    IconItem(EventIcon::Object);
+    if (ImGui::TreeNodeEx("Objects", ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (const auto& item : objectItems)
+            mouseItem(item.label, item.kind);
         ImGui::TreePop();
     }
     IconItem(EventIcon::Object);
