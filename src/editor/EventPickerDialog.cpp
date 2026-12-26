@@ -1596,86 +1596,97 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
         }
         IconItem(EventIcon::Object);
         if (ImGui::TreeNodeEx("Others", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (MatchesSearch("Create an object", m_search)) {
-                ImGui::PushID(9100);
-                const bool clicked = IconSelectable(EventIcon::Object, "Create an object");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::CreateObject;
-                    m_actionKind = ActionKind::CreateObject;
-                    m_actionDraft.args.assign(ActionArgumentCount(ActionKind::CreateObject),
-                                              std::string{});
-                    OpenParameters(Page::GlobalItems);
+            if (ImGui::TreeNodeEx("Object creation", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (MatchesSearch("Create an object", m_search)) {
+                    ImGui::PushID(9100);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Create an object");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::CreateObject;
+                        m_actionKind = ActionKind::CreateObject;
+                        m_actionDraft.args.assign(
+                            ActionArgumentCount(ActionKind::CreateObject), std::string{});
+                        OpenParameters(Page::GlobalItems);
+                    }
                 }
+                if (MatchesSearch("Delete an object", m_search)) {
+                    ImGui::PushID(9101);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Delete an object");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::DeleteObject;
+                        m_actionKind = ActionKind::DeleteObject;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                if (MatchesSearch("Preload an object", m_search)) {
+                    ImGui::PushID(9106);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Preload an object");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::PreloadObject;
+                        m_actionKind = ActionKind::PreloadObject;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                ImGui::TreePop();
             }
-            if (MatchesSearch("Delete an object", m_search)) {
-                ImGui::PushID(9101);
-                const bool clicked = IconSelectable(EventIcon::Object, "Delete an object");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::DeleteObject;
-                    m_actionKind = ActionKind::DeleteObject;
-                    OpenParameters(Page::GlobalItems);
+            if (ImGui::TreeNodeEx("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (MatchesSearch("Change scene", m_search)) {
+                    ImGui::PushID(9102);
+                    const bool clicked = IconSelectable(EventIcon::Object, "Change scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::ChangeScene;
+                        m_actionKind = ActionKind::ChangeScene;
+                        OpenParameters(Page::GlobalItems);
+                    }
                 }
-            }
-            if (MatchesSearch("Change scene", m_search)) {
-                ImGui::PushID(9102);
-                const bool clicked = IconSelectable(EventIcon::Object, "Change scene");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::ChangeScene;
-                    m_actionKind = ActionKind::ChangeScene;
-                    OpenParameters(Page::GlobalItems);
+                if (MatchesSearch("Pause scene and start scene", m_search)) {
+                    ImGui::PushID(9103);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Pause scene and start scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::PauseSceneAndStart;
+                        m_actionKind = ActionKind::PauseSceneAndStart;
+                        OpenParameters(Page::GlobalItems);
+                    }
                 }
-            }
-            if (MatchesSearch("Pause scene and start scene", m_search)) {
-                ImGui::PushID(9103);
-                const bool clicked =
-                    IconSelectable(EventIcon::Object, "Pause scene and start scene");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::PauseSceneAndStart;
-                    m_actionKind = ActionKind::PauseSceneAndStart;
-                    OpenParameters(Page::GlobalItems);
+                if (MatchesSearch("Return to previous scene", m_search)) {
+                    ImGui::PushID(9104);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Return to previous scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::ReturnToPreviousScene;
+                        m_actionKind = ActionKind::ReturnToPreviousScene;
+                        ImGui::TreePop();
+                        ImGui::TreePop();
+                        return Confirm(scene);
+                    }
                 }
-            }
-            if (MatchesSearch("Return to previous scene", m_search)) {
-                ImGui::PushID(9104);
-                const bool clicked =
-                    IconSelectable(EventIcon::Object, "Return to previous scene");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::ReturnToPreviousScene;
-                    m_actionKind = ActionKind::ReturnToPreviousScene;
-                    return Confirm(scene);
+                if (MatchesSearch("Preload scene", m_search)) {
+                    ImGui::PushID(9105);
+                    const bool clicked = IconSelectable(EventIcon::Object, "Preload scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::PreloadScene;
+                        m_actionKind = ActionKind::PreloadScene;
+                        OpenParameters(Page::GlobalItems);
+                    }
                 }
-            }
-            if (MatchesSearch("Preload scene", m_search)) {
-                ImGui::PushID(9105);
-                const bool clicked = IconSelectable(EventIcon::Object, "Preload scene");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::PreloadScene;
-                    m_actionKind = ActionKind::PreloadScene;
-                    OpenParameters(Page::GlobalItems);
-                }
-            }
-            if (MatchesSearch("Preload an object", m_search)) {
-                ImGui::PushID(9106);
-                const bool clicked = IconSelectable(EventIcon::Object, "Preload an object");
-                ImGui::PopID();
-                if (clicked) {
-                    m_actionDraft = Action{};
-                    m_actionDraft.kind = ActionKind::PreloadObject;
-                    m_actionKind = ActionKind::PreloadObject;
-                    OpenParameters(Page::GlobalItems);
-                }
+                ImGui::TreePop();
             }
             ImGui::TreePop();
         }
