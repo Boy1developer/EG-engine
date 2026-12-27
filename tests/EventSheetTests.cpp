@@ -2456,10 +2456,12 @@ void TestSceneStack()
         action->args = {"1"};
     };
     const auto switchAction = [](eg::Scene& scene, const std::uint64_t eventId,
-                                 const eg::ActionKind kind, const char* text) {
+                                 const eg::ActionKind kind, const char* text,
+                                 const std::uint8_t mode = 0) {
         eg::Action* action = scene.Events().AddAction(eventId);
         action->kind = kind;
         action->text = text;
+        action->mode = mode;
     };
     const auto tickCountEquals = [](eg::Scene& scene, const std::uint64_t eventId,
                                     const char* value) {
@@ -2639,6 +2641,100 @@ void TestSceneStack()
         Check(posX(stack.ActiveScene(), cubeA) == 1.0F,
               "a fresh Start begins the scene again");
     }
+    // Change scene with stop-others: stack A, push B, then B changes to C
+    // stopping A as well (depth 1, Return does nothing). Without it, the
+    // paused A below survives (depth 2, Return goes back to A). An unknown
+    // target with stop-others leaves the whole stack untouched.
+    const auto makeStopScene = [](const char* target, const std::uint8_t mode,
+                                  eg::Scene& scene) {
+        scene.AddObject(eg::ObjectType::Cube);
+        eg::Event* change = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(change->id);
+        action->kind = eg::ActionKind::ChangeScene;
+        action->text = target;
+        action->mode = mode;
+        eg::Event* back = scene.Events().AddEvent();
+        eg::Action* ret = scene.Events().AddAction(back->id);
+        ret->kind = eg::ActionKind::ReturnToPreviousScene;
+    };
+    {
+        eg::Scene sceneA;
+        sceneA.AddObject(eg::ObjectType::Cube);
+        eg::Event* push = sceneA.Events().AddEvent();
+        eg::Action* pushAction = sceneA.Events().AddAction(push->id);
+        pushAction->kind = eg::ActionKind::PauseSceneAndStart;
+        pushAction->text = "\"B\"";
+
+        eg::Scene sceneB;
+        makeStopScene("\"C\"", 1, sceneB);
+        eg::Scene sceneC;
+        sceneC.AddObject(eg::ObjectType::Cube);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+        eg::EventRuntimeSettings settings = makeSettings(provider);
+        settings.sceneNames = {"A", "B", "C"};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), settings);
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "the push happened before the stop-others change");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "C",
+              "stop others clears the paused scenes below");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "C",
+              "return does nothing with an empty stack below");
+    }
+    {
+        eg::Scene sceneA;
+        sceneA.AddObject(eg::ObjectType::Cube);
+        eg::Event* push = sceneA.Events().AddEvent();
+        eg::Action* pushAction = sceneA.Events().AddAction(push->id);
+        pushAction->kind = eg::ActionKind::PauseSceneAndStart;
+        pushAction->text = "\"B\"";
+
+        eg::Scene sceneB;
+        makeStopScene("\"C\"", 0, sceneB);
+        eg::Scene sceneC;
+        sceneC.AddObject(eg::ObjectType::Cube);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+        eg::EventRuntimeSettings settings = makeSettings(provider);
+        settings.sceneNames = {"A", "B", "C"};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), settings);
+        tick(stack);
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "C",
+              "change without stop-others keeps the paused scene below");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "return goes back to the paused scene");
+    }
+    {
+        eg::Scene sceneA;
+        sceneA.AddObject(eg::ObjectType::Cube);
+        eg::Event* push = sceneA.Events().AddEvent();
+        eg::Action* pushAction = sceneA.Events().AddAction(push->id);
+        pushAction->kind = eg::ActionKind::PauseSceneAndStart;
+        pushAction->text = "\"B\"";
+
+        eg::Scene sceneB;
+        makeStopScene("\"Nope\"", 1, sceneB);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::EventRuntimeSettings settings = makeSettings(provider);
+        settings.sceneNames = {"A", "B"};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), settings);
+        tick(stack);
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "an unknown target with stop-others leaves the stack unchanged");
+    }
     // The new kinds round trip through the catalog, validation and the scene
     // document (format v20).
     {
@@ -2658,11 +2754,17 @@ void TestSceneStack()
         eg::Event* event = scene.Events().AddEvent();
         eg::Condition* row = scene.Events().AddCondition(event->id);
         row->kind = eg::ConditionKind::SceneJustResumed;
-        switchAction(scene, event->id, eg::ActionKind::ChangeScene, "\"B\"");
+        switchAction(scene, event->id, eg::ActionKind::ChangeScene, "\"B\"", 1);
         switchAction(scene, event->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
         switchAction(scene, event->id, eg::ActionKind::ReturnToPreviousScene, "");
         setX(scene, event->id, cubeId, "1");
         Check(eg::ValidateEventSheet(scene.Events()), "the scene switch rows validate");
+        {
+            eg::Scene invalid = scene;
+            invalid.Events().events.front().actions.front().mode = 2;
+            Check(!eg::ValidateEventSheet(invalid.Events()),
+                  "change scene mode 2 is rejected");
+        }
         std::string document;
         std::string error;
         Check(eg::SerializeScene(scene, document, &error), "the switch rows serialize");
@@ -2676,6 +2778,7 @@ void TestSceneStack()
                   roundTripped.actions.size() == 4 &&
                   roundTripped.actions[0].kind == eg::ActionKind::ChangeScene &&
                   roundTripped.actions[0].text == "\"B\"" &&
+                  roundTripped.actions[0].mode == 1 &&
                   roundTripped.actions[1].kind == eg::ActionKind::PauseSceneAndStart &&
                   roundTripped.actions[2].kind == eg::ActionKind::ReturnToPreviousScene,
               "every scene switch row survives the document round trip");

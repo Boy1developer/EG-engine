@@ -76,9 +76,16 @@ void SceneRuntime::ApplyPendingSwitch()
     case SceneSwitchKind::Change: {
         Scene loaded;
         if (!LoadScene(request.name, loaded))
-            return; // unknown scene: silently keep the current one
-        m_stack.back().runtime.Stop();
-        m_stack.pop_back();
+            return; // unknown scene: silently keep the current stack
+        if (request.stopOthers) {
+            // Stop every paused scene too; the preloader keeps running.
+            for (Entry& entry : m_stack)
+                entry.runtime.Stop();
+            m_stack.clear();
+        } else {
+            m_stack.back().runtime.Stop();
+            m_stack.pop_back();
+        }
         PushEntry(request.name, std::move(loaded));
         break;
     }

@@ -675,7 +675,8 @@ std::string DescribeAction(const Scene& scene, const Action& action)
                                 : "Delete " + name;
     case ActionKind::ChangeScene:
         return "Change the scene to " +
-            (action.text.empty() ? std::string("?") : action.text);
+            (action.text.empty() ? std::string("?") : action.text) +
+            (action.mode == 1 ? " (stop other paused scenes)" : std::string());
     case ActionKind::PauseSceneAndStart:
         return "Pause this scene and start " +
             (action.text.empty() ? std::string("?") : action.text);

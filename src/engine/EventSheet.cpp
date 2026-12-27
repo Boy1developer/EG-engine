@@ -823,6 +823,11 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                     return fail("Event sheet delete action has an invalid mode.");
                 break;
             case ActionKind::ChangeScene:
+                if (action.mode > 1)
+                    return fail("Event sheet change scene has an invalid mode.");
+                if (action.text.size() > EventSheet::MaxExpressionLength)
+                    return fail("Event sheet scene name exceeds the length limit.");
+                break;
             case ActionKind::PauseSceneAndStart:
             case ActionKind::PreloadScene:
                 // The scene name is a string expression, bounded like the

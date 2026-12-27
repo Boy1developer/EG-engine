@@ -291,6 +291,8 @@ enum class SceneSwitchKind : std::uint8_t { None, Change, PauseAndStart, Return 
 struct SceneSwitchRequest {
     SceneSwitchKind kind = SceneSwitchKind::None;
     std::string name; // evaluated scene name (empty for Return)
+    // Change only: also stop every paused scene below before pushing.
+    bool stopOthers = false;
 };
 
 // Plain counters for the editor's debug display. They only ever increment,

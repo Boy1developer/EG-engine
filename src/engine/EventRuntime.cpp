@@ -1286,6 +1286,8 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
             : action.kind == ActionKind::PreloadScene
             ? ActionOp::PreloadScene
             : ActionOp::ReturnToPreviousScene;
+        if (action.kind == ActionKind::ChangeScene)
+            compiled.mode = action.mode; // 0 = keep paused scenes, 1 = stop them
         if (action.kind != ActionKind::ReturnToPreviousScene) {
             if (!AppendStringExpression(action.text, scene, compiled.stringValue))
                 return false; // dropped row, reported at Play start
@@ -2786,7 +2788,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         m_pendingSwitch = SceneSwitchRequest{
             action.opcode == ActionOp::ChangeScene ? SceneSwitchKind::Change
                                                    : SceneSwitchKind::PauseAndStart,
-            m_sceneNameBuffer};
+            m_sceneNameBuffer, action.opcode == ActionOp::ChangeScene && action.mode == 1};
         return;
     }
     if (action.opcode == ActionOp::SetCursorMode) {
