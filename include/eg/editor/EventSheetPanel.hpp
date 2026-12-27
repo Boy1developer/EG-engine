@@ -29,6 +29,10 @@ struct EventSheetPanelContext {
     // unsaved-scene token): pasted rows copied from the same scene trust
     // their object ids. Empty disables the trust shortcut.
     std::string sceneOrigin;
+    // Every project scene name for the scene-name dropdowns in the row
+    // picker. Null (or empty) without a project: the picker then offers
+    // only the free text expression field.
+    const std::vector<std::string>* sceneNames = nullptr;
 };
 
 struct EventSheetPanelOutput {

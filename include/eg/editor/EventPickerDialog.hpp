@@ -40,8 +40,11 @@ public:
     void Close();
     bool IsOpen() const { return m_open; }
 
-    // Draws the modal; returns a result when the user confirmed.
-    std::optional<EventPickerResult> Draw(Scene& scene);
+    // Draws the modal; returns a result when the user confirmed. sceneNames
+    // (every project scene) feeds the scene-name dropdowns and is kept only
+    // for this call; null/empty shows only the expression field.
+    std::optional<EventPickerResult> Draw(Scene& scene,
+                                          const std::vector<std::string>* sceneNames = nullptr);
 
     // The texture Add button asked for a file dialog since the last call.
     bool TakeTextureBrowseRequest();
@@ -73,6 +76,9 @@ private:
     std::optional<EventPickerResult> DrawParameters(Scene& scene);
     void DrawKeyPicker();
     void DrawMouseButtonPicker();
+    // Scene-name rows: a dropdown of the project scenes, or the free text
+    // expression field in expression mode (see m_sceneExpressionMode).
+    void SceneNameField(const Scene& scene, const char* label, std::string& value);
 
     bool m_open = false;
     bool m_justOpened = false;
@@ -95,6 +101,11 @@ private:
     bool m_mouseListening = false;
     // The Add button next to a texture field asked for a file dialog.
     bool m_textureBrowseRequested = false;
+    // Project scene names for the open Draw call (never owned).
+    const std::vector<std::string>* m_sceneNames = nullptr;
+    // Manual dropdown/expression choice for the scene-name field; reset by
+    // Open so a reopened row starts from what its value looks like.
+    std::optional<bool> m_sceneExpressionMode;
     bool m_needsDisplayConversion = true;
     std::string m_parameterError;
 };

@@ -424,6 +424,53 @@ ExpressionFeedback StringExpressionCheck(const std::string& text, const Scene& s
     return {};
 }
 
+// True when the whole (trimmed) text is one quoted literal with only \"
+// and \\ escapes; name receives the unquoted text.
+bool ParseQuotedSceneName(const std::string& text, std::string& name)
+{
+    std::size_t position = 0;
+    const auto skipSpace = [&]() {
+        while (position < text.size() && (text[position] == ' ' || text[position] == '\t'))
+            ++position;
+    };
+    skipSpace();
+    if (position >= text.size() || text[position] != '"')
+        return false;
+    ++position;
+    name.clear();
+    for (;;) {
+        if (position >= text.size())
+            return false;
+        const char c = text[position++];
+        if (c == '"')
+            break;
+        if (c == '\\') {
+            if (position >= text.size())
+                return false;
+            const char escaped = text[position++];
+            if (escaped != '"' && escaped != '\\')
+                return false;
+            name.push_back(escaped);
+        } else {
+            name.push_back(c);
+        }
+    }
+    skipSpace();
+    return position == text.size();
+}
+
+std::string QuoteSceneName(const std::string& name)
+{
+    std::string quoted = "\"";
+    for (const char c : name) {
+        if (c == '"' || c == '\\')
+            quoted.push_back('\\');
+        quoted.push_back(c);
+    }
+    quoted.push_back('"');
+    return quoted;
+}
+
 // Text input for a string expression: red border + the reason underneath
 // while it does not parse (which also keeps OK disabled through DraftValid).
 bool StringExpressionField(const Scene& scene, const char* label, std::string& value)
@@ -446,6 +493,49 @@ bool StringExpressionField(const Scene& scene, const char* label, std::string& v
     if (edited)
         value = buffer;
     return edited;
+}
+
+void EventPickerDialog::SceneNameField(const Scene& scene, const char* label,
+                                       std::string& value)
+{
+    const bool hasList = m_sceneNames != nullptr && !m_sceneNames->empty();
+    std::string literalName;
+    const bool quotedScene = hasList && ParseQuotedSceneName(value, literalName) &&
+        std::find(m_sceneNames->begin(), m_sceneNames->end(), literalName) !=
+            m_sceneNames->end();
+    // Dropdown shows for an empty value or a listed quoted scene; anything
+    // else is an expression. The manual choice (button) wins while it can.
+    bool expressionMode = !hasList || !(value.empty() || quotedScene);
+    if (m_sceneExpressionMode.has_value())
+        expressionMode = *m_sceneExpressionMode;
+    if (!hasList)
+        expressionMode = true;
+    if (expressionMode) {
+        StringExpressionField(scene, label, value);
+        if (hasList) {
+            // Switching back needs a value the list can show.
+            ImGui::BeginDisabled(!value.empty() && !quotedScene);
+            if (ImGui::Button("Select from list"))
+                m_sceneExpressionMode = false;
+            ImGui::EndDisabled();
+        }
+        return;
+    }
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    const char* preview = value.empty() ? "Choose a scene" : literalName.c_str();
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##sceneName", preview)) {
+        for (const std::string& name : *m_sceneNames) {
+            if (ImGui::Selectable(name.c_str(), name == literalName))
+                value = QuoteSceneName(name);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Use an expression"))
+        m_sceneExpressionMode = true;
+    ImGui::PopID();
 }
 
 ExpressionFeedback ExpressionCheck(const std::string& text, const Scene& scene)
@@ -995,6 +1085,8 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_keyListening = false;
     m_mouseListening = false;
     m_textureBrowseRequested = false;
+    m_sceneNames = nullptr;
+    m_sceneExpressionMode.reset();
     m_needsDisplayConversion = true;
     m_parameterError.clear();
     m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
@@ -2361,10 +2453,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 "Text expressions: \"literal\", SceneName(), CurrentSceneName(), "
                 "PreviousSceneName(), SceneNameAt(index), ToString(number), joined with +.");
         } else if (draft.kind == ConditionKind::SceneExists) {
-            StringExpressionField(scene, "Scene name or text expression", draft.value);
+            SceneNameField(scene, "Scene name or text expression", draft.value);
             ImGui::TextDisabled("For example \"Level 2\" or SceneName() + \" copy\".");
         } else if (draft.kind == ConditionKind::ScenePreloaded) {
-            StringExpressionField(scene, "Scene name or text expression", draft.value);
+            SceneNameField(scene, "Scene name or text expression", draft.value);
             ImGui::TextDisabled(
                 "True when every asset file of the scene has been read.\n"
                 "Pair it with a Preload scene action.");
@@ -2386,7 +2478,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
                 ImGui::EndCombo();
             }
-            StringExpressionField(scene, "Scene name or text expression", draft.value);
+            SceneNameField(scene, "Scene name or text expression", draft.value);
             ExpressionField(scene, "Progress to compare (0 to 1)", draft.secondValue, overlay);
         } else if (draft.kind == ConditionKind::And || draft.kind == ConditionKind::Or ||
                    draft.kind == ConditionKind::Not) {
@@ -2434,10 +2526,27 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         if (draft.kind == ActionKind::ChangeScene ||
             draft.kind == ActionKind::PauseSceneAndStart) {
             ImGui::TextUnformatted("Scene name");
-            StringExpressionField(scene, "Scene name or text expression", draft.text);
+            SceneNameField(scene, "Scene name or text expression", draft.text);
             ImGui::TextDisabled(
                 "For example \"Level 2\". The switch happens after the tick ends;\n"
                 "a scene that does not exist changes nothing.");
+            if (draft.kind == ActionKind::ChangeScene) {
+                ImGui::TextUnformatted("Stop any other paused scenes?");
+                const auto yesNoButton = [&draft](const char* label, const std::uint8_t mode,
+                                                  const bool selected) {
+                    if (selected)
+                        ImGui::PushStyleColor(ImGuiCol_Button,
+                                              ImVec4(0.26F, 0.59F, 0.98F, 1.0F));
+                    const bool clicked = ImGui::Button(label);
+                    if (selected)
+                        ImGui::PopStyleColor();
+                    if (clicked)
+                        draft.mode = mode;
+                };
+                yesNoButton("Yes", 1, draft.mode == 1);
+                ImGui::SameLine();
+                yesNoButton("No", 0, draft.mode != 1);
+            }
         }
         if (draft.kind == ActionKind::ReturnToPreviousScene) {
             ImGui::TextDisabled(
@@ -2446,7 +2555,7 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
         }
         if (draft.kind == ActionKind::PreloadScene) {
             ImGui::TextUnformatted("Scene name");
-            StringExpressionField(scene, "Scene name or text expression", draft.text);
+            SceneNameField(scene, "Scene name or text expression", draft.text);
             ImGui::TextDisabled(
                 "Reads the scene's asset files in the background.\n"
                 "Pair it with Scene is preloaded or Scene loading progress.");
@@ -2607,8 +2716,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
     return result;
 }
 
-std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
+std::optional<EventPickerResult> EventPickerDialog::Draw(
+    Scene& scene, const std::vector<std::string>* sceneNames)
 {
+    m_sceneNames = sceneNames;
     if (!m_open)
         return std::nullopt;
     if (m_needsDisplayConversion) {

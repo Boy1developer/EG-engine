@@ -2736,6 +2736,21 @@ void EditorPanels::DrawEventSheet(Scene& scene)
     } else {
         EventSheetPanelContext context;
         context.readOnly = readOnly;
+        if (m_hasProject) {
+            bool unchanged = m_projectSceneNames.size() == m_project.scenes.size();
+            for (std::size_t index = 0; unchanged && index < m_project.scenes.size(); ++index)
+                unchanged = m_projectSceneNames[index] == m_project.scenes[index].name;
+            if (!unchanged) {
+                m_projectSceneNames.clear();
+                m_projectSceneNames.reserve(m_project.scenes.size());
+                for (const eg::ProjectScene& projectScene : m_project.scenes)
+                    m_projectSceneNames.push_back(projectScene.name);
+            }
+        } else if (!m_projectSceneNames.empty()) {
+            m_projectSceneNames.clear();
+        }
+        context.sceneNames =
+            m_projectSceneNames.empty() ? nullptr : &m_projectSceneNames;
         context.firedEvents = PlayRuntime() != nullptr
             ? &PlayRuntime()->FiredEvents()
             : nullptr;

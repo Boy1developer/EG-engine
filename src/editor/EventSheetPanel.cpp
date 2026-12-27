@@ -2223,7 +2223,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
 
     if (context.browsedTexturePath != nullptr)
         m_picker.SetBrowsedTexture(*context.browsedTexturePath);
-    if (const auto picked = m_picker.Draw(scene)) {
+    if (const auto picked = m_picker.Draw(scene, context.sceneNames)) {
         output.before = sheet;
         if (picked->rowId == 0) {
             if (picked->condition) {

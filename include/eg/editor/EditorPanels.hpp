@@ -261,6 +261,9 @@ private:
     // Project state. A project is inactive until one is opened or the first
     // save writes one; the scenes (and their documents) live in m_project.
     eg::Project m_project{};
+    // Cached project scene names for the picker dropdowns; rebuilt only
+    // when the names themselves change.
+    std::vector<std::string> m_projectSceneNames;
     bool m_hasProject = false;
     std::size_t m_currentSceneIndex = 0;
     Scene m_savedScene{};
