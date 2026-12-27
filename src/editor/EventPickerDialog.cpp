@@ -495,49 +495,6 @@ bool StringExpressionField(const Scene& scene, const char* label, std::string& v
     return edited;
 }
 
-void EventPickerDialog::SceneNameField(const Scene& scene, const char* label,
-                                       std::string& value)
-{
-    const bool hasList = m_sceneNames != nullptr && !m_sceneNames->empty();
-    std::string literalName;
-    const bool quotedScene = hasList && ParseQuotedSceneName(value, literalName) &&
-        std::find(m_sceneNames->begin(), m_sceneNames->end(), literalName) !=
-            m_sceneNames->end();
-    // Dropdown shows for an empty value or a listed quoted scene; anything
-    // else is an expression. The manual choice (button) wins while it can.
-    bool expressionMode = !hasList || !(value.empty() || quotedScene);
-    if (m_sceneExpressionMode.has_value())
-        expressionMode = *m_sceneExpressionMode;
-    if (!hasList)
-        expressionMode = true;
-    if (expressionMode) {
-        StringExpressionField(scene, label, value);
-        if (hasList) {
-            // Switching back needs a value the list can show.
-            ImGui::BeginDisabled(!value.empty() && !quotedScene);
-            if (ImGui::Button("Select from list"))
-                m_sceneExpressionMode = false;
-            ImGui::EndDisabled();
-        }
-        return;
-    }
-    ImGui::PushID(label);
-    ImGui::TextUnformatted(label);
-    const char* preview = value.empty() ? "Choose a scene" : literalName.c_str();
-    ImGui::SetNextItemWidth(260.0F);
-    if (ImGui::BeginCombo("##sceneName", preview)) {
-        for (const std::string& name : *m_sceneNames) {
-            if (ImGui::Selectable(name.c_str(), name == literalName))
-                value = QuoteSceneName(name);
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Use an expression"))
-        m_sceneExpressionMode = true;
-    ImGui::PopID();
-}
-
 ExpressionFeedback ExpressionCheck(const std::string& text, const Scene& scene)
 {
     if (text.empty())
@@ -1038,6 +995,49 @@ void MaterialRangeHint(const std::uint16_t field)
 }
 
 } // namespace
+
+void EventPickerDialog::SceneNameField(const Scene& scene, const char* label,
+                                       std::string& value)
+{
+    const bool hasList = m_sceneNames != nullptr && !m_sceneNames->empty();
+    std::string literalName;
+    const bool quotedScene = hasList && ParseQuotedSceneName(value, literalName) &&
+        std::find(m_sceneNames->begin(), m_sceneNames->end(), literalName) !=
+            m_sceneNames->end();
+    // Dropdown shows for an empty value or a listed quoted scene; anything
+    // else is an expression. The manual choice (button) wins while it can.
+    bool expressionMode = !hasList || !(value.empty() || quotedScene);
+    if (m_sceneExpressionMode.has_value())
+        expressionMode = *m_sceneExpressionMode;
+    if (!hasList)
+        expressionMode = true;
+    if (expressionMode) {
+        StringExpressionField(scene, label, value);
+        if (hasList) {
+            // Switching back needs a value the list can show.
+            ImGui::BeginDisabled(!value.empty() && !quotedScene);
+            if (ImGui::Button("Select from list"))
+                m_sceneExpressionMode = false;
+            ImGui::EndDisabled();
+        }
+        return;
+    }
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    const char* preview = value.empty() ? "Choose a scene" : literalName.c_str();
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##sceneName", preview)) {
+        for (const std::string& name : *m_sceneNames) {
+            if (ImGui::Selectable(name.c_str(), name == literalName))
+                value = QuoteSceneName(name);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Use an expression"))
+        m_sceneExpressionMode = true;
+    ImGui::PopID();
+}
 
 void EventPickerDialog::OpenForNewCondition(const std::uint64_t eventId)
 {
