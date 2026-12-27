@@ -120,6 +120,33 @@ const FunctionInfo* FindFunction(const std::string_view name)
     return found == kFunctions.end() ? nullptr : &*found;
 }
 
+// Numeric scene functions: handled by ParseSceneCall, never in kFunctions
+// (their argument is a scene name, not a number).
+struct SceneFunctionInfo {
+    std::string_view name; // lower-case
+    SceneQuery query;
+    bool takesArgument;
+};
+
+constexpr std::array kSceneFunctions{
+    SceneFunctionInfo{"sceneloadingprogress", SceneQuery::LoadingProgress, true},
+    SceneFunctionInfo{"scenepreloaded", SceneQuery::Preloaded, true},
+    SceneFunctionInfo{"sceneexists", SceneQuery::Exists, true},
+    SceneFunctionInfo{"isscenepaused", SceneQuery::Paused, true},
+    SceneFunctionInfo{"sceneindex", SceneQuery::Index, true},
+    SceneFunctionInfo{"scenecount", SceneQuery::Count, false},
+    SceneFunctionInfo{"scenestackdepth", SceneQuery::StackDepth, false},
+};
+
+const SceneFunctionInfo* FindSceneFunction(const std::string_view lowered)
+{
+    const auto found = std::find_if(kSceneFunctions.begin(), kSceneFunctions.end(),
+                                    [lowered](const SceneFunctionInfo& info) {
+                                        return info.name == lowered;
+                                    });
+    return found == kSceneFunctions.end() ? nullptr : &*found;
+}
+
 struct PropertyName {
     std::string_view name;
     ObjectProperty property;
@@ -984,17 +1011,136 @@ private:
         return ParseObjectProperty(id, {});
     }
 
+    // The single argument of a scene function: a quoted literal (only \" and
+    // \\ escapes, like the string language), SceneName()/CurrentSceneName()
+    // or PreviousSceneName(). No concatenation, no numbers.
+    bool ParseSceneArgument(const std::string_view functionName, SceneArgument& argument)
+    {
+        SkipWhitespace();
+        const std::size_t argStart = m_position;
+        const std::string needs = std::string(functionName) +
+            " needs \"name\", SceneName() or PreviousSceneName()";
+        if (Peek() == '"') {
+            ++m_position;
+            std::string literal;
+            for (;;) {
+                if (m_position >= m_text.size()) {
+                    SetError("Unterminated scene name", argStart + 1);
+                    return false;
+                }
+                const char c = m_text[m_position++];
+                if (c == '"')
+                    break;
+                if (c == '\\') {
+                    if (m_position >= m_text.size()) {
+                        SetError("Unterminated scene name", argStart + 1);
+                        return false;
+                    }
+                    const char escaped = m_text[m_position++];
+                    if (escaped != '"' && escaped != '\\') {
+                        SetError("Only \" and \\ escapes are supported in a scene name",
+                                 m_position);
+                        return false;
+                    }
+                    literal.push_back(escaped);
+                } else {
+                    literal.push_back(c);
+                }
+            }
+            argument.source = SceneArgument::Source::Literal;
+            argument.literal = std::move(literal);
+            return true;
+        }
+        if (IsIdentifierStart(Peek())) {
+            const std::size_t wordStart = m_position;
+            while (m_position < m_text.size() && IsIdentifierChar(m_text[m_position]))
+                ++m_position;
+            const std::string_view word = m_text.substr(wordStart, m_position - wordStart);
+            const std::string lowered = ToLower(word);
+            if (lowered == "scenename" || lowered == "currentscenename")
+                argument.source = SceneArgument::Source::Current;
+            else if (lowered == "previousscenename")
+                argument.source = SceneArgument::Source::Previous;
+            else {
+                SetError(needs, argStart + 1);
+                return false;
+            }
+            SkipWhitespace();
+            if (Peek() != '(') {
+                SetError(needs, argStart + 1);
+                return false;
+            }
+            ++m_position;
+            SkipWhitespace();
+            if (Peek() != ')') {
+                SetError(needs, argStart + 1);
+                return false;
+            }
+            ++m_position;
+            return true;
+        }
+        SetError(needs, argStart + 1);
+        return false;
+    }
+
+    bool ParseSceneCall(const std::string_view name, const SceneFunctionInfo& info)
+    {
+        SceneArgument argument;
+        argument.query = info.query;
+        if (info.takesArgument) {
+            if (!ParseSceneArgument(name, argument))
+                return false;
+            SkipWhitespace();
+            if (Peek() != ')') {
+                SetError(std::string(name) +
+                             " needs \"name\", SceneName() or PreviousSceneName()",
+                         m_position + 1);
+                return false;
+            }
+            ++m_position;
+        } else {
+            SkipWhitespace();
+            if (Peek() != ')') {
+                SetError(std::string(name) + " takes no arguments");
+                return false;
+            }
+            ++m_position;
+        }
+        ExprOp op;
+        op.opcode = ExprOpCode::PushScene;
+        op.function = static_cast<std::uint8_t>(info.query);
+        op.object = m_result.sceneArguments.size();
+        m_result.sceneArguments.push_back(std::move(argument));
+        // Range analysis only: PushScene is never constant-folded here, the
+        // runtime resolves the constant queries at Compile.
+        ValueRange range{0.0F, 1.0F};
+        switch (info.query) {
+        case SceneQuery::Index: range = {0.0F, (std::numeric_limits<float>::max)()}; break;
+        case SceneQuery::Count:
+        case SceneQuery::StackDepth:
+            range = {1.0F, (std::numeric_limits<float>::max)()};
+            break;
+        default: break;
+        }
+        Push(op, range);
+        return true;
+    }
+
     bool ParseCall(const std::string_view name)
     {
         const std::string lowered = ToLower(name);
         if (lowered == "obj")
             return ParseObjCall();
+        if (const SceneFunctionInfo* sceneInfo = FindSceneFunction(lowered))
+            return ParseSceneCall(name, *sceneInfo);
         const FunctionInfo* info = FindFunction(lowered);
         const bool isRandom = lowered == "random" || lowered == "randomint";
         if (info == nullptr && !isRandom) {
             std::string suggestion;
             std::size_t bestDifference = std::string::npos;
             for (const FunctionInfo& candidate : kFunctions)
+                ConsiderSuggestion(name, candidate.name, suggestion, bestDifference);
+            for (const SceneFunctionInfo& candidate : kSceneFunctions)
                 ConsiderSuggestion(name, candidate.name, suggestion, bestDifference);
             std::string message = "Unknown function '" + std::string(name) + "'";
             if (!suggestion.empty())
@@ -1307,6 +1453,14 @@ float EvaluateExpression(const ExprOp* const code, const std::size_t length,
                 case MouseChannel::Count: break;
                 }
             }
+            stack[depth++] = value;
+            break;
+        }
+        case ExprOpCode::PushScene: {
+            const auto query = static_cast<SceneQuery>(op.function);
+            float value = QuietNaN();
+            if (environment.readScene != nullptr)
+                value = Finite(environment.readScene(environment.sceneContext, query, op.object));
             stack[depth++] = value;
             break;
         }

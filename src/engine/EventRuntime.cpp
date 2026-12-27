@@ -21,6 +21,10 @@ struct TickContext {
     BoundsProvider bounds;
     const InputSnapshot* input = nullptr;
     ExpressionEnvironment environment;
+    // Dynamic scene queries read through here (the shared preloader and the
+    // sheet's resolved name table); set next to the object reader in Tick.
+    AssetPreloader* preloader = nullptr;
+    const std::vector<std::string>* sceneQueryNames = nullptr;
     // Redirects from created instances: rows after a creation in the same
     // subtree see the instance instead of the source object (last creation
     // wins). Scoped by the compiled event index, popped when the subtree ends.
@@ -131,6 +135,28 @@ float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectPro
                            result)
         ? result
         : QuietNaN();
+}
+
+// Only the two dynamic queries reach the evaluator: the constant ones are
+// folded to PushConstant by RewriteNumberOps at Compile. Without a preloader
+// (or a name outside the table) the result is NaN, never a silent 0.
+float ReadSceneThunk(void* context, const SceneQuery query, const std::uint64_t index)
+{
+    auto& tick = *static_cast<TickContext*>(context);
+    if (tick.preloader == nullptr || tick.sceneQueryNames == nullptr ||
+        index >= tick.sceneQueryNames->size())
+        return QuietNaN();
+    const std::string& name = (*tick.sceneQueryNames)[static_cast<std::size_t>(index)];
+    switch (query) {
+    case SceneQuery::LoadingProgress: {
+        float progress = 0.0F;
+        return tick.preloader->SceneProgress(name, progress)
+            ? SafeClamp(progress, 0.0F, 1.0F)
+            : QuietNaN();
+    }
+    case SceneQuery::Preloaded: return tick.preloader->IsScenePreloaded(name) ? 1.0F : 0.0F;
+    default: return QuietNaN();
+    }
 }
 
 bool CompareValues(const float left, const float right, const CompareOp op)
@@ -1592,6 +1618,89 @@ bool EventRuntime::RewriteNumberOps(CompiledExpression& expression, const Scene&
             const auto channel = static_cast<MouseChannel>(op.function);
             if (channel == MouseChannel::GroundX || channel == MouseChannel::GroundZ)
                 m_sheet.mouse.ground = true;
+            continue;
+        }
+        if (op.opcode == ExprOpCode::PushScene) {
+            // The stack context and the project list never change while this
+            // runtime lives, so every query except the two preloader-backed
+            // ones folds to a constant here, once, at Compile.
+            if (op.object >= expression.sceneArguments.size())
+                return false;
+            const SceneArgument& argument =
+                expression.sceneArguments[static_cast<std::size_t>(op.object)];
+            const SceneQuery query = static_cast<SceneQuery>(op.function);
+            std::string name;
+            switch (argument.source) {
+            case SceneArgument::Source::Literal: name = argument.literal; break;
+            case SceneArgument::Source::Current: name = m_settings.sceneName; break;
+            case SceneArgument::Source::Previous: name = m_settings.previousSceneName; break;
+            }
+            float folded = 0.0F;
+            bool fold = true;
+            std::uint64_t foundIndex = 0;
+            switch (query) {
+            case SceneQuery::Exists: {
+                bool exists = name == m_settings.sceneName;
+                for (const std::string& candidate : m_settings.sceneNames)
+                    exists = exists || name == candidate;
+                folded = exists ? 1.0F : 0.0F;
+                break;
+            }
+            case SceneQuery::Paused: {
+                bool paused = false;
+                for (const std::string& candidate : m_settings.pausedSceneNames)
+                    paused = paused || name == candidate;
+                folded = paused ? 1.0F : 0.0F;
+                break;
+            }
+            case SceneQuery::Index: {
+                bool found = false;
+                for (std::uint64_t candidateIndex = 0;
+                     candidateIndex < m_settings.sceneNames.size(); ++candidateIndex) {
+                    if (name == m_settings.sceneNames[static_cast<std::size_t>(candidateIndex)]) {
+                        found = true;
+                        foundIndex = candidateIndex;
+                        break;
+                    }
+                }
+                if (!found && m_settings.sceneNames.empty() && name == m_settings.sceneName) {
+                    found = true;
+                    foundIndex = 0;
+                }
+                folded = found ? static_cast<float>(foundIndex) : QuietNaN();
+                break;
+            }
+            case SceneQuery::Count:
+                folded = m_settings.sceneNames.empty()
+                    ? 1.0F
+                    : static_cast<float>(m_settings.sceneNames.size());
+                break;
+            case SceneQuery::StackDepth:
+                folded = static_cast<float>(m_settings.pausedSceneNames.size() + 1);
+                break;
+            case SceneQuery::LoadingProgress:
+            case SceneQuery::Preloaded:
+                fold = false;
+                break;
+            }
+            if (fold) {
+                op.opcode = ExprOpCode::PushConstant;
+                op.function = 0;
+                op.object = 0;
+                op.constant = folded;
+            } else {
+                std::uint64_t nameIndex = m_sheet.sceneQueryNames.size();
+                for (std::uint64_t candidateIndex = 0;
+                     candidateIndex < m_sheet.sceneQueryNames.size(); ++candidateIndex) {
+                    if (name == m_sheet.sceneQueryNames[static_cast<std::size_t>(candidateIndex)]) {
+                        nameIndex = candidateIndex;
+                        break;
+                    }
+                }
+                if (nameIndex == m_sheet.sceneQueryNames.size())
+                    m_sheet.sceneQueryNames.push_back(name);
+                op.object = nameIndex;
+            }
             continue;
         }
         if (op.opcode != ExprOpCode::PushObject)
@@ -3693,6 +3802,10 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.mouse = &input.mouse;
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
+    context.environment.readScene = ReadSceneThunk;
+    context.environment.sceneContext = &context;
+    context.preloader = m_settings.preloader;
+    context.sceneQueryNames = &m_sheet.sceneQueryNames;
     m_meshPairsThisTick = 0;
     if (m_sheet.mouse.objectPick)
         UpdateMouseHover(context);

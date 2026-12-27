@@ -1059,6 +1059,91 @@ float ReplayReader(void* context, std::uint64_t, eg::ObjectProperty)
     return value * state.scale;
 }
 
+void TestSceneExpressions()
+{
+    // Standalone plumbing: the parser stores one SceneArgument per PushScene
+    // and the evaluator asks readScene with that index (the runtime rewrites
+    // the index to its own name table and folds the constant queries).
+    struct ReaderContext {
+        const eg::CompiledExpression* expression = nullptr;
+    };
+    const auto readScene = [](void* context, const eg::SceneQuery query,
+                              const std::uint64_t index) -> float {
+        auto& self = *static_cast<ReaderContext*>(context);
+        if (self.expression == nullptr || index >= self.expression->sceneArguments.size())
+            return kNaN;
+        const eg::SceneArgument& argument =
+            self.expression->sceneArguments[static_cast<std::size_t>(index)];
+        const std::string name = argument.source == eg::SceneArgument::Source::Literal
+            ? argument.literal
+            : argument.source == eg::SceneArgument::Source::Current ? "Main"
+                                                                     : "Below";
+        switch (query) {
+        case eg::SceneQuery::Exists:
+            return (name == "Main" || name == "Level") ? 1.0F : 0.0F;
+        case eg::SceneQuery::Paused: return name == "Below" ? 1.0F : 0.0F;
+        case eg::SceneQuery::Preloaded: return name == "Level" ? 1.0F : 0.0F;
+        case eg::SceneQuery::Index:
+            return name == "Main" ? 0.0F : name == "Level" ? 1.0F : kNaN;
+        case eg::SceneQuery::Count: return 2.0F;
+        case eg::SceneQuery::StackDepth: return 2.0F;
+        case eg::SceneQuery::LoadingProgress: return name == "Level" ? 0.5F : kNaN;
+        }
+        return kNaN;
+    };
+    const auto evaluateScene = [&](const std::string_view text) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        Check(eg::CompileExpression(text, {}, expression, &error),
+              "scene expression compiles: " + std::string(text) + " - " + error.message);
+        ReaderContext reader{&expression};
+        eg::ExpressionEnvironment environment;
+        environment.readScene = readScene;
+        environment.sceneContext = &reader;
+        return std::pair{eg::EvaluateExpression(expression, environment), expression};
+    };
+    {
+        const auto [value, expression] = evaluateScene(
+            "SceneExists(\"Level\") + ScenePreloaded(SceneName()) + "
+            "SceneIndex(\"Level\") + SceneCount() + SceneStackDepth() + "
+            "IsScenePaused(PreviousSceneName()) + SceneLoadingProgress(\"Level\")");
+        // 1 + 0 + 1 + 2 + 2 + 1 + 0.5
+        Check(NearlyEqual(value, 7.5F), "every numeric scene function evaluates");
+        Check(expression.sceneArguments.size() == 7,
+              "each scene call stores one argument");
+        Check(expression.sceneArguments[1].source == eg::SceneArgument::Source::Current &&
+                  expression.sceneArguments[1].query == eg::SceneQuery::Preloaded,
+              "SceneName() resolves as the current scene argument");
+        Check(expression.sceneArguments[5].source == eg::SceneArgument::Source::Previous,
+              "PreviousSceneName() resolves as the previous scene argument");
+        bool anyPushScene = false;
+        for (const eg::ExprOp& op : expression.code)
+            anyPushScene = anyPushScene || op.opcode == eg::ExprOpCode::PushScene;
+        Check(anyPushScene, "scene calls stay PushScene ops (never folded by the parser)");
+    }
+    Check(NearlyEqual(evaluateScene("sceneexists(\"Level\")").first, 1.0F),
+          "scene function names are case-insensitive");
+    Check(NearlyEqual(evaluateScene("SCENEINDEX(\"Main\")").first, 0.0F),
+          "upper-case scene function names work");
+    Check(std::isnan(EvaluateText("SceneCount()")),
+          "without a scene reader every scene query is NaN, never 0");
+    {
+        const auto [value, expression] = evaluateScene("SceneExists(\"A\\\"B\")");
+        Check(expression.sceneArguments.size() == 1 &&
+                  expression.sceneArguments[0].literal == "A\"B",
+              "quoted scene argument keeps the escaped quote");
+        (void)value;
+    }
+    for (const char* bad : {"SceneExists(1)", "SceneExists(\"A\" + \"B\")", "SceneExists()",
+                            "SceneCount(1)", "SceneIndex(Foo())", "SceneExists(\"A\", \"B\")",
+                            "SceneExists(\"unterminated)", "SceneStackDepth(2)"}) {
+        eg::CompiledExpression expression;
+        eg::ExpressionError error;
+        Check(!eg::CompileExpression(bad, {}, expression, &error),
+              std::string("a bad scene argument is rejected: ") + bad);
+    }
+}
+
 void TestFuzz()
 {
     ExpressionGenerator generator;
@@ -1295,6 +1380,7 @@ int main()
     TestConstantErrors();
     TestConstantFoldingMatchesEvaluation();
     TestAnalysis();
+    TestSceneExpressions();
     TestAnalysisSoundness();
     TestRowAnalysis();
     TestUndefinedReadSkipsTheAction();

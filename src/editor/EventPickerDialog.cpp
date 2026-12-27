@@ -186,6 +186,12 @@ std::vector<AutoCompleteSuggestion> SuggestionsFor(const Scene& scene,
             if (StartsWithIgnoreCase(value, prefix))
                 suggestions.push_back({value, EventIcon::Mouse});
         }
+        for (const char* value : {"SceneLoadingProgress", "ScenePreloaded", "SceneExists",
+                                  "IsScenePaused", "SceneIndex", "SceneCount",
+                                  "SceneStackDepth"}) {
+            if (StartsWithIgnoreCase(value, prefix))
+                suggestions.push_back({std::string(value) + "(", EventIcon::Function});
+        }
     }
     if (suggestions.size() > 8)
         suggestions.resize(8);
@@ -321,6 +327,15 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
     }
     for (const char* item : {"MouseX", "MouseY", "MouseNX", "MouseNY", "MouseDX", "MouseDY",
                              "MouseWheel", "MouseGroundX", "MouseGroundZ"}) {
+        if (wrappedButton(item)) {
+            insertion = item;
+            inserted = true;
+        }
+    }
+    lineWidth = 0.0F;
+    ImGui::TextDisabled("Scene");
+    for (const char* item : {"SceneLoadingProgress(", "ScenePreloaded(", "SceneExists(",
+                             "IsScenePaused(", "SceneIndex(", "SceneCount(", "SceneStackDepth("}) {
         if (wrappedButton(item)) {
             insertion = item;
             inserted = true;

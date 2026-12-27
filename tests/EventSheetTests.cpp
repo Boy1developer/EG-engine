@@ -2935,6 +2935,157 @@ void TestSceneStack()
                   "after a return to the bottom: previous is empty");
         }
     }
+    // Numeric scene expressions: the constant queries fold from the settings
+    // at Compile; the two preloader-backed ones stay dynamic. Unknown names
+    // and missing preloaders read NaN, which never passes in either direction.
+    {
+        const auto numericSettings = [] {
+            eg::EventRuntimeSettings settings;
+            settings.sceneName = "B";
+            settings.previousSceneName = "A";
+            settings.pausedSceneNames = {"A"};
+            settings.sceneNames = {"A", "B", "C"};
+            return settings;
+        };
+        const auto numericMarks = [&](const char* left, const char* right,
+                                      const eg::CompareOp op,
+                                      eg::AssetPreloader* preloader = nullptr) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareNumbers;
+            row->value = left;
+            row->secondValue = right;
+            row->compare = op;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionY;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {"99"};
+            eg::EventRuntimeSettings settings = numericSettings();
+            settings.preloader = preloader;
+            eg::EventRuntime runtime;
+            runtime.Start(scene, settings);
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->transform.position.y == 99.0F;
+        };
+        Check(numericMarks("SceneExists(\"C\")", "1", eg::CompareOp::Equal),
+              "numeric exists finds a project scene");
+        Check(numericMarks("SceneExists(\"Nope\")", "0", eg::CompareOp::Equal),
+              "numeric exists is 0 for an unknown scene");
+        Check(numericMarks("SceneExists(SceneName())", "1", eg::CompareOp::Equal),
+              "numeric exists of the current scene");
+        Check(numericMarks("SceneExists(PreviousSceneName())", "1", eg::CompareOp::Equal),
+              "numeric exists of the previous scene");
+        Check(numericMarks("IsScenePaused(\"A\")", "1", eg::CompareOp::Equal),
+              "the scene below is paused");
+        Check(numericMarks("IsScenePaused(\"B\")", "0", eg::CompareOp::Equal),
+              "the current scene is not paused");
+        Check(numericMarks("IsScenePaused(PreviousSceneName())", "1", eg::CompareOp::Equal),
+              "the previous scene is the paused one");
+        Check(numericMarks("SceneIndex(\"C\")", "2", eg::CompareOp::Equal),
+              "scene index is 0-based");
+        Check(numericMarks("SceneIndex(PreviousSceneName())", "0", eg::CompareOp::Equal),
+              "the previous scene has index 0 here");
+        Check(!numericMarks("SceneIndex(\"x\")", "0", eg::CompareOp::Equal) &&
+                  !numericMarks("SceneIndex(\"x\")", "0", eg::CompareOp::NotEqual),
+              "an unknown scene index is NaN in both directions");
+        Check(numericMarks("SceneCount()", "3", eg::CompareOp::Equal), "scene count");
+        Check(numericMarks("SceneStackDepth()", "2", eg::CompareOp::Equal),
+              "stack depth counts the paused scene below");
+        Check(numericMarks("scenecount()", "3", eg::CompareOp::Equal),
+              "numeric scene names are case-insensitive");
+        Check(!numericMarks("SceneLoadingProgress(\"B\")", "0", eg::CompareOp::Equal) &&
+                  !numericMarks("SceneLoadingProgress(\"B\")", "0", eg::CompareOp::NotEqual),
+              "progress without a preloader never passes");
+        Check(!numericMarks("ScenePreloaded(\"B\")", "1", eg::CompareOp::Equal) &&
+                  !numericMarks("ScenePreloaded(\"B\")", "0", eg::CompareOp::Equal),
+              "preloaded without a preloader is NaN");
+        // The same functions as action arguments (X preset to 7 so a NaN
+        // write, which must be skipped, stays visible).
+        const auto actionX = [&](const char* expr) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            scene.FindObject(cubeId)->transform.position.x = 7.0F;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionX;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {expr};
+            eg::EventRuntime runtime;
+            runtime.Start(scene, numericSettings());
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->transform.position.x;
+        };
+        Check(actionX("SceneIndex(\"C\")") == 2.0F, "action argument: scene index");
+        Check(actionX("SceneCount()") == 3.0F, "action argument: scene count");
+        Check(actionX("SceneStackDepth()") == 2.0F, "action argument: stack depth");
+        Check(actionX("SceneExists(\"C\")") == 1.0F, "action argument: scene exists");
+        Check(actionX("IsScenePaused(\"A\")") == 1.0F, "action argument: scene paused");
+        Check(actionX("SceneCount() / 0") == 7.0F, "SceneCount()/0 writes nothing");
+        {
+            // ToString of a numeric scene function inside a string term.
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareStrings;
+            row->value = "ToString(SceneCount())";
+            row->secondValue = "\"3\"";
+            row->compare = eg::CompareOp::Equal;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionY;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {"99"};
+            eg::EventRuntime runtime;
+            runtime.Start(scene, numericSettings());
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.y == 99.0F,
+                  "ToString(SceneCount()) formats the count");
+        }
+        {
+            // With a preloader: the asset-less scene B reports progress 1 and
+            // preloaded; an unknown scene has progress NaN and preloaded 0.
+            const auto loadEmptyScene = [](void*, const std::string& name,
+                                           eg::Scene& outScene) {
+                if (name != "B")
+                    return false;
+                outScene.AddObject(eg::ObjectType::Cube);
+                return true;
+            };
+            eg::AssetPreloader preloader;
+            preloader.Configure({}, {nullptr, loadEmptyScene});
+            Check(numericMarks("SceneLoadingProgress(\"B\")", "1", eg::CompareOp::Equal,
+                               &preloader),
+                  "progress of a loaded scene is 1");
+            Check(numericMarks("ScenePreloaded(\"B\")", "1", eg::CompareOp::Equal, &preloader),
+                  "a loaded scene is preloaded");
+            Check(numericMarks("ScenePreloaded(\"Nowhere\")", "0", eg::CompareOp::Equal,
+                               &preloader),
+                  "an unknown scene is not preloaded (0, not NaN, with a preloader)");
+            Check(!numericMarks("SceneLoadingProgress(\"Nowhere\")", "0",
+                                eg::CompareOp::NotEqual, &preloader) &&
+                      !numericMarks("SceneLoadingProgress(\"Nowhere\")", "0",
+                                    eg::CompareOp::Equal, &preloader),
+                  "progress of an unknown scene never passes");
+            preloader.Stop();
+        }
+        {
+            eg::Scene scene;
+            scene.AddObject(eg::ObjectType::Cube).name = "Level";
+            std::string stored;
+            std::string error;
+            Check(eg::ToStorageForm("SceneExists(\"Level\")", scene, stored, &error) &&
+                      stored == "SceneExists(\"Level\")",
+                  "storage form keeps a quoted scene name even when an object shares it");
+        }
+    }
     // The new kinds round trip through the catalog, validation and the scene
     // document (format v20).
     {

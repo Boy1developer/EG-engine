@@ -164,6 +164,16 @@ void TestClipboardRoundTrip()
     const auto parsedEvents = ParseEventClipboard(SerializeEventClipboard(eventPayload));
     Check(parsedEvents.has_value() && parsedEvents->events == eventPayload.events,
           "an event clipboard round trips");
+
+    EventClipboardPayload scenePayload;
+    scenePayload.kind = EventClipboardKind::Condition;
+    scenePayload.origin = "project/scene:main";
+    Condition sceneRow = MakeCondition(sheet, ConditionKind::CompareNumbers);
+    sceneRow.value = "SceneExists(\"Level\")";
+    scenePayload.conditions = {sceneRow};
+    const auto parsedScene = ParseEventClipboard(SerializeEventClipboard(scenePayload));
+    Check(parsedScene.has_value() && parsedScene->conditions == scenePayload.conditions,
+          "the clipboard keeps the quoted scene name of a numeric scene function");
 }
 
 void TestFreshIds()

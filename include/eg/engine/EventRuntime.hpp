@@ -262,6 +262,9 @@ struct CompiledSheet {
     std::vector<ExprOp> bytecode;
     std::vector<StringValue> stringValues;
     std::vector<StringTerm> stringTerms;
+    // Resolved names behind the dynamic PushScene queries (loading progress
+    // and preloaded), deduplicated at Compile; op.object indexes this table.
+    std::vector<std::string> sceneQueryNames;
     std::uint64_t sceneRevision = 0;
     MouseUsage mouse;
     bool empty() const { return events.empty(); }
