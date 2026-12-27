@@ -1637,6 +1637,8 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
                 }
                 ImGui::TreePop();
             }
+            ImGui::Separator();
+            ImGui::Spacing();
             if (ImGui::TreeNodeEx("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
                 if (MatchesSearch("Change scene", m_search)) {
                     ImGui::PushID(9102);
@@ -1803,6 +1805,8 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
             othersItem("Compare two strings", ConditionKind::CompareStrings, true);
             ImGui::TreePop();
         }
+        ImGui::Separator();
+        ImGui::Spacing();
         if (ImGui::TreeNodeEx("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
             othersItem("At the beginning of the scene", ConditionKind::AtBeginningOfScene, false);
             othersItem("Does scene exist", ConditionKind::SceneExists, true);
