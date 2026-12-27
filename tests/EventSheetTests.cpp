@@ -2169,10 +2169,11 @@ void TestStringComparison()
 {
     // The standalone string compiler: literals, escapes, concatenation,
     // SceneName() and ToString(), plus its parse errors.
-    const auto compile = [](const std::string_view text, const std::string_view name = "") {
+    const auto compile = [](const std::string_view text, const std::string_view name = "",
+                            const std::string_view previous = "") {
         eg::CompiledStringExpression compiled;
         eg::StringExpressionError error;
-        const bool ok = eg::CompileStringExpression(text, {}, name, compiled, &error);
+        const bool ok = eg::CompileStringExpression(text, {}, name, previous, compiled, &error);
         return std::pair{ok, compiled};
     };
     {
@@ -2199,12 +2200,35 @@ void TestStringComparison()
               "SceneName folds to the given name");
     }
     {
+        const auto [ok, compiled] = compile("CurrentSceneName()", "Main");
+        Check(ok && compiled.isConstant && compiled.constant == "Main",
+              "CurrentSceneName is an alias of SceneName");
+    }
+    {
+        const auto [ok, compiled] = compile("PreviousSceneName()", "Main", "Below");
+        Check(ok && compiled.isConstant && compiled.constant == "Below",
+              "PreviousSceneName folds to the scene below");
+    }
+    {
+        const auto [ok, compiled] = compile("PreviousSceneName()");
+        Check(ok && compiled.isConstant && compiled.constant.empty(),
+              "PreviousSceneName is empty at the bottom of the stack");
+    }
+    {
+        const auto [ok, compiled] = compile("SceneNameAt(0)", "Main", "Below");
+        Check(ok && !compiled.isConstant && compiled.terms.size() == 1 &&
+                  compiled.terms[0].kind == eg::CompiledStringExpression::Term::Kind::SceneNameAt,
+              "SceneNameAt stays a runtime term");
+    }
+    {
         const auto [ok, compiled] = compile("\"a\" + ToString(TimeDelta)");
         Check(ok && !compiled.isConstant && compiled.terms.size() == 2,
               "a dynamic ToString stays dynamic");
     }
     for (const char* bad : {"", "\"unterminated", "\"bad\\nescape\"", "Foo()", "\"a\" \"b\"",
-                            "ToString()", "ToString(1", "\"a\" +", "SceneName(1)", "1 + 2"}) {
+                            "ToString()", "ToString(1", "\"a\" +", "SceneName(1)", "1 + 2",
+                            "SceneNameAt()", "SceneNameAt(1", "PreviousSceneName(1)",
+                            "CurrentSceneName(2)"}) {
         const auto [ok, compiled] = compile(bad);
         (void)compiled;
         Check(!ok, std::string("invalid string expression is rejected: ") + bad);
@@ -2268,6 +2292,52 @@ void TestStringComparison()
         const std::string longName(eg::kMaxStringResultBytes + 100, 'x');
         Check(!fires("SceneName()", "\"x\"", eg::CompareOp::Equal, longName, true),
               "an over-long string result is invalid, even under Not");
+    }
+    // SceneNameAt reads the project list from the settings; empty list means
+    // only index 0 (the current scene). A bad index makes the string invalid,
+    // so the row never passes, not even negated.
+    {
+        const auto atMarks = [](const char* left, const char* right, const bool negate,
+                                const bool withNames) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareStrings;
+            row->value = left;
+            row->secondValue = right;
+            row->compare = eg::CompareOp::Equal;
+            row->negate = negate;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionY;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {"99"};
+            eg::EventRuntimeSettings settings;
+            settings.sceneName = withNames ? "B" : "Solo";
+            if (withNames)
+                settings.sceneNames = {"A", "B"};
+            eg::EventRuntime runtime;
+            runtime.Start(scene, settings);
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->transform.position.y == 99.0F;
+        };
+        Check(atMarks("SceneNameAt(0)", "\"A\"", false, true),
+              "SceneNameAt(0) reads the first project scene");
+        Check(atMarks("SceneNameAt(1)", "\"B\"", false, true),
+              "SceneNameAt(1) reads the second project scene");
+        Check(atMarks("SceneNameAt(1 + 0 * TimeDelta)", "\"B\"", false, true),
+              "SceneNameAt accepts a dynamic index");
+        Check(atMarks("SceneNameAt(0)", "\"Solo\"", false, false),
+              "without a project list only index 0 is the current scene");
+        Check(!atMarks("SceneNameAt(1)", "\"Solo\"", false, false),
+              "index 1 is out of range without a project list");
+        for (const char* bad : {"SceneNameAt(-1)", "SceneNameAt(1.5)", "SceneNameAt(0/0)",
+                                "SceneNameAt(2)"}) {
+            Check(!atMarks(bad, "\"A\"", false, true) && !atMarks(bad, "\"A\"", true, true),
+                  std::string("a bad SceneNameAt index never passes: ") + bad);
+        }
     }
     // No allocation after warm-up with a dynamic string term.
     {
@@ -2742,6 +2812,128 @@ void TestSceneStack()
         tick(stack);
         Check(stack.Depth() == 2 && stack.ActiveName() == "B",
               "an unknown target with stop-others leaves the stack unchanged");
+    }
+    // PreviousSceneName tracks the stack below: the pusher after a push, the
+    // scene under the replacement after a change, empty after a return to
+    // the bottom. CurrentSceneName and SceneNameAt read the same context.
+    {
+        const auto stringEvent = [](eg::Scene& scene, const std::uint64_t cubeId,
+                                    const eg::ObjectProperty property, const char* left,
+                                    const char* right, const char* value) {
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareStrings;
+            row->value = left;
+            row->secondValue = right;
+            row->compare = eg::CompareOp::Equal;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = property;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {value};
+            return event;
+        };
+        const auto pos = [](const eg::Scene* scene, const std::uint64_t cubeId,
+                            const eg::ObjectProperty property) {
+            const eg::Vec3& p = scene->FindObject(cubeId)->transform.position;
+            return property == eg::ObjectProperty::PositionX ? p.x
+                   : property == eg::ObjectProperty::PositionY ? p.y
+                                                               : p.z;
+        };
+        {
+            eg::Scene sceneA;
+            sceneA.AddObject(eg::ObjectType::Cube);
+            eg::Event* push = sceneA.Events().AddEvent();
+            tickCountEquals(sceneA, push->id, "1");
+            switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+
+            eg::Scene sceneB;
+            const std::uint64_t cubeB = sceneB.AddObject(eg::ObjectType::Cube).id;
+            stringEvent(sceneB, cubeB, eg::ObjectProperty::PositionX,
+                        "PreviousSceneName()", "\"A\"", "5");
+            stringEvent(sceneB, cubeB, eg::ObjectProperty::PositionY,
+                        "CurrentSceneName()", "\"B\"", "6");
+            stringEvent(sceneB, cubeB, eg::ObjectProperty::PositionZ,
+                        "SceneNameAt(2)", "\"C\"", "7");
+            eg::Scene sceneC;
+            sceneC.AddObject(eg::ObjectType::Cube);
+
+            ProviderContext provider;
+            provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+            eg::EventRuntimeSettings settings = makeSettings(provider);
+            settings.sceneNames = {"A", "B", "C"};
+            eg::SceneRuntime stack;
+            stack.Start("A", eg::Scene(sceneA), settings);
+            tick(stack);
+            Check(stack.Depth() == 2 && stack.ActiveName() == "B", "the push puts B on top");
+            tick(stack);
+            Check(pos(stack.ActiveScene(), cubeB, eg::ObjectProperty::PositionX) == 5.0F &&
+                      pos(stack.ActiveScene(), cubeB, eg::ObjectProperty::PositionY) == 6.0F &&
+                      pos(stack.ActiveScene(), cubeB, eg::ObjectProperty::PositionZ) == 7.0F,
+                  "after a push: previous is A, current is B, index 2 is C");
+        }
+        {
+            eg::Scene sceneA;
+            sceneA.AddObject(eg::ObjectType::Cube);
+            eg::Event* push = sceneA.Events().AddEvent();
+            tickCountEquals(sceneA, push->id, "1");
+            switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+
+            eg::Scene sceneB;
+            sceneB.AddObject(eg::ObjectType::Cube);
+            eg::Event* change = sceneB.Events().AddEvent();
+            switchAction(sceneB, change->id, eg::ActionKind::ChangeScene, "\"C\"");
+
+            eg::Scene sceneC;
+            const std::uint64_t cubeC = sceneC.AddObject(eg::ObjectType::Cube).id;
+            stringEvent(sceneC, cubeC, eg::ObjectProperty::PositionX,
+                        "PreviousSceneName()", "\"A\"", "5");
+            stringEvent(sceneC, cubeC, eg::ObjectProperty::PositionY,
+                        "CurrentSceneName()", "\"C\"", "6");
+
+            ProviderContext provider;
+            provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+            eg::EventRuntimeSettings settings = makeSettings(provider);
+            settings.sceneNames = {"A", "B", "C"};
+            eg::SceneRuntime stack;
+            stack.Start("A", eg::Scene(sceneA), settings);
+            tick(stack);
+            tick(stack);
+            Check(stack.Depth() == 2 && stack.ActiveName() == "C",
+                  "the change replaces B with C above A");
+            tick(stack);
+            Check(pos(stack.ActiveScene(), cubeC, eg::ObjectProperty::PositionX) == 5.0F &&
+                      pos(stack.ActiveScene(), cubeC, eg::ObjectProperty::PositionY) == 6.0F,
+                  "after a change: previous is A below, current is C");
+        }
+        {
+            eg::Scene sceneA;
+            const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* push = sceneA.Events().AddEvent();
+            tickCountEquals(sceneA, push->id, "1");
+            switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+            eg::Event* resumed = stringEvent(sceneA, cubeA, eg::ObjectProperty::PositionY,
+                                             "PreviousSceneName()", "\"\"", "7");
+            eg::Condition* resumedRow = sceneA.Events().AddCondition(resumed->id);
+            resumedRow->kind = eg::ConditionKind::SceneJustResumed;
+
+            eg::Scene sceneB;
+            sceneB.AddObject(eg::ObjectType::Cube);
+            eg::Event* back = sceneB.Events().AddEvent();
+            switchAction(sceneB, back->id, eg::ActionKind::ReturnToPreviousScene, "");
+
+            ProviderContext provider;
+            provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+            eg::SceneRuntime stack;
+            stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+            tick(stack);
+            tick(stack);
+            Check(stack.Depth() == 1 && stack.ActiveName() == "A", "the return pops back to A");
+            tick(stack);
+            Check(pos(stack.ActiveScene(), cubeA, eg::ObjectProperty::PositionY) == 7.0F,
+                  "after a return to the bottom: previous is empty");
+        }
     }
     // The new kinds round trip through the catalog, validation and the scene
     // document (format v20).

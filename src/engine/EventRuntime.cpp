@@ -1230,6 +1230,19 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
         compiled.opcode = ConditionOp::SceneExists;
         if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
             return false;
+        {
+            // A constant name is searched once here; the evaluator then
+            // never touches strings for this row (negate still applies).
+            const CompiledSheet::StringValue& value =
+                m_sheet.stringValues[compiled.stringValue];
+            if (value.isConstant && value.constant.size() <= kMaxStringResultBytes) {
+                bool exists = value.constant == m_settings.sceneName;
+                for (const std::string& name : m_settings.sceneNames)
+                    exists = exists || value.constant == name;
+                compiled.secondConstantValue = true;
+                compiled.secondConstant = exists ? 1.0F : 0.0F;
+            }
+        }
         break;
     case ConditionKind::ScenePreloaded:
         compiled.opcode = ConditionOp::ScenePreloaded;
@@ -1618,7 +1631,8 @@ bool EventRuntime::AppendStringExpression(const std::string& text, const Scene& 
     context.objectContext = const_cast<Scene*>(&scene);
     CompiledStringExpression compiled;
     StringExpressionError error;
-    if (!CompileStringExpression(text, context, m_settings.sceneName, compiled, &error))
+    if (!CompileStringExpression(text, context, m_settings.sceneName,
+                                 m_settings.previousSceneName, compiled, &error))
         return false;
     CompiledSheet::StringValue value;
     value.isConstant = compiled.isConstant;
@@ -1638,6 +1652,12 @@ bool EventRuntime::AppendStringExpression(const std::string& text, const Scene& 
                 break;
             case CompiledStringExpression::Term::Kind::Number:
                 stored.kind = CompiledSheet::StringTerm::Kind::Number;
+                if (!RewriteNumberOps(term.number, scene) ||
+                    !AppendCompiledNumber(term.number, stored.value))
+                    return false;
+                break;
+            case CompiledStringExpression::Term::Kind::SceneNameAt:
+                stored.kind = CompiledSheet::StringTerm::Kind::SceneNameAt;
                 if (!RewriteNumberOps(term.number, scene) ||
                     !AppendCompiledNumber(term.number, stored.value))
                     return false;
@@ -1690,6 +1710,23 @@ bool EventRuntime::EvaluateString(const std::uint32_t valueIndex, TickContext& c
             const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), number);
             if (converted.ec != std::errc{} ||
                 !append(std::string_view(buffer, converted.ptr)))
+                return false;
+            break;
+        }
+        case CompiledSheet::StringTerm::Kind::SceneNameAt: {
+            const float number = EvaluateValue(term.value, context);
+            // The index must be finite, integral and in range; anything
+            // else makes the whole string invalid (never a silent name).
+            if (!std::isfinite(number) ||
+                !CompareValues(number, std::trunc(number), CompareOp::Equal))
+                return false;
+            const std::size_t count =
+                m_settings.sceneNames.empty() ? 1 : m_settings.sceneNames.size();
+            if (number < 0.0F || number >= static_cast<float>(count))
+                return false;
+            const std::size_t index = static_cast<std::size_t>(number);
+            if (!append(m_settings.sceneNames.empty() ? m_settings.sceneName
+                                                     : m_settings.sceneNames[index]))
                 return false;
             break;
         }
@@ -2107,6 +2144,11 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
         result = m_sceneResumedThisTick;
         break;
     case ConditionOp::SceneExists: {
+        if (condition.secondConstantValue) {
+            // Found (or not) at Compile; no string work per tick.
+            result = condition.secondConstant > 0.5F;
+            break;
+        }
         if (!EvaluateString(condition.stringValue, context, m_stringLeft)) {
             ReportInvalidCondition(conditionIndex, condition);
             return ConditionOutcome::Invalid;

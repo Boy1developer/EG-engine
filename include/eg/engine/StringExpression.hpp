@@ -10,7 +10,8 @@
 namespace eg {
 
 // The small string expression language for the string conditions: quoted
-// literals (with \" and \\ escapes), '+' concatenation, SceneName() and
+// literals (with \" and \\ escapes), '+' concatenation, SceneName(),
+// CurrentSceneName(), PreviousSceneName(), SceneNameAt(index) and
 // ToString(numericExpression). It is separate from the numeric language
 // because the numeric compiler only knows numbers; this one folds constant
 // terms at compile time and leaves the dynamic terms (a numeric ToString of
@@ -25,7 +26,7 @@ struct StringExpressionError {
 
 struct CompiledStringExpression {
     struct Term {
-        enum class Kind : std::uint8_t { Literal, SceneName, Number };
+        enum class Kind : std::uint8_t { Literal, SceneName, Number, SceneNameAt };
         Kind kind = Kind::Literal;
         std::string literal; // Literal only
         CompiledExpression number; // Number only
@@ -36,7 +37,8 @@ struct CompiledStringExpression {
 };
 
 bool CompileStringExpression(std::string_view text, const ExpressionContext& context,
-                             std::string_view sceneName, CompiledStringExpression& result,
+                             std::string_view sceneName, std::string_view previousSceneName,
+                             CompiledStringExpression& result,
                              StringExpressionError* error = nullptr);
 
 // Number formatting shared by ToString(...) terms: the shortest form that

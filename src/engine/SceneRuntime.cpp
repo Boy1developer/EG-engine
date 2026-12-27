@@ -52,6 +52,13 @@ bool SceneRuntime::PushEntry(std::string name, Scene&& scene)
     entry.scene = std::move(scene);
     EventRuntimeSettings settings = m_settings;
     settings.sceneName = entry.name;
+    // The entries below never change while this entry lives, so the stack
+    // context is a compile-time constant for its runtime.
+    settings.pausedSceneNames.clear();
+    settings.pausedSceneNames.reserve(m_stack.size());
+    for (const Entry& below : m_stack)
+        settings.pausedSceneNames.push_back(below.name);
+    settings.previousSceneName = m_stack.empty() ? std::string() : m_stack.back().name;
     settings.preloader = &m_preloader;
     entry.runtime.Start(entry.scene, settings);
     m_stack.push_back(std::move(entry));

@@ -243,7 +243,7 @@ struct CompiledSheet {
     // One term of a string expression: a literal slice owned by the sheet,
     // the current scene name, or a numeric value index.
     struct StringTerm {
-        enum class Kind : std::uint8_t { Literal, SceneName, Number };
+        enum class Kind : std::uint8_t { Literal, SceneName, Number, SceneNameAt };
         Kind kind = Kind::Literal;
         std::string literal;
         std::uint32_t value = 0;
@@ -357,6 +357,12 @@ struct EventRuntimeSettings {
     std::string sceneName;
     // Every project scene name for Does scene exist (empty = only sceneName).
     std::vector<std::string> sceneNames;
+    // Scene stack context, filled by the scene stack before Start (empty {}
+    // for a standalone runtime): the scene directly below this one and every
+    // paused scene below it, bottom first. These never change while this
+    // runtime lives, so expressions read them as constants.
+    std::string previousSceneName;
+    std::vector<std::string> pausedSceneNames;
 };
 
 // One material the renderer should prepare at Play start: the material and

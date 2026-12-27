@@ -400,7 +400,7 @@ ExpressionFeedback StringExpressionCheck(const std::string& text, const Scene& s
     context.objectContext = const_cast<Scene*>(&scene);
     eg::CompiledStringExpression compiled;
     eg::StringExpressionError error;
-    if (!eg::CompileStringExpression(text, context, "", compiled, &error)) {
+    if (!eg::CompileStringExpression(text, context, "", "", compiled, &error)) {
         std::string hint = error.message.empty() ? "Invalid text expression" : error.message;
         if (error.column > 0)
             hint += " (column " + std::to_string(error.column) + ")";
@@ -2343,7 +2343,8 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
             StringExpressionField(scene, "First text", draft.value);
             StringExpressionField(scene, "Second text", draft.secondValue);
             ImGui::TextDisabled(
-                "Text expressions: \"literal\", SceneName(), ToString(number), joined with +.");
+                "Text expressions: \"literal\", SceneName(), CurrentSceneName(), "
+                "PreviousSceneName(), SceneNameAt(index), ToString(number), joined with +.");
         } else if (draft.kind == ConditionKind::SceneExists) {
             StringExpressionField(scene, "Scene name or text expression", draft.value);
             ImGui::TextDisabled("For example \"Level 2\" or SceneName() + \" copy\".");

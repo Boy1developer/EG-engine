@@ -84,7 +84,7 @@ bool StringCompiles(const std::string& text, const eg::Scene& scene)
     context.objectContext = const_cast<eg::Scene*>(&scene);
     eg::CompiledStringExpression compiled;
     eg::StringExpressionError error;
-    return CompileStringExpression(text, context, "", compiled, &error);
+    return CompileStringExpression(text, context, "", "", compiled, &error);
 }
 
 // First expression error for a stored value, plus the first warning.
@@ -526,7 +526,7 @@ const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::
                 return std::string("Enter a text expression");
             CompiledStringExpression compiled;
             StringExpressionError error;
-            if (!CompileStringExpression(text, context, "", compiled, &error))
+            if (!CompileStringExpression(text, context, "", "", compiled, &error))
                 return error.message.empty() ? std::string("Invalid text expression")
                                              : error.message;
             return std::string{};
