@@ -4228,17 +4228,21 @@ void TestMousePicking()
         input.mouse.frame = 11;
         input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
         input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
-        for (int tick = 0; tick < 3; ++tick)
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        // The latch delivers the press edge to the first tick only; later
+        // ticks of the same frame keep the level with no edge.
+        input.mouse.pressedEdge = 0;
+        for (int tick = 0; tick < 2; ++tick)
             runtime.Tick(scene, 1.0F / 60.0F, input);
         Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 3.0F),
               "every tick of the frame sees the hover");
-        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 30.0F),
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 10.0F),
               "a click fires once per press");
         input.mouse.frame = 12; // next frame: button still held, no new edge
         runtime.Tick(scene, 1.0F / 60.0F, input);
         Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 4.0F),
               "the next frame picks again");
-        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 30.0F),
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 10.0F),
               "a held button does not re-click");
     }
     {

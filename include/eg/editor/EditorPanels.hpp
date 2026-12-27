@@ -6,6 +6,8 @@
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneRuntime.hpp>
 #include <eg/engine/RuntimeSession.hpp>
+#include <imgui.h>
+
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/EventSheetPanel.hpp>

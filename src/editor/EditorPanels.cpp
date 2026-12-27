@@ -1451,6 +1451,8 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
             mouseContext.viewportHeight = m_playViewportHeight;
             mouseContext.captureAllowed = m_playMouseToEvents &&
                 PlayUsesMouse() && m_playViewportHovered &&
+                !m_playViewGizmoHovered && !anyPopupOpen && !inputIo.WantTextInput &&
+                !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
             mouseContext.locked = m_cursorLockDecision.lockedByGame;
             mouseContext.rayFromCenter = m_cursorLockDecision.lockedByGame;
             mouseContext.rayValid = m_playRayValid;
