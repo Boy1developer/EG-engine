@@ -2653,7 +2653,14 @@ void TestSceneStack()
         action->kind = eg::ActionKind::ChangeScene;
         action->text = target;
         action->mode = mode;
+        // The return runs only on the second tick of this scene, so it can
+        // never overwrite the change request of the first tick.
         eg::Event* back = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(back->id);
+        row->kind = eg::ConditionKind::CompareNumbers;
+        row->value = "TickCount";
+        row->secondValue = "2";
+        row->compare = eg::CompareOp::Equal;
         eg::Action* ret = scene.Events().AddAction(back->id);
         ret->kind = eg::ActionKind::ReturnToPreviousScene;
     };
