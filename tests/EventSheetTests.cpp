@@ -2653,14 +2653,13 @@ void TestSceneStack()
         action->kind = eg::ActionKind::ChangeScene;
         action->text = target;
         action->mode = mode;
-        // The return runs only on the second tick of this scene, so it can
-        // never overwrite the change request of the first tick.
+    };
+    // The scene that lands on top after the change tries to return on its
+    // first tick: at depth 1 that is a no-op, above a paused scene it pops
+    // back to it. The return cannot live in the changing scene, because a
+    // successful change replaces that scene on the stack.
+    const auto addReturn = [](eg::Scene& scene) {
         eg::Event* back = scene.Events().AddEvent();
-        eg::Condition* row = scene.Events().AddCondition(back->id);
-        row->kind = eg::ConditionKind::CompareNumbers;
-        row->value = "TickCount";
-        row->secondValue = "2";
-        row->compare = eg::CompareOp::Equal;
         eg::Action* ret = scene.Events().AddAction(back->id);
         ret->kind = eg::ActionKind::ReturnToPreviousScene;
     };
@@ -2676,6 +2675,7 @@ void TestSceneStack()
         makeStopScene("\"C\"", 1, sceneB);
         eg::Scene sceneC;
         sceneC.AddObject(eg::ObjectType::Cube);
+        addReturn(sceneC);
 
         ProviderContext provider;
         provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
@@ -2705,6 +2705,7 @@ void TestSceneStack()
         makeStopScene("\"C\"", 0, sceneB);
         eg::Scene sceneC;
         sceneC.AddObject(eg::ObjectType::Cube);
+        addReturn(sceneC);
 
         ProviderContext provider;
         provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
