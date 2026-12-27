@@ -1011,10 +1011,20 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
         return;
     EventSheet& sheet = scene.Events();
     const ImGuiIO& io = ImGui::GetIO();
+    const auto cancelDrag = [this]() {
+        m_dragMode = DragMode::None;
+        m_dragKind = DragKind::None;
+        m_dropTarget = EventDropTarget{};
+        m_rowDropEventId = 0;
+        m_rowDropAfterId = 0;
+        m_rowDropValid = false;
+        m_dragLabel.clear();
+        m_dragLabelWidth = 0.0F;
+        m_dragGrabOffsetY = 0.0F;
+    };
     if (context.readOnly || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        m_dragMode = DragMode::None;
-        m_dropTarget = EventDropTarget{};
+        cancelDrag();
         return;
     }
     if (m_dragMode == DragMode::Pending) {
@@ -1066,6 +1076,12 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
         m_dragMode = DragMode::None;
         m_dragKind = DragKind::None;
         m_dropTarget = EventDropTarget{};
+        m_rowDropEventId = 0;
+        m_rowDropAfterId = 0;
+        m_rowDropValid = false;
+        m_dragLabel.clear();
+        m_dragLabelWidth = 0.0F;
+        m_dragGrabOffsetY = 0.0F;
         return;
     }
     // Auto-scroll near the table edges; the speed grows toward the edge.
@@ -1103,7 +1119,10 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
         const ImU32 lineColor = m_dropTarget.valid
             ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
             : IM_COL32(230, 80, 80, 255);
-        drawList->AddLine({lineX, lineY}, {originX + width, lineY}, lineColor, 2.0F);
+        // Full-width boundary line with a depth tick, so the drop position
+        // reads the same from anywhere in the row (like the reference UI).
+        drawList->AddRectFilled({originX, lineY - 1.0F}, {originX + width, lineY + 1.0F},
+                                lineColor, 1.0F);
         drawList->AddTriangleFilled({lineX, lineY - 5.0F}, {lineX, lineY + 5.0F},
                                    {lineX + 7.0F, lineY}, lineColor);
         if (!m_dropTarget.valid && !m_dropTarget.reason.empty())
@@ -1125,20 +1144,29 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
             const ImU32 color = m_rowDropValid
                 ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
                 : IM_COL32(230, 80, 80, 255);
-            drawList->AddLine({startX, m_rowDropY}, {startX + lineWidth, m_rowDropY},
-                              color, 2.0F);
+            drawList->AddRectFilled({startX, m_rowDropY - 1.0F},
+                                    {startX + lineWidth, m_rowDropY + 1.0F}, color, 1.0F);
             drawList->AddTriangleFilled({startX, m_rowDropY - 5.0F},
                                        {startX, m_rowDropY + 5.0F},
                                        {startX + 7.0F, m_rowDropY}, color);
         }
     }
-    // Ghost of the dragged block follows the pointer.
-    const float ghostWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
-    drawList->AddRectFilled({io.MousePos.x + 10.0F, io.MousePos.y - 2.0F},
-                            {io.MousePos.x + 18.0F + ghostWidth, io.MousePos.y + rowHeight},
-                            ImGui::GetColorU32(ImGuiCol_PopupBg, 0.85F), 3.0F);
-    drawList->AddText({io.MousePos.x + 14.0F, io.MousePos.y},
-                      ImGui::GetColorU32(ImGuiCol_Text), m_dragLabel.c_str());
+    // Ghost of the dragged block follows the pointer (width cached at drag
+    // start, so this frame does no text measuring).
+    const float ghostWidth = m_dragLabelWidth > 0.0F
+        ? m_dragLabelWidth
+        : ImGui::CalcTextSize(m_dragLabel.c_str()).x;
+    const float ghostX = io.MousePos.x + 14.0F;
+    const float ghostY = io.MousePos.y - m_dragGrabOffsetY + 2.0F;
+    drawList->AddRectFilled({ghostX, ghostY}, {ghostX + 8.0F + ghostWidth, ghostY + rowHeight},
+                            ImGui::GetColorU32(ImGuiCol_PopupBg, 0.92F), 3.0F);
+    drawList->AddRect({ghostX, ghostY}, {ghostX + 8.0F + ghostWidth, ghostY + rowHeight},
+                      ImGui::GetColorU32(ImGuiCol_Border), 3.0F);
+    drawList->AddText({ghostX + 4.0F, ghostY}, ImGui::GetColorU32(ImGuiCol_Text),
+                      m_dragLabel.c_str());
+    if (m_dragCopy)
+        ImGui::SetTooltip("Ctrl: copy on drop");
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 }
 
 void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output)
@@ -1610,10 +1638,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                              warningColor);
                 ImGui::PushID(ImGuiId(condition.id));
                 ImGui::SetCursorScreenPos({leftX + indent, rowY});
-                // The row only claims the width of its text: the rest of the
-                // event counts as empty space for the event context menu.
-                const float conditionWidth =
-                    (std::min)(columnWidth - indent, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
+                // The whole column is grabbable (not just the sentence), so a
+                // drag can start anywhere in the row; the event menu still
+                // owns the empty space below the add bar.
+                const float conditionWidth = columnWidth - indent;
                 ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowBlockHeight));
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
@@ -1636,14 +1664,25 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     m_rowDragScope = SelectionScope::Conditions;
                     m_dragStartX = io.MousePos.x;
                     m_dragStartY = io.MousePos.y;
+                    m_dragGrabOffsetY = io.MousePos.y - rowY;
                     m_dragLabel = IsSelected(condition.id) && m_selectedIds.size() > 1
                         ? std::to_string(m_selectedIds.size()) + " conditions"
                         : "1 condition";
+                    m_dragLabelWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
                 }
                 if (m_dragMode == DragMode::Active && m_dragKind == DragKind::Row && hovered) {
                     m_rowDropEventId = event.id;
-                    m_rowDropAfterId = condition.id;
-                    m_rowDropY = rowY + rowBlockHeight;
+                    // Drop after this row when the pointer is in its lower
+                    // half, before it in the upper half (reference-style).
+                    const bool after = io.MousePos.y >= rowY + rowBlockHeight * 0.5F;
+                    if (after) {
+                        m_rowDropAfterId = condition.id;
+                    } else if (row > 0) {
+                        m_rowDropAfterId = event.conditions[row - 1].id;
+                    } else {
+                        m_rowDropAfterId = 0;
+                    }
+                    m_rowDropY = after ? rowY + rowBlockHeight : rowY;
                     m_rowDropValid = m_rowDragScope == SelectionScope::Conditions;
                 }
                 if (selectedRow) {
@@ -1735,8 +1774,7 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                                               warningColor);
                 ImGui::PushID(ImGuiId(action.id));
                 ImGui::SetCursorScreenPos({rightX, rowY});
-                const float actionWidth =
-                    (std::min)(rightWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
+                const float actionWidth = rightWidth;
                 ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowBlockHeight));
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
@@ -1759,14 +1797,23 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     m_rowDragScope = SelectionScope::Actions;
                     m_dragStartX = io.MousePos.x;
                     m_dragStartY = io.MousePos.y;
+                    m_dragGrabOffsetY = io.MousePos.y - rowY;
                     m_dragLabel = IsSelected(action.id) && m_selectedIds.size() > 1
                         ? std::to_string(m_selectedIds.size()) + " actions"
                         : "1 action";
+                    m_dragLabelWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
                 }
                 if (m_dragMode == DragMode::Active && m_dragKind == DragKind::Row && hovered) {
                     m_rowDropEventId = event.id;
-                    m_rowDropAfterId = action.id;
-                    m_rowDropY = rowY + rowBlockHeight;
+                    const bool after = io.MousePos.y >= rowY + rowBlockHeight * 0.5F;
+                    if (after) {
+                        m_rowDropAfterId = action.id;
+                    } else if (row > 0) {
+                        m_rowDropAfterId = event.actions[row - 1].id;
+                    } else {
+                        m_rowDropAfterId = 0;
+                    }
+                    m_rowDropY = after ? rowY + rowBlockHeight : rowY;
                     m_rowDropValid = m_rowDragScope == SelectionScope::Actions;
                 }
                 if (selectedRow) {
@@ -1911,10 +1958,12 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             m_dragSourceId = event.id;
             m_dragStartX = io.MousePos.x;
             m_dragStartY = io.MousePos.y;
+            m_dragGrabOffsetY = io.MousePos.y - top;
             m_dragLabel = m_numbers[index];
             const std::size_t subtree = sheet.SubtreeEnd(index) - index;
             if (subtree > 1)
                 m_dragLabel += "  +" + std::to_string(subtree - 1);
+            m_dragLabelWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
         }
         if (!context.readOnly && !rowHovered && eventHovered &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
