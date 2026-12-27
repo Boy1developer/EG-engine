@@ -4238,15 +4238,16 @@ void TestMousePicking()
               "every tick of the frame sees the hover");
         Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 10.0F),
               "a click fires once per press");
-        // The hover row moved the object up on every hover tick; put it back
-        // under the ray so the next frame picks it again (a moved object
-        // legitimately leaves the ray, which is not a latch failure).
-        scene.FindObject(nearId)->transform.position.y = 0.0F;
+        // The hover row moved the object up on every hover tick and the
+        // click moved it +10 in X; put it back under the ray so the next
+        // frame picks it again (a moved object legitimately leaves the
+        // fixed ray, which is not a latch failure).
+        scene.FindObject(nearId)->transform.position = {0.0F, 0.0F, 0.0F};
         input.mouse.frame = 12; // next frame: button still held, no new edge
         runtime.Tick(scene, 1.0F / 60.0F, input);
         Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 1.0F),
               "the next frame picks again");
-        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 10.0F),
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 0.0F),
               "a held button does not re-click");
     }
     {
