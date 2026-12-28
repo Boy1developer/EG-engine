@@ -384,6 +384,9 @@ void TestRecoveryFiles()
     Check(eg::RecoveryPath({}, "Ignored", userDir) == userDir / "recovery" / "untitled.egscene",
           "without a project the recovery lives under the user config folder");
 
+    const std::filesystem::path manifest = root.path / "project.egproj";
+    WriteFile(manifest, "saved-manifest");
+
     eg::Scene scene;
     scene.AddObject(eg::ObjectType::Cube);
     std::string error;
@@ -395,8 +398,6 @@ void TestRecoveryFiles()
     Check(restored.Objects().size() == scene.Objects().size(),
           "the recovery round-trips the scene");
 
-    const std::filesystem::path manifest = root.path / "project.egproj";
-    WriteFile(manifest, "saved-manifest");
     Check(eg::HasNewerRecovery(projectRecovery, manifest),
           "a fresh recovery counts as newer than the manifest");
     Check(eg::HasNewerRecovery(projectRecovery, root.path / "absent.egproj"),
