@@ -846,7 +846,7 @@ bool EditorPanels::IsSceneDirty(const Scene& scene)
         m_prevKeysDown.assign(static_cast<std::size_t>(ImGuiKey_COUNT), false);
     for (int key = 0; key < ImGuiKey_COUNT; ++key) {
         const std::size_t index = static_cast<std::size_t>(key);
-        const bool downNow = io.KeysDown[key];
+        const bool downNow = ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
         inputEvent = inputEvent || (downNow != static_cast<bool>(m_prevKeysDown[index]));
         m_prevKeysDown[index] = downNow;
     }
