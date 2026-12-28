@@ -1859,11 +1859,18 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
     const std::uint32_t objectIndex = context.Resolve(condition.object);
     const std::uint32_t otherObjectIndex = context.Resolve(condition.otherObject);
     // A deleted object (or a redirect to one) makes the row invalid: it is
-    // false even when negated.
-    if ((condition.object != kNoObjectIndex &&
-         context.scene->IsRuntimeSlotDead(objectIndex)) ||
-        (condition.otherObject != kNoObjectIndex &&
-         context.scene->IsRuntimeSlotDead(otherObjectIndex)))
+    // false even when negated. Pair-relationship rows are the exception: a
+    // deleted object overlaps and contains nothing, so collision/inside
+    // read false instead (their helpers return that), and NOT can pass.
+    const bool pairRelationship = condition.opcode == ConditionOp::ObjectCollision ||
+        condition.opcode == ConditionOp::ObjectCollisionStarted ||
+        condition.opcode == ConditionOp::ObjectCollisionEnded ||
+        condition.opcode == ConditionOp::ObjectInside;
+    if (!pairRelationship &&
+        ((condition.object != kNoObjectIndex &&
+          context.scene->IsRuntimeSlotDead(objectIndex)) ||
+         (condition.otherObject != kNoObjectIndex &&
+          context.scene->IsRuntimeSlotDead(otherObjectIndex))))
         return ConditionOutcome::Invalid;
     if (condition.opcode == ConditionOp::AlwaysFalse)
         return ConditionOutcome::Invalid; // missing reference: invalid even when negated
@@ -2459,7 +2466,7 @@ EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
     SceneObject& objectA = scene.Objects()[first];
     SceneObject& objectB = scene.Objects()[second];
     if (objectA.runtimeDead || objectB.runtimeDead)
-        return PairOutcome::Invalid;
+        return PairOutcome::Separated; // a deleted object overlaps nothing
     if (objectA.type == ObjectType::DirectionalLight ||
         objectB.type == ObjectType::DirectionalLight)
         return PairOutcome::Invalid;
@@ -2580,8 +2587,9 @@ bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t sec
     }
     const SceneObject& innerObject = scene.Objects()[first];
     const SceneObject& outerObject = scene.Objects()[second];
-    if (innerObject.runtimeDead || outerObject.runtimeDead ||
-        innerObject.type == ObjectType::DirectionalLight ||
+    if (innerObject.runtimeDead || outerObject.runtimeDead)
+        return false; // a deleted object contains nothing (not invalid)
+    if (innerObject.type == ObjectType::DirectionalLight ||
         outerObject.type == ObjectType::DirectionalLight) {
         invalid = true;
         return false;

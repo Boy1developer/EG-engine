@@ -1613,6 +1613,73 @@ void TestDeleteObjectRuntime()
         session.Stop();
         Check(edit.FindObject(cubeId) != nullptr, "Stop restores the edit scene");
     }
+    // A deleted platform stops colliding and containing: NOT colliding
+    // passes again (the capsule falls) and the collision-ended edge fires.
+    {
+        eg::Scene scene;
+        const std::uint64_t platformId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t capsuleId = scene.AddObject(eg::ObjectType::Capsule).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* deleter = sheet.AddEvent();
+        eg::Condition* pressed = sheet.AddCondition(deleter->id);
+        pressed->kind = eg::ConditionKind::KeyPressed;
+        pressed->key = eg::KeyCode::D;
+        eg::Action* remove = sheet.AddAction(deleter->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = platformId;
+        eg::Event* fall = sheet.AddEvent();
+        eg::Condition* notColliding = sheet.AddCondition(fall->id);
+        notColliding->kind = eg::ConditionKind::ObjectCollision;
+        notColliding->objectId = capsuleId;
+        notColliding->otherObjectId = platformId;
+        notColliding->negate = true;
+        eg::Action* drop = sheet.AddAction(fall->id);
+        drop->kind = eg::ActionKind::ObjectNumber;
+        drop->objectId = capsuleId;
+        drop->property = eg::ObjectProperty::PositionY;
+        drop->modify = eg::ModifyOp::Add;
+        drop->args = {"-1"};
+        eg::Event* ended = sheet.AddEvent();
+        eg::Condition* collisionEnded = sheet.AddCondition(ended->id);
+        collisionEnded->kind = eg::ConditionKind::ObjectCollisionEnded;
+        collisionEnded->objectId = capsuleId;
+        collisionEnded->otherObjectId = platformId;
+        eg::Action* markEnded = sheet.AddAction(ended->id);
+        markEnded->kind = eg::ActionKind::ObjectNumber;
+        markEnded->objectId = capsuleId;
+        markEnded->property = eg::ObjectProperty::PositionX;
+        markEnded->modify = eg::ModifyOp::Set;
+        markEnded->args = {"99"};
+        eg::Event* outside = sheet.AddEvent();
+        eg::Condition* notInside = sheet.AddCondition(outside->id);
+        notInside->kind = eg::ConditionKind::ObjectInside;
+        notInside->objectId = capsuleId;
+        notInside->otherObjectId = platformId;
+        notInside->negate = true;
+        eg::Action* markOutside = sheet.AddAction(outside->id);
+        markOutside->kind = eg::ActionKind::ObjectNumber;
+        markOutside->objectId = capsuleId;
+        markOutside->property = eg::ObjectProperty::PositionZ;
+        markOutside->modify = eg::ModifyOp::Set;
+        markOutside->args = {"7"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(capsuleId)->transform.position.y == 0.0F &&
+                  scene.FindObject(capsuleId)->transform.position.z == 0.0F,
+              "while the platform exists the capsule rests on it");
+        eg::InputSnapshot deleteInput;
+        deleteInput.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, deleteInput);
+        Check(scene.FindObject(platformId) == nullptr &&
+                  scene.FindObject(capsuleId)->transform.position.y == -1.0F &&
+                  scene.FindObject(capsuleId)->transform.position.z == 7.0F,
+              "after deleting the platform the capsule falls and is outside it");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(capsuleId)->transform.position.y == -2.0F &&
+                  scene.FindObject(capsuleId)->transform.position.x == 99.0F,
+              "the capsule keeps falling and collision-ended fired");
+    }
 }
 
 void TestConditionTreeModel()
