@@ -2,6 +2,9 @@
 #include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/AtomicFile.hpp>
 #include <eg/engine/ProjectPaths.hpp>
+#include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneSerializer.hpp>
 
 #include <cstdlib>
 #include <filesystem>
@@ -238,6 +241,127 @@ void TestDurableWriteKeepsBackup()
     Check(!std::filesystem::exists(freshBackup), "keepBackup=false never creates a backup");
 }
 
+eg::Project MakeSavedProject(const std::filesystem::path& manifestPath, const std::string& modified)
+{
+    std::string sceneDocument;
+    Check(eg::SerializeScene(eg::Scene{}, sceneDocument, nullptr),
+          "test setup: an empty scene serializes");
+    eg::Project project;
+    project.manifestPath = manifestPath;
+    project.name = "Recovery Test";
+    project.engineVersion = "0.1.0";
+    project.created = "2026-12-28T00:00:00Z";
+    project.modified = modified;
+    project.activeScene = 0;
+    project.scenes = {{"Scene 1", sceneDocument, {}}};
+    return project;
+}
+
+// Saves the project twice so "<manifest>.bak" holds the first document.
+std::filesystem::path SaveProjectTwice(const std::filesystem::path& root)
+{
+    const std::filesystem::path manifestPath = root / "project.egproj";
+    std::string error;
+    Check(eg::SaveProject(MakeSavedProject(manifestPath, "2026-12-28T01:00:00Z"), &error),
+          "test setup: the first save: " + error);
+    Check(eg::SaveProject(MakeSavedProject(manifestPath, "2026-12-28T02:00:00Z"), &error),
+          "test setup: the second save: " + error);
+    return manifestPath;
+}
+
+void TestProjectRecovery()
+{
+    {
+        TempDir root("valid-manifest");
+        const std::filesystem::path manifestPath = SaveProjectTwice(root.path);
+        eg::Project loaded;
+        bool usedBackup = true;
+        std::string error;
+        Check(eg::LoadProjectWithRecovery(manifestPath, loaded, usedBackup, &error),
+              "a valid manifest loads: " + error);
+        Check(!usedBackup, "a valid manifest does not use the backup");
+        Check(loaded.modified == "2026-12-28T02:00:00Z", "the valid manifest content loads");
+    }
+    {
+        TempDir root("missing-manifest");
+        const std::filesystem::path manifestPath = SaveProjectTwice(root.path);
+        std::filesystem::remove(manifestPath);
+        eg::Project loaded;
+        bool usedBackup = false;
+        std::string error;
+        Check(eg::LoadProjectWithRecovery(manifestPath, loaded, usedBackup, &error),
+              "a missing manifest recovers: " + error);
+        Check(usedBackup, "a missing manifest uses the backup");
+        Check(loaded.modified == "2026-12-28T01:00:00Z", "the backup content loads");
+        Check(loaded.manifestPath == manifestPath,
+              "the recovered project keeps the original manifest path");
+    }
+    {
+        TempDir root("empty-manifest");
+        const std::filesystem::path manifestPath = SaveProjectTwice(root.path);
+        WriteFile(manifestPath, "");
+        eg::Project loaded;
+        bool usedBackup = false;
+        std::string error;
+        Check(eg::LoadProjectWithRecovery(manifestPath, loaded, usedBackup, &error),
+              "an empty manifest recovers: " + error);
+        Check(usedBackup, "an empty manifest uses the backup");
+        Check(loaded.modified == "2026-12-28T01:00:00Z", "the backup content loads");
+    }
+    {
+        TempDir root("truncated-manifest");
+        const std::filesystem::path manifestPath = SaveProjectTwice(root.path);
+        WriteFile(manifestPath, "{\"format\": \"eg-proj\", \"formatVer");
+        eg::Project loaded;
+        bool usedBackup = false;
+        std::string error;
+        Check(eg::LoadProjectWithRecovery(manifestPath, loaded, usedBackup, &error),
+              "a truncated manifest recovers: " + error);
+        Check(usedBackup, "a truncated manifest uses the backup");
+        Check(loaded.modified == "2026-12-28T01:00:00Z", "the backup content loads");
+    }
+    {
+        TempDir root("newer-version");
+        const std::filesystem::path manifestPath = SaveProjectTwice(root.path);
+        std::string text = ReadFile(manifestPath);
+        const std::size_t key = text.find("formatVersion");
+        Check(key != std::string::npos, "test setup: the manifest carries a format version");
+        const std::size_t digits = text.find_first_of("0123456789", key);
+        const std::size_t digitsEnd = text.find_first_not_of("0123456789", digits);
+        text.replace(digits, digitsEnd - digits, "999");
+        WriteFile(manifestPath, text);
+        eg::Project loaded;
+        bool usedBackup = true;
+        std::string error;
+        Check(!eg::LoadProjectWithRecovery(manifestPath, loaded, usedBackup, &error),
+              "a newer-version manifest still fails");
+        Check(!usedBackup, "a newer-version manifest does not fall back to the backup");
+    }
+    {
+        TempDir root("both-damaged");
+        const std::filesystem::path manifestPath = SaveProjectTwice(root.path);
+        WriteFile(manifestPath, "not json at all");
+        std::filesystem::path backup = manifestPath;
+        backup += ".bak";
+        WriteFile(backup, "also not json");
+        eg::Project loaded;
+        bool usedBackup = true;
+        std::string error;
+        Check(!eg::LoadProjectWithRecovery(manifestPath, loaded, usedBackup, &error),
+              "two damaged files fail to load");
+        Check(!usedBackup, "a failed recovery does not claim the backup");
+    }
+    {
+        TempDir root("nothing-there");
+        eg::Project loaded;
+        bool usedBackup = true;
+        std::string error;
+        Check(!eg::LoadProjectWithRecovery(root.path / "absent.egproj", loaded, usedBackup, &error),
+              "a missing project without a backup fails");
+        Check(!usedBackup, "no backup was used");
+    }
+}
+
 } // namespace
 
 int main()
@@ -249,6 +373,7 @@ int main()
     TestNonAsciiName();
     TestWriteKeepExisting();
     TestDurableWriteKeepsBackup();
+    TestProjectRecovery();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }

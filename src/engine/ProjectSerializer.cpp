@@ -1051,6 +1051,49 @@ bool LoadProject(const std::filesystem::path& manifestPath, Project& project, st
     return true;
 }
 
+bool LoadProjectWithRecovery(const std::filesystem::path& manifestPath, Project& project,
+                             bool& usedBackup, std::string* error)
+{
+    usedBackup = false;
+    if (LoadProject(manifestPath, project, error))
+        return true;
+
+    // The backup only covers a manifest that is missing, empty or not JSON
+    // at all. A readable document (including a newer-version one) keeps its
+    // original failure instead of silently opening older data.
+    const auto needsRecovery = [&]() {
+        std::error_code sizeError;
+        const std::uintmax_t fileSize = std::filesystem::file_size(manifestPath, sizeError);
+        if (sizeError || fileSize == 0)
+            return true;
+        if (fileSize > kMaximumProjectDocumentBytes)
+            return false;
+        std::ifstream stream(manifestPath, std::ios::binary);
+        if (!stream)
+            return true;
+        const std::string document((std::istreambuf_iterator<char>(stream)),
+                                   std::istreambuf_iterator<char>());
+        json::JsonValue parsed;
+        std::string parseError;
+        return !json::JsonParser(document).Parse(parsed, parseError);
+    };
+    if (!needsRecovery())
+        return false;
+
+    std::filesystem::path backupPath = manifestPath;
+    backupPath += ".bak";
+    Project recovered;
+    std::string backupError;
+    if (!LoadProject(backupPath, recovered, &backupError))
+        return false;
+    recovered.manifestPath = manifestPath;
+    project = std::move(recovered);
+    usedBackup = true;
+    if (error != nullptr)
+        error->clear();
+    return true;
+}
+
 void RebaseScenePathsToProjectRoot(Scene& scene, const std::filesystem::path& sceneDirectory,
                                    const std::filesystem::path& projectRoot)
 {

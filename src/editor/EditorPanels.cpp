@@ -802,9 +802,14 @@ void EditorPanels::StageOpenProject(const std::filesystem::path& manifestPath, c
 {
     eg::Project project;
     std::string error;
-    if (!LoadProject(manifestPath, project, &error)) {
+    bool usedBackup = false;
+    if (!LoadProjectWithRecovery(manifestPath, project, usedBackup, &error)) {
         SetStatus("Could not open project: " + error);
         return;
+    }
+    if (usedBackup) {
+        SetStatus("The project file '" + PathToUtf8(manifestPath) +
+                  "' is damaged; opened its backup instead.");
     }
     StageProjectOpen(std::move(project), scene);
 }

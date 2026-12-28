@@ -32,6 +32,13 @@ bool SaveProject(const Project& project, std::string* error = nullptr);
 bool LoadProject(const std::filesystem::path& manifestPath, Project& project,
                  std::string* error = nullptr);
 
+// Loads a project like LoadProject, but when the manifest is missing, empty
+// or not valid JSON it falls back to "<manifest>.bak" and sets usedBackup.
+// A valid newer-version manifest still fails. A recovered project keeps the
+// original manifestPath.
+bool LoadProjectWithRecovery(const std::filesystem::path& manifestPath, Project& project,
+                             bool& usedBackup, std::string* error = nullptr);
+
 // Current UTC time as an ISO-8601 string ("2026-12-13T10:00:00Z"), for
 // stamping manifest created/modified fields.
 std::string CurrentUtcTimestamp();
