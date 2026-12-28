@@ -303,8 +303,10 @@ std::size_t EventSheet::MoveSubtree(const std::uint64_t id, const std::size_t in
         return npos;
     const std::size_t end = SubtreeEnd(index);
     const std::size_t count = end - index;
+    // The boundary gaps are in-place moves: insertIndex == index reinserts
+    // at the root's own slot (only the depth changes), == end right after.
     if (insertIndex > events.size() ||
-        (insertIndex >= index && insertIndex < end))
+        (insertIndex > index && insertIndex < end))
         return npos; // out of bounds or inside the moved range
     if (newDepth > MaxEventDepth)
         return npos;

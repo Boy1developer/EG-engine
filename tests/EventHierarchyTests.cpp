@@ -454,6 +454,42 @@ void TestEventDropMath()
     Check(drop.valid, "a copied event may be dropped inside the source subtree");
     input.copy = false;
 
+    // The boundary gaps are not inside the subtree: dropping the last event
+    // right below the one above it (insertIndex == sourceIndex) only changes
+    // its depth, in one drag.
+    input.sourceId = sample.c;
+    input.hoveredIndex = sheet.IndexOf(sample.b2);
+    input.verticalFraction = 0.8F;
+    input.horizontalDepth = 2.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.c) && drop.depth == 2,
+          "the gap right before the dragged event accepts a deeper drop");
+    {
+        EventSheet boundarySheet = sample.sheet;
+        Check(boundarySheet.MoveSubtree(sample.c, drop.insertIndex, drop.depth) !=
+                  EventSheet::npos &&
+                  Depths(boundarySheet) == std::vector<std::uint8_t>({0, 0, 1, 2, 1, 2}) &&
+                  ValidateEventSheet(boundarySheet),
+              "the in-place deeper drop applies as a sub-event of the event above");
+    }
+    // Same at the other boundary: the gap right after the dragged subtree
+    // (insertIndex == sourceEnd) is an in-place drop too.
+    input.sourceId = sample.b;
+    input.hoveredIndex = sheet.IndexOf(sample.b2);
+    input.verticalFraction = 0.8F;
+    input.horizontalDepth = 0.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.c) && drop.depth == 0,
+          "the gap right after the dragged subtree is accepted");
+    {
+        EventSheet boundarySheet = sample.sheet;
+        Check(boundarySheet.MoveSubtree(sample.b, drop.insertIndex, drop.depth) !=
+                  EventSheet::npos &&
+                  Ids(boundarySheet) == Ids(sample.sheet) &&
+                  ValidateEventSheet(boundarySheet),
+              "an in-place drop at the subtree end keeps the order");
+    }
+
     // Hidden events (a collapsed parent) are skipped by the gap search.
     std::vector<bool> hidden(sheet.events.size(), false);
     hidden[sheet.IndexOf(sample.b1)] = true;

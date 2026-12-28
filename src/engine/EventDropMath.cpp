@@ -80,12 +80,16 @@ EventDropTarget ComputeEventDropTarget(const EventSheet& sheet, const EventDropI
     int depth = static_cast<int>(std::lround(input.horizontalDepth));
     depth = std::clamp(depth, minimum, maximum);
 
+    // Only the gaps strictly inside the dragged subtree are its own insides.
+    // The boundary gaps (insertIndex == sourceIndex, right before the root,
+    // and == sourceEnd, right after the subtree) are in-place drops: they
+    // keep the position and only change the depth (MoveSubtree agrees).
     if (input.copy) {
         if (sheet.events.size() + sourceSize > EventSheet::MaxEvents) {
             target.reason = "The sheet is full.";
             return target;
         }
-    } else if (target.insertIndex >= sourceIndex && target.insertIndex <= sourceEnd) {
+    } else if (target.insertIndex > sourceIndex && target.insertIndex < sourceEnd) {
         target.reason = "An event cannot be dropped inside itself.";
         return target;
     }
