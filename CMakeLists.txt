@@ -192,9 +192,12 @@ if(BUILD_TESTING)
 
     add_executable(eg_engine_robustness_tests
         tests/RobustnessTests.cpp
+        src/editor/ModelCache.cpp
     )
-    target_link_libraries(eg_engine_robustness_tests PRIVATE eg_engine_core)
+    target_link_libraries(eg_engine_robustness_tests PRIVATE eg_engine_core eg_null_renderer)
     target_include_directories(eg_engine_robustness_tests PRIVATE include)
+    target_compile_definitions(eg_engine_robustness_tests PRIVATE
+        EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
     eg_engine_enable_strict_warnings(eg_engine_robustness_tests)
     add_test(NAME eg_engine_robustness_tests COMMAND eg_engine_robustness_tests)
 endif()

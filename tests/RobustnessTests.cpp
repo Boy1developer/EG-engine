@@ -1,4 +1,5 @@
 // Robustness tests: asset copying must never overwrite existing files.
+#include <eg/editor/ModelCache.hpp>
 #include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/AtomicFile.hpp>
 #include <eg/engine/DirtyCheckPolicy.hpp>
@@ -7,6 +8,7 @@
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/render/NullRenderer.hpp>
 
 #include <chrono>
 #include <cstdlib>
@@ -16,6 +18,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 namespace {
 
@@ -458,6 +461,70 @@ void TestDirtyCheckPolicy()
     Check(policy.Update(false, false, false), "an invalid cache checks immediately");
 }
 
+// NullRenderer always reports upload failure, so the cache test derives a
+// renderer whose uploads succeed (and are remembered by key).
+class UploadingRenderer final : public eg::render::NullRenderer {
+public:
+    eg::render::MeshHandle UploadMesh(std::string_view key,
+                                      const eg::ModelData&) override
+    {
+        m_keys.insert(std::string(key));
+        return ++m_next;
+    }
+
+    bool HasMesh(std::string_view key) const override
+    {
+        return m_keys.contains(std::string(key));
+    }
+
+private:
+    eg::render::MeshHandle m_next = 0;
+    std::unordered_set<std::string> m_keys;
+};
+
+void TestFailedModelLoadRemembered()
+{
+    TempDir root("model-failure");
+    const std::filesystem::path modelPath = root.path / "broken.fbx";
+    WriteFile(modelPath, "this is not an fbx file");
+    // Backdate the broken file so the retry checks below do not depend on
+    // the file system timestamp granularity between two rapid writes.
+    std::error_code timeError;
+    std::filesystem::last_write_time(
+        modelPath, std::filesystem::file_time_type::clock::now() - std::chrono::hours(1),
+        timeError);
+    Check(!timeError, "test setup: could not backdate the broken model");
+
+    eg::SceneObject object;
+    object.type = eg::ObjectType::Model;
+    object.modelPath = "broken.fbx";
+    object.modelHash = 12345;
+
+    UploadingRenderer renderer;
+    eg::editor::ModelCache cache;
+    std::string error;
+    Check(!cache.EnsureUploaded(object, modelPath, renderer, &error),
+          "a broken model must not upload");
+    Check(!error.empty(), "a broken model must report an error");
+    const std::string firstError = error;
+    Check(!cache.EnsureUploaded(object, modelPath, renderer, &error),
+          "an unchanged broken model must stay unloaded");
+    Check(error == firstError, "the stored error is reported without reimporting");
+    Check(cache.ImportAttempts() == 1, "an unchanged broken model is imported only once");
+
+    // Rewriting the file with valid bytes and a newer write time is a retry.
+    WriteFile(modelPath,
+              ReadFile(std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx"));
+    std::filesystem::last_write_time(
+        modelPath, std::filesystem::file_time_type::clock::now() + std::chrono::hours(1),
+        timeError);
+    Check(!timeError, "test setup: could not future-date the rewritten model");
+    Check(cache.EnsureUploaded(object, modelPath, renderer, &error),
+          "the rewritten model uploads: " + error);
+    Check(cache.ImportAttempts() == 2, "a changed model file is imported again");
+    Check(cache.Find(object) != nullptr, "the imported model is cached");
+}
+
 } // namespace
 
 int main()
@@ -472,6 +539,7 @@ int main()
     TestProjectRecovery();
     TestRecoveryFiles();
     TestDirtyCheckPolicy();
+    TestFailedModelLoadRemembered();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }

@@ -1,5 +1,6 @@
 #include <eg/editor/ModelCache.hpp>
 
+#include <system_error>
 #include <utility>
 
 namespace eg::editor {
@@ -55,8 +56,26 @@ bool ModelCache::EnsureUploaded(const SceneObject& object,
     const std::string key = KeyFor(object);
     auto found = m_entries.find(key);
     if (found == m_entries.end()) {
+        std::error_code timeError;
+        std::filesystem::file_time_type writeTime =
+            std::filesystem::last_write_time(absolutePath, timeError);
+        if (timeError)
+            writeTime = std::filesystem::file_time_type{};
+        const auto failure = m_failures.find(key);
+        if (failure != m_failures.end() && failure->second.path == absolutePath &&
+            failure->second.writeTime == writeTime) {
+            SetError(error, failure->second.error);
+            return false;
+        }
         ModelData data;
-        if (!eg::ImportFbx(absolutePath, data, error)) return false;
+        std::string importError;
+        ++m_importAttempts;
+        if (!eg::ImportFbx(absolutePath, data, &importError)) {
+            m_failures[key] = Failure{absolutePath, writeTime, importError};
+            SetError(error, importError);
+            return false;
+        }
+        m_failures.erase(key);
         found = m_entries.emplace(key, Entry{std::move(data), eg::render::InvalidMeshHandle,
                                              nullptr})
                     .first;
@@ -81,6 +100,8 @@ void ModelCache::Clear(eg::render::IRenderer& renderer)
             renderer.ReleaseMesh(entry.mesh);
     }
     m_entries.clear();
+    m_failures.clear();
+    m_importAttempts = 0;
 }
 
 } // namespace eg::editor

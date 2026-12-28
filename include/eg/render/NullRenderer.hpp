@@ -7,7 +7,7 @@ namespace eg::render {
 // A renderer that draws nothing. It keeps the editor host loop and the editor
 // UI code running on machines and CI jobs without a GPU, and on platforms
 // before a real backend is wired.
-class NullRenderer final : public IRenderer {
+class NullRenderer : public IRenderer {
 public:
     bool Initialize(NativeWindowHandle window, std::uint32_t width,
                     std::uint32_t height) override;
