@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -174,10 +175,13 @@ int main(const int argc, char** argv)
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     eg::editor::EditorApp app;
+    if (options.smokeFrames > 0)
+        app.Panels().SetSuppressRestorePrompt(true);
     bool running = true;
     int frames = 0;
     float contentScale = 0.0F;
     std::string windowTitle;
+    try {
     while (running) {
         platform->PumpEvents();
         const eg::platform::PlatformEvents& events = platform->Events();
@@ -228,6 +232,22 @@ int main(const int argc, char** argv)
             running = false;
         if (app.CloseApproved())
             running = false;
+    }
+    } catch (const std::exception& exception) {
+        app.Panels().EmergencySave(app.Scene());
+        std::cerr << "Unhandled exception: " << exception.what() << '\n';
+        const std::string text = std::string("The editor hit an unexpected error: ") +
+                                 exception.what();
+        eg::editor::ShowErrorMessageBox(L"EG Engine", std::wstring(text.begin(), text.end()));
+        return 1;
+    } catch (...) {
+        app.Panels().EmergencySave(app.Scene());
+        std::cerr << "Unhandled unknown exception in the editor loop.\n";
+        eg::editor::ShowErrorMessageBox(
+            L"EG Engine",
+            L"The editor hit an unexpected error. An emergency recovery file was written "
+            L"when possible.");
+        return 1;
     }
 
     uiBackend->Shutdown();

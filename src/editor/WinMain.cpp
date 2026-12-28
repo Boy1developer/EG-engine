@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
+#include <exception>
 
 namespace {
 
@@ -434,6 +436,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     eg::editor::EditorApp app;
     MSG message{};
     bool running = true;
+    try {
     while (running) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) {
@@ -482,6 +485,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         app.EndFrame(renderer, nullptr);
         if (app.CloseApproved())
             running = false;
+    }
+    } catch (const std::exception& exception) {
+        app.Panels().EmergencySave(app.Scene());
+        std::wstring text = L"Unhandled exception: ";
+        text += std::wstring(exception.what(),
+                             exception.what() + std::strlen(exception.what()));
+        eg::editor::WriteStartupLog(text.c_str());
+        MessageBoxW(window, text.c_str(), L"EG Engine", MB_OK | MB_ICONERROR);
+        return 1;
+    } catch (...) {
+        app.Panels().EmergencySave(app.Scene());
+        eg::editor::WriteStartupLog(L"Unhandled unknown exception in the editor loop.");
+        MessageBoxW(window,
+                    L"The editor hit an unexpected error. An emergency recovery file was "
+                    L"written when possible.",
+                    L"EG Engine", MB_OK | MB_ICONERROR);
+        return 1;
     }
 
     g_renderer = nullptr;

@@ -76,6 +76,10 @@ public:
     // unsaved-changes prompt decides whether the window may close.
     void RequestClose(const Scene& scene);
     bool CloseApproved() const;
+    // Best-effort emergency recovery write used by the hosts' crash handlers.
+    void EmergencySave(const Scene& scene) noexcept;
+    // Suppresses the startup restore prompt (CI smoke runs).
+    void SetSuppressRestorePrompt(const bool suppress) { m_suppressRestorePrompt = suppress; }
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
@@ -146,6 +150,10 @@ private:
     void ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
                               std::uintptr_t ownerWindow);
     void DrawUnsavedChangesPrompt();
+    void DrawRestorePrompt(Scene& scene);
+    void RestoreRecovery(Scene& scene);
+    void CheckForRecovery();
+    std::filesystem::path CurrentRecoveryPath() const;
     bool IsSceneDirty(const Scene& scene);
     bool SaveCurrentSceneAndProject(Scene& scene);
     void NoteSceneSaved(const Scene& scene);
@@ -289,6 +297,12 @@ private:
     RecentProjects m_recentProjects;
     bool m_recentProjectsLoaded = false;
     bool m_frameDirty = false;
+    float m_autosaveTimer = 0.0F;
+    bool m_restorePromptPending = false;
+    bool m_restorePromptRequested = false;
+    bool m_restorePromptShown = false;
+    bool m_startupRecoveryChecked = false;
+    bool m_suppressRestorePrompt = false;
     std::string m_lastWindowTitle;
     std::string m_projectIniPath;
     const std::string m_defaultIniPath = "imgui.ini";

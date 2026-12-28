@@ -11,6 +11,7 @@
 #include <eg/engine/ProjectCopy.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/Recovery.hpp>
 #include <eg/engine/SceneReferences.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
@@ -685,6 +686,8 @@ void EditorPanels::ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& ren
             return;
         }
     }
+    if (decision == SwitchDecision::Discard)
+        DiscardRecovery(CurrentRecoveryPath());
     PendingProjectSwitch pending = std::move(*m_pendingSwitch);
     m_pendingSwitch.reset();
     FinalizeSwitch(std::move(pending), scene, renderer, ownerWindow);
@@ -721,6 +724,106 @@ void EditorPanels::DrawUnsavedChangesPrompt()
     } else if (m_unsavedPromptShown) {
         // Popup dismissed without a button choice (Esc / close button).
         m_switchDecision = SwitchDecision::Cancel;
+    }
+}
+
+std::filesystem::path EditorPanels::CurrentRecoveryPath() const
+{
+    if (m_hasProject && !m_project.rootPath.empty()) {
+        std::string sceneName;
+        if (m_currentSceneIndex < m_project.scenes.size())
+            sceneName = m_project.scenes[m_currentSceneIndex].name;
+        return RecoveryPath(m_project.rootPath, sceneName, UserConfigDirectory());
+    }
+    return RecoveryPath({}, {}, UserConfigDirectory());
+}
+
+void EditorPanels::CheckForRecovery()
+{
+    if (m_suppressRestorePrompt || m_restorePromptPending || m_pendingSwitch.has_value())
+        return;
+    const std::filesystem::path manifest =
+        m_hasProject ? m_project.manifestPath : std::filesystem::path{};
+    if (HasNewerRecovery(CurrentRecoveryPath(), manifest))
+        m_restorePromptPending = true;
+}
+
+void EditorPanels::DrawRestorePrompt(Scene& scene)
+{
+    if (!m_restorePromptPending || m_pendingSwitch.has_value())
+        return;
+    if (!m_restorePromptRequested) {
+        ImGui::OpenPopup("RestoreRecovery");
+        m_restorePromptRequested = true;
+    }
+    if (ImGui::BeginPopupModal("RestoreRecovery", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        m_restorePromptShown = true;
+        ImGui::TextUnformatted("Restore unsaved changes?");
+        if (ImGui::Button("Restore")) {
+            RestoreRecovery(scene);
+            ImGui::CloseCurrentPopup();
+            m_restorePromptPending = false;
+            m_restorePromptRequested = false;
+            m_restorePromptShown = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Delete")) {
+            DiscardRecovery(CurrentRecoveryPath());
+            ImGui::CloseCurrentPopup();
+            m_restorePromptPending = false;
+            m_restorePromptRequested = false;
+            m_restorePromptShown = false;
+        }
+        ImGui::EndPopup();
+    } else if (m_restorePromptShown) {
+        // Dismissed without a choice: keep the file, stop asking this session.
+        m_restorePromptPending = false;
+        m_restorePromptRequested = false;
+        m_restorePromptShown = false;
+    }
+}
+
+void EditorPanels::RestoreRecovery(Scene& scene)
+{
+    Scene restored;
+    std::string error;
+    if (!LoadScene(CurrentRecoveryPath(), restored, &error)) {
+        SetStatus("Could not restore unsaved changes: " + error);
+        return;
+    }
+    if (m_runtimeSession.IsPlaying()) {
+        m_runtimeSession.Stop();
+        m_sceneRuntime.Stop();
+        m_untitledPlayScene.reset();
+        m_inputLatch.ReleaseAll();
+    }
+    m_eventSheetPanel.Reset();
+    m_dirtyCacheValid = false;
+    m_selectedObjectId = 0;
+    m_selectedObjectIds.clear();
+    m_history.Clear();
+    scene = std::move(restored);
+    // The saved baseline (m_savedScene) is intentionally left unchanged, so
+    // the restored work shows as unsaved changes.
+    SetStatus("Restored unsaved changes");
+}
+
+void EditorPanels::EmergencySave(const Scene& scene) noexcept
+{
+    try {
+        const std::filesystem::path recovery = CurrentRecoveryPath();
+        if (recovery.empty())
+            return;
+        std::filesystem::path crashPath = recovery;
+        crashPath += ".crash";
+        std::string error;
+        if (!WriteRecovery(scene, crashPath, &error))
+            return;
+        std::error_code ec;
+        std::filesystem::remove(recovery, ec);
+        ec.clear();
+        std::filesystem::rename(crashPath, recovery, ec);
+    } catch (...) {
     }
 }
 
@@ -786,6 +889,7 @@ bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
     }
     WriteCurrentProjectSettings();
     NoteSceneSaved(scene);
+    DiscardRecovery(CurrentRecoveryPath());
     SetStatus("Saved project '" + m_project.DisplayName() + "'");
     return true;
 }
@@ -1013,6 +1117,7 @@ void EditorPanels::ApplyProjectSwitch(
     // Persist lastScene for the scene we just opened, not the previous one.
     WriteCurrentProjectSettings();
     SetStatus("Opened project '" + m_project.DisplayName() + "'");
+    CheckForRecovery();
 }
 
 void EditorPanels::FirstSaveToProjectFile(const std::filesystem::path& picked, Scene& scene,
@@ -1071,6 +1176,8 @@ void EditorPanels::FirstSaveToProjectFile(const std::filesystem::path& picked, S
     SetProjectIniPath();
     RecordRecentProject(m_project.manifestPath);
     NoteSceneSaved(scene);
+    DiscardRecovery(RecoveryPath({}, {}, UserConfigDirectory()));
+    DiscardRecovery(CurrentRecoveryPath());
     WriteCurrentProjectSettings();
     UpdateWindowTitle(ownerWindow, false);
     SetStatus("Saved project '" + m_project.DisplayName() + "'");
@@ -1460,6 +1567,22 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
     UpdateWindowTitle(m_ownerWindow, m_frameDirty);
     DrawSceneToolbar(scene, renderer);
     DrawUnsavedChangesPrompt();
+    DrawRestorePrompt(scene);
+    if (!m_startupRecoveryChecked) {
+        m_startupRecoveryChecked = true;
+        if (!m_hasProject)
+            CheckForRecovery();
+    }
+    m_autosaveTimer += ImGui::GetIO().DeltaTime;
+    if (m_autosaveTimer >= 60.0F) {
+        m_autosaveTimer = 0.0F;
+        if (m_frameDirty && !m_runtimeSession.IsPlaying() && !ImGui::IsAnyItemActive() &&
+            !m_pendingSwitch.has_value()) {
+            std::string autosaveError;
+            if (!WriteRecovery(scene, CurrentRecoveryPath(), &autosaveError))
+                SetStatus("Autosave failed: " + autosaveError);
+        }
+    }
     const ImGuiIO& inputIo = ImGui::GetIO();
     m_playRayComputedThisFrame = false;
     // Regaining focus counts as a resume for the event sheets (one tick).
