@@ -96,6 +96,7 @@ add_library(eg_engine_core
     src/engine/AssetPreloader.cpp
     src/engine/AssetCopy.cpp
     src/engine/AtomicFile.cpp
+    src/engine/Recovery.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)

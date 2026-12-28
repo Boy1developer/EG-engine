@@ -1,11 +1,13 @@
 // Robustness tests: asset copying must never overwrite existing files.
 #include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/AtomicFile.hpp>
+#include <eg/engine/Recovery.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -362,6 +364,78 @@ void TestProjectRecovery()
     }
 }
 
+void TestRecoveryFiles()
+{
+    TempDir root("recovery");
+    const std::filesystem::path projectRoot = root.path / "project";
+    const std::filesystem::path userDir = root.path / "user";
+
+    const std::filesystem::path projectRecovery =
+        eg::RecoveryPath(projectRoot, "Main Scene", userDir);
+    Check(projectRecovery.parent_path().filename() == "settings",
+          "a project recovery lives in the settings folder");
+    const std::string fileName = eg::PathToUtf8(projectRecovery.filename());
+    Check(fileName.rfind("recovery-", 0) == 0 && fileName.ends_with(".egscene"),
+          "a project recovery file name carries the scene hash");
+    Check(eg::RecoveryPath(projectRoot, "Main Scene", userDir) == projectRecovery,
+          "the recovery path is deterministic for a scene name");
+    Check(eg::RecoveryPath(projectRoot, "Other Scene", userDir) != projectRecovery,
+          "different scene names hash to different recovery files");
+    Check(eg::RecoveryPath({}, "Ignored", userDir) == userDir / "recovery" / "untitled.egscene",
+          "without a project the recovery lives under the user config folder");
+
+    eg::Scene scene;
+    scene.AddObject(eg::ObjectType::Cube);
+    std::string error;
+    Check(eg::WriteRecovery(scene, projectRecovery, &error),
+          "the recovery write succeeds: " + error);
+    Check(std::filesystem::exists(projectRecovery), "the recovery file exists");
+    eg::Scene restored;
+    Check(eg::LoadScene(projectRecovery, restored, &error), "the recovery loads back: " + error);
+    Check(restored.Objects().size() == scene.Objects().size(),
+          "the recovery round-trips the scene");
+
+    const std::filesystem::path manifest = root.path / "project.egproj";
+    WriteFile(manifest, "saved-manifest");
+    Check(eg::HasNewerRecovery(projectRecovery, manifest),
+          "a fresh recovery counts as newer than the manifest");
+    Check(eg::HasNewerRecovery(projectRecovery, root.path / "absent.egproj"),
+          "a recovery without a manifest counts as newer");
+    const std::filesystem::path emptyManifest = root.path / "empty.egproj";
+    WriteFile(emptyManifest, "");
+    Check(eg::HasNewerRecovery(projectRecovery, emptyManifest),
+          "a recovery counts as newer than an empty manifest");
+    Check(!eg::HasNewerRecovery(root.path / "nope.egscene", manifest),
+          "a missing recovery is never newer");
+
+    const auto now = std::filesystem::file_time_type::clock::now();
+    std::filesystem::last_write_time(projectRecovery, now - std::chrono::hours(1));
+    std::filesystem::last_write_time(manifest, now);
+    Check(!eg::HasNewerRecovery(projectRecovery, manifest),
+          "an older recovery is ignored");
+    std::filesystem::last_write_time(projectRecovery, now + std::chrono::hours(1));
+    Check(eg::HasNewerRecovery(projectRecovery, manifest),
+          "a newer recovery counts again");
+
+    eg::DiscardRecovery(projectRecovery);
+    Check(!std::filesystem::exists(projectRecovery), "discard removes the recovery file");
+    eg::DiscardRecovery(projectRecovery);
+
+    // A non-ASCII scene name (Arabic) hashes and round-trips like any other.
+    const std::string arabicName = "\xD8\xB3\xD9\x84\xD8\xA7\xD9\x85";
+    const std::filesystem::path arabicRecovery =
+        eg::RecoveryPath(projectRoot, arabicName, userDir);
+    Check(arabicRecovery != projectRecovery,
+          "a non-ASCII scene name hashes to its own recovery file");
+    Check(eg::WriteRecovery(scene, arabicRecovery, &error),
+          "the non-ASCII recovery writes: " + error);
+    eg::Scene restoredArabic;
+    Check(eg::LoadScene(arabicRecovery, restoredArabic, &error),
+          "the non-ASCII recovery loads: " + error);
+    Check(restoredArabic.Objects().size() == scene.Objects().size(),
+          "the non-ASCII recovery round-trips the scene");
+}
+
 } // namespace
 
 int main()
@@ -374,6 +448,7 @@ int main()
     TestWriteKeepExisting();
     TestDurableWriteKeepsBackup();
     TestProjectRecovery();
+    TestRecoveryFiles();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }
