@@ -37,6 +37,7 @@ enum class ExprOpCode : std::uint8_t {
     Random,    // two arguments
     RandomInt, // two arguments
     PushMouse, // mouse channel in function (MouseChannel)
+    PushScene, // scene query in function (SceneQuery), argument index in object
     Count,
 };
 
@@ -92,6 +93,27 @@ enum class MouseChannel : std::uint8_t {
     Count,
 };
 
+// Scene queries behind the numeric scene functions. PushScene ops carry the
+// query in ExprOp::function and an index into CompiledExpression::sceneArguments
+// (rewritten by the runtime into CompiledSheet::sceneQueryNames for the two
+// dynamic queries). The constant queries are folded by the runtime at Compile.
+enum class SceneQuery : std::uint8_t {
+    LoadingProgress,
+    Preloaded,
+    Exists,
+    Paused,
+    Index,
+    Count,
+    StackDepth
+};
+
+struct SceneArgument {
+    enum class Source : std::uint8_t { Literal, Current, Previous };
+    SceneQuery query{}; // unused default; the parser always sets it
+    Source source = Source::Literal;
+    std::string literal; // Literal source only
+};
+
 struct ExprOp {
     ExprOpCode opcode = ExprOpCode::PushConstant;
     std::uint8_t function = 0;      // ExprFunction for Call, MouseChannel for PushMouse
@@ -105,6 +127,7 @@ struct ExprOp {
 
 struct CompiledExpression {
     std::vector<ExprOp> code;
+    std::vector<SceneArgument> sceneArguments; // PushScene argument table
     float constantValue = 0.0F;
     bool isConstant = false;
 };
@@ -152,6 +175,11 @@ struct ExpressionEnvironment {
     const MouseSnapshot* mouse = nullptr;
     float (*readObject)(void* context, std::uint64_t object, ObjectProperty property) = nullptr;
     void* objectContext = nullptr;
+    // Scene query reader for PushScene ops; the index is into the caller's
+    // own argument table (the runtime rewrites it to its shared name table).
+    // Null means every scene query reads NaN (invalid), never a silent 0.
+    float (*readScene)(void* context, SceneQuery query, std::uint64_t index) = nullptr;
+    void* sceneContext = nullptr;
 };
 
 inline constexpr std::size_t kMaxExpressionNodes = 512;

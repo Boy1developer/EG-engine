@@ -226,7 +226,9 @@ void TestMoveSubtreeExhaustive()
             for (std::uint8_t depth = 0; depth <= EventSheet::MaxEventDepth; ++depth) {
                 EventSheet sheet = sample.sheet;
                 const std::size_t result = sheet.MoveSubtree(source, insertIndex, depth);
-                const bool inside = insertIndex >= sourceIndex && insertIndex < sourceEnd;
+                // The boundary gaps (== sourceIndex and == sourceEnd) are
+                // in-place moves, only the strict interior is inside.
+                const bool inside = insertIndex > sourceIndex && insertIndex < sourceEnd;
                 if (inside) {
                     Check(result == EventSheet::npos && sheet == sample.sheet,
                           "a drop inside the moved subtree is rejected and changes nothing");
@@ -344,9 +346,9 @@ void TestSceneSerialization()
 
     // A v11 document (no depth fields) loads as a flat sheet.
     std::string oldDocument = StripDepths(document);
-    const std::size_t versionAt = oldDocument.find("\"version\": 13");
+    const std::size_t versionAt = oldDocument.find("\"version\": 21");
     Check(versionAt != std::string::npos, "the document carries the new version");
-    oldDocument.replace(versionAt, std::string("\"version\": 13").size(), "\"version\": 11");
+    oldDocument.replace(versionAt, std::string("\"version\": 21").size(), "\"version\": 11");
     Scene oldLoaded;
     Check(DeserializeScene(oldDocument, oldLoaded, &error),
           "an old document without depths loads: " + error);
@@ -453,6 +455,42 @@ void TestEventDropMath()
     drop = target(input);
     Check(drop.valid, "a copied event may be dropped inside the source subtree");
     input.copy = false;
+
+    // The boundary gaps are not inside the subtree: dropping the last event
+    // right below the one above it (insertIndex == sourceIndex) only changes
+    // its depth, in one drag.
+    input.sourceId = sample.c;
+    input.hoveredIndex = sheet.IndexOf(sample.b2);
+    input.verticalFraction = 0.8F;
+    input.horizontalDepth = 2.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.c) && drop.depth == 2,
+          "the gap right before the dragged event accepts a deeper drop");
+    {
+        EventSheet boundarySheet = sample.sheet;
+        Check(boundarySheet.MoveSubtree(sample.c, drop.insertIndex, drop.depth) !=
+                  EventSheet::npos &&
+                  Depths(boundarySheet) == std::vector<std::uint8_t>({0, 0, 1, 2, 1, 2}) &&
+                  ValidateEventSheet(boundarySheet),
+              "the in-place deeper drop applies as a sub-event of the event above");
+    }
+    // Same at the other boundary: the gap right after the dragged subtree
+    // (insertIndex == sourceEnd) is an in-place drop too.
+    input.sourceId = sample.b;
+    input.hoveredIndex = sheet.IndexOf(sample.b2);
+    input.verticalFraction = 0.8F;
+    input.horizontalDepth = 0.0F;
+    drop = target(input);
+    Check(drop.valid && drop.insertIndex == sheet.IndexOf(sample.c) && drop.depth == 0,
+          "the gap right after the dragged subtree is accepted");
+    {
+        EventSheet boundarySheet = sample.sheet;
+        Check(boundarySheet.MoveSubtree(sample.b, drop.insertIndex, drop.depth) !=
+                  EventSheet::npos &&
+                  Ids(boundarySheet) == Ids(sample.sheet) &&
+                  ValidateEventSheet(boundarySheet),
+              "an in-place drop at the subtree end keeps the order");
+    }
 
     // Hidden events (a collapsed parent) are skipped by the gap search.
     std::vector<bool> hidden(sheet.events.size(), false);

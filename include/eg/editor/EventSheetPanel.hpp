@@ -29,6 +29,10 @@ struct EventSheetPanelContext {
     // unsaved-scene token): pasted rows copied from the same scene trust
     // their object ids. Empty disables the trust shortcut.
     std::string sceneOrigin;
+    // Every project scene name for the scene-name dropdowns in the row
+    // picker. Null (or empty) without a project: the picker then offers
+    // only the free text expression field.
+    const std::vector<std::string>* sceneNames = nullptr;
 };
 
 struct EventSheetPanelOutput {
@@ -163,6 +167,8 @@ private:
     float m_dragStartY = 0.0F;
     bool m_dragCopy = false;
     std::string m_dragLabel; // preformatted ghost text, built once
+    // Cached ghost width so the drag frame never re-measures text.
+    float m_dragLabelWidth = 0.0F;
     EventDropTarget m_dropTarget;
     // Row drop target recorded while drawing rows (same kind only).
     SelectionScope m_rowDragScope = SelectionScope::None;
@@ -170,6 +176,9 @@ private:
     std::uint64_t m_rowDropAfterId = 0;
     float m_rowDropY = 0.0F;
     bool m_rowDropValid = false;
+    // Pointer offset inside the grabbed row so the ghost stays planted
+    // where it was grabbed instead of jumping to the text start.
+    float m_dragGrabOffsetY = 0.0F;
 
     float m_split = 0.5F;
     bool m_splitManual = false;

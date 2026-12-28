@@ -6,6 +6,7 @@
 #include <eg/engine/Expression.hpp>
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/StringExpression.hpp>
 
 #include <imgui.h>
 
@@ -63,6 +64,27 @@ bool Compiles(const std::string& text)
     eg::CompiledExpression expression;
     eg::ExpressionError error;
     return CompileExpression(text, {}, expression, &error);
+}
+
+// The string-expression counterpart for the Others rows: object names in
+// ToString(...) resolve against the scene, like the picker's field check.
+bool StringCompiles(const std::string& text, const eg::Scene& scene)
+{
+    if (text.empty())
+        return false;
+    eg::ExpressionContext context;
+    context.resolveObject = [](void* userContext, const std::string_view name) {
+        const eg::Scene& resolvedScene = *static_cast<const eg::Scene*>(userContext);
+        for (const eg::SceneObject& object : resolvedScene.Objects()) {
+            if (object.name == name)
+                return object.id;
+        }
+        return std::uint64_t{0};
+    };
+    context.objectContext = const_cast<eg::Scene*>(&scene);
+    eg::CompiledStringExpression compiled;
+    eg::StringExpressionError error;
+    return CompileStringExpression(text, context, "", "", compiled, &error);
 }
 
 // First expression error for a stored value, plus the first warning.
@@ -195,6 +217,50 @@ std::string ConditionIncompleteReason(const Condition& condition, const Scene& s
             return "This condition needs a light object.";
         return {};
     }
+    if (condition.kind == ConditionKind::And || condition.kind == ConditionKind::Or ||
+        condition.kind == ConditionKind::Not ||
+        condition.kind == ConditionKind::TriggerOnceWhileTrue ||
+        condition.kind == ConditionKind::AtBeginningOfScene ||
+        condition.kind == ConditionKind::GameJustResumed ||
+        condition.kind == ConditionKind::SceneJustResumed)
+        return {};
+    if (condition.kind == ConditionKind::CompareNumbers) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return "A value to compare is empty.";
+        if (!Compiles(condition.value) || !Compiles(condition.secondValue))
+            return "A value is not a valid expression.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::CompareStrings) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return "A text to compare is empty.";
+        if (!StringCompiles(condition.value, scene) ||
+            !StringCompiles(condition.secondValue, scene))
+            return "A text is not a valid text expression.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::SceneExists ||
+        condition.kind == ConditionKind::ScenePreloaded) {
+        if (condition.value.empty())
+            return "No scene name is given.";
+        if (!StringCompiles(condition.value, scene))
+            return "The scene name is not a valid text expression.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::ObjectPreloaded) {
+        if (condition.objectId == 0)
+            return "No object is selected.";
+        return {};
+    }
+    if (condition.kind == ConditionKind::SceneLoadingProgress) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return "No scene name or progress value is given.";
+        if (!StringCompiles(condition.value, scene))
+            return "The scene name is not a valid text expression.";
+        if (!Compiles(condition.secondValue))
+            return "The progress value is not a valid expression.";
+        return {};
+    }
     if (condition.kind != ConditionKind::AnyKeyPressed &&
         condition.kind != ConditionKind::AnyKeyReleased &&
         condition.key == KeyCode::None)
@@ -207,6 +273,22 @@ std::string ActionIncompleteReason(const Action& action, const Scene& scene)
     if (action.kind == ActionKind::SetCursorMode) {
         if (action.mode >= static_cast<std::uint8_t>(CursorMode::Count))
             return "The cursor mode is invalid.";
+        return {};
+    }
+    if (action.kind == ActionKind::ReturnToPreviousScene)
+        return {};
+    if (action.kind == ActionKind::ChangeScene ||
+        action.kind == ActionKind::PauseSceneAndStart ||
+        action.kind == ActionKind::PreloadScene) {
+        if (action.text.empty())
+            return "No scene name is given.";
+        if (!StringCompiles(action.text, scene))
+            return "The scene name is not a valid text expression.";
+        return {};
+    }
+    if (action.kind == ActionKind::PreloadObject) {
+        if (action.objectId == 0)
+            return "No object is selected.";
         return {};
     }
     if (action.objectId == 0 || scene.FindObject(action.objectId) == nullptr)
@@ -419,7 +501,44 @@ const EventSheetPanel::CachedRow& EventSheetPanel::Row(Scene& scene, const std::
     CachedRow row;
     row.sentence = DescribeCondition(scene, condition);
     row.reason = ConditionIncompleteReason(condition, scene);
-    const std::string expressionError = FirstExpressionError(condition.value, row.warning);
+    // String-expression rows are checked with the string compiler, never
+    // the numeric one (their quoted literals are not numbers).
+    const bool stringKind = condition.kind == ConditionKind::CompareStrings ||
+        condition.kind == ConditionKind::SceneExists;
+    std::string expressionError;
+    if (stringKind) {
+        ExpressionContext context;
+        context.resolveObject = [](void* userContext, const std::string_view name) {
+            const Scene& resolved = *static_cast<const Scene*>(userContext);
+            std::uint64_t found = 0;
+            std::size_t matches = 0;
+            for (const SceneObject& object : resolved.Objects()) {
+                if (object.name == name) {
+                    found = object.id;
+                    ++matches;
+                }
+            }
+            return matches == 1 ? found : std::uint64_t{0};
+        };
+        context.objectContext = const_cast<Scene*>(&scene);
+        const auto stringError = [&context](const std::string& text) {
+            if (text.empty())
+                return std::string("Enter a text expression");
+            CompiledStringExpression compiled;
+            StringExpressionError error;
+            if (!CompileStringExpression(text, context, "", "", compiled, &error))
+                return error.message.empty() ? std::string("Invalid text expression")
+                                             : error.message;
+            return std::string{};
+        };
+        expressionError = stringError(condition.value);
+        if (expressionError.empty() && condition.kind == ConditionKind::CompareStrings)
+            expressionError = stringError(condition.secondValue);
+    } else {
+        expressionError = FirstExpressionError(condition.value, row.warning);
+        if (expressionError.empty() && condition.kind == ConditionKind::CompareNumbers)
+            expressionError = FirstExpressionError(condition.secondValue, row.warning);
+    }
     if (row.reason.empty() && !expressionError.empty())
         row.reason = expressionError;
     for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, condition)) {
@@ -892,10 +1011,20 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
         return;
     EventSheet& sheet = scene.Events();
     const ImGuiIO& io = ImGui::GetIO();
+    const auto cancelDrag = [this]() {
+        m_dragMode = DragMode::None;
+        m_dragKind = DragKind::None;
+        m_dropTarget = EventDropTarget{};
+        m_rowDropEventId = 0;
+        m_rowDropAfterId = 0;
+        m_rowDropValid = false;
+        m_dragLabel.clear();
+        m_dragLabelWidth = 0.0F;
+        m_dragGrabOffsetY = 0.0F;
+    };
     if (context.readOnly || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
         ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        m_dragMode = DragMode::None;
-        m_dropTarget = EventDropTarget{};
+        cancelDrag();
         return;
     }
     if (m_dragMode == DragMode::Pending) {
@@ -947,6 +1076,12 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
         m_dragMode = DragMode::None;
         m_dragKind = DragKind::None;
         m_dropTarget = EventDropTarget{};
+        m_rowDropEventId = 0;
+        m_rowDropAfterId = 0;
+        m_rowDropValid = false;
+        m_dragLabel.clear();
+        m_dragLabelWidth = 0.0F;
+        m_dragGrabOffsetY = 0.0F;
         return;
     }
     // Auto-scroll near the table edges; the speed grows toward the edge.
@@ -984,7 +1119,10 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
         const ImU32 lineColor = m_dropTarget.valid
             ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
             : IM_COL32(230, 80, 80, 255);
-        drawList->AddLine({lineX, lineY}, {originX + width, lineY}, lineColor, 2.0F);
+        // Full-width boundary line with a depth tick, so the drop position
+        // reads the same from anywhere in the row (like the reference UI).
+        drawList->AddRectFilled({originX, lineY - 1.0F}, {originX + width, lineY + 1.0F},
+                                lineColor, 1.0F);
         drawList->AddTriangleFilled({lineX, lineY - 5.0F}, {lineX, lineY + 5.0F},
                                    {lineX + 7.0F, lineY}, lineColor);
         if (!m_dropTarget.valid && !m_dropTarget.reason.empty())
@@ -1006,20 +1144,29 @@ void EventSheetPanel::UpdateEventDrag(Scene& scene, const EventSheetPanelContext
             const ImU32 color = m_rowDropValid
                 ? ImGui::GetColorU32(ImGuiCol_ButtonActive)
                 : IM_COL32(230, 80, 80, 255);
-            drawList->AddLine({startX, m_rowDropY}, {startX + lineWidth, m_rowDropY},
-                              color, 2.0F);
+            drawList->AddRectFilled({startX, m_rowDropY - 1.0F},
+                                    {startX + lineWidth, m_rowDropY + 1.0F}, color, 1.0F);
             drawList->AddTriangleFilled({startX, m_rowDropY - 5.0F},
                                        {startX, m_rowDropY + 5.0F},
                                        {startX + 7.0F, m_rowDropY}, color);
         }
     }
-    // Ghost of the dragged block follows the pointer.
-    const float ghostWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
-    drawList->AddRectFilled({io.MousePos.x + 10.0F, io.MousePos.y - 2.0F},
-                            {io.MousePos.x + 18.0F + ghostWidth, io.MousePos.y + rowHeight},
-                            ImGui::GetColorU32(ImGuiCol_PopupBg, 0.85F), 3.0F);
-    drawList->AddText({io.MousePos.x + 14.0F, io.MousePos.y},
-                      ImGui::GetColorU32(ImGuiCol_Text), m_dragLabel.c_str());
+    // Ghost of the dragged block follows the pointer (width cached at drag
+    // start, so this frame does no text measuring).
+    const float ghostWidth = m_dragLabelWidth > 0.0F
+        ? m_dragLabelWidth
+        : ImGui::CalcTextSize(m_dragLabel.c_str()).x;
+    const float ghostX = io.MousePos.x + 14.0F;
+    const float ghostY = io.MousePos.y - m_dragGrabOffsetY + 2.0F;
+    drawList->AddRectFilled({ghostX, ghostY}, {ghostX + 8.0F + ghostWidth, ghostY + rowHeight},
+                            ImGui::GetColorU32(ImGuiCol_PopupBg, 0.92F), 3.0F);
+    drawList->AddRect({ghostX, ghostY}, {ghostX + 8.0F + ghostWidth, ghostY + rowHeight},
+                      ImGui::GetColorU32(ImGuiCol_Border), 3.0F);
+    drawList->AddText({ghostX + 4.0F, ghostY}, ImGui::GetColorU32(ImGuiCol_Text),
+                      m_dragLabel.c_str());
+    if (m_dragCopy)
+        ImGui::SetTooltip("Ctrl: copy on drop");
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 }
 
 void EventSheetPanel::ApplyPendingEdit(EventSheet& sheet, EventSheetPanelOutput& output)
@@ -1464,24 +1611,37 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 Condition& condition = event.conditions[row];
                 const CachedRow& cached = *conditionRow;
                 const bool selectedRow = IsSelected(condition.id);
+                const float indent = static_cast<float>(condition.depth) * 16.0F;
+                // Warnings that need the neighbours: an empty container, and
+                // a trigger once that is not the last of its group.
+                std::string contextualWarning;
+                if (IsConditionContainer(condition.kind) &&
+                    EventSheet::ConditionSubtreeEnd(event.conditions, row) == row + 1)
+                    contextualWarning =
+                        "This container has no conditions inside it, so it never passes.";
+                else if (condition.kind == ConditionKind::TriggerOnceWhileTrue &&
+                         row + 1 < event.conditions.size() &&
+                         event.conditions[row + 1].depth > condition.depth)
+                    contextualWarning =
+                        "Trigger once works best as the last condition of its group.";
                 drawList->PushClipRect({leftX, rowY - 1.0F},
                                        {leftX + columnWidth, rowY + rowBlockHeight}, true);
-                drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {leftX, rowY},
+                drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {leftX + indent, rowY},
                                   event.enabled ? textColor : dimTextColor,
-                                  cached.sentence.c_str(), nullptr, columnWidth);
+                                  cached.sentence.c_str(), nullptr, columnWidth - indent);
                 drawList->PopClipRect();
                 if (cached.Incomplete())
                     drawList->AddCircleFilled({leftX + columnWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              badgeColor);
-                else if (!cached.warning.empty())
+                else if (!cached.warning.empty() || !contextualWarning.empty())
                     drawList->AddCircleFilled({leftX + columnWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              warningColor);
                 ImGui::PushID(ImGuiId(condition.id));
-                ImGui::SetCursorScreenPos({leftX, rowY});
-                // The row only claims the width of its text: the rest of the
-                // event counts as empty space for the event context menu.
-                const float conditionWidth =
-                    (std::min)(columnWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
+                ImGui::SetCursorScreenPos({leftX + indent, rowY});
+                // The whole column is grabbable (not just the sentence), so a
+                // drag can start anywhere in the row; the event menu still
+                // owns the empty space below the add bar.
+                const float conditionWidth = columnWidth - indent;
                 ImGui::InvisibleButton("##condition", ImVec2(conditionWidth, rowBlockHeight));
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
@@ -1504,14 +1664,25 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     m_rowDragScope = SelectionScope::Conditions;
                     m_dragStartX = io.MousePos.x;
                     m_dragStartY = io.MousePos.y;
+                    m_dragGrabOffsetY = io.MousePos.y - rowY;
                     m_dragLabel = IsSelected(condition.id) && m_selectedIds.size() > 1
                         ? std::to_string(m_selectedIds.size()) + " conditions"
                         : "1 condition";
+                    m_dragLabelWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
                 }
                 if (m_dragMode == DragMode::Active && m_dragKind == DragKind::Row && hovered) {
                     m_rowDropEventId = event.id;
-                    m_rowDropAfterId = condition.id;
-                    m_rowDropY = rowY + rowBlockHeight;
+                    // Drop after this row when the pointer is in its lower
+                    // half, before it in the upper half (reference-style).
+                    const bool after = io.MousePos.y >= rowY + rowBlockHeight * 0.5F;
+                    if (after) {
+                        m_rowDropAfterId = condition.id;
+                    } else if (row > 0) {
+                        m_rowDropAfterId = event.conditions[row - 1].id;
+                    } else {
+                        m_rowDropAfterId = 0;
+                    }
+                    m_rowDropY = after ? rowY + rowBlockHeight : rowY;
                     m_rowDropValid = m_rowDragScope == SelectionScope::Conditions;
                 }
                 if (selectedRow) {
@@ -1523,8 +1694,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 }
                 if (hovered && cached.Incomplete())
                     ImGui::SetTooltip("Incomplete: %s", cached.reason.c_str());
-                else if (hovered && !cached.warning.empty())
-                    ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
+                else if (hovered && (!cached.warning.empty() || !contextualWarning.empty()))
+                    ImGui::SetTooltip("Warning: %s",
+                                      !contextualWarning.empty() ? contextualWarning.c_str()
+                                                                 : cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > conditionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
                 if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !selectedRow)
@@ -1532,6 +1705,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##conditionMenu")) {
                     if (ImGui::MenuItem("Edit", "Enter"))
                         m_picker.OpenForCondition(event.id, condition);
+                    if (IsConditionContainer(condition.kind) &&
+                        ImGui::MenuItem("Add condition inside", nullptr, false,
+                                        !context.readOnly))
+                        m_picker.OpenForNewConditionInContainer(event.id, condition.id);
                     if (ImGui::MenuItem("Copy", "Ctrl+C"))
                         CopySelection(scene);
                     if (ImGui::MenuItem("Cut", "Ctrl+X", false, !context.readOnly))
@@ -1556,11 +1733,30 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();
+                // A container can be filled after it is created: its own
+                // add button sits right after the row text.
+                if (!context.readOnly && IsConditionContainer(condition.kind)) {
+                    const float buttonX =
+                        leftX + indent + ImGui::CalcTextSize(cached.sentence.c_str()).x + 16.0F;
+                    const float buttonWidth = ImGui::CalcTextSize("+ Add condition").x + 8.0F;
+                    if (buttonX + buttonWidth < leftX + columnWidth) {
+                        drawList->AddText({buttonX, rowY}, accentColor, "+ Add condition");
+                        ImGui::PushID(ImGuiId(condition.id) ^ 0x5f3759df);
+                        ImGui::SetCursorScreenPos({buttonX, rowY});
+                        ImGui::InvisibleButton("##addInside",
+                                               ImVec2(buttonWidth, rowBlockHeight));
+                        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                            m_picker.OpenForNewConditionInContainer(event.id, condition.id);
+                        ImGui::PopID();
+                    }
+                }
             }
             if (row < event.actions.size()) {
                 Action& action = event.actions[row];
                 const CachedRow& cached = *actionRow;
                 const bool selectedRow = IsSelected(action.id);
+                const bool createsEveryTick = event.conditions.empty() &&
+                    action.kind == ActionKind::CreateObject;
                 drawList->PushClipRect({rightX, rowY - 1.0F},
                                        {rightX + rightWidth, rowY + rowBlockHeight}, true);
                 drawList->AddText(ImGui::GetFont(), ImGui::GetFontSize(), {rightX, rowY},
@@ -1573,10 +1769,12 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                 else if (!cached.warning.empty())
                     drawList->AddCircleFilled({rightX + rightWidth - 6.0F, rowY + 7.0F}, 3.5F,
                                              warningColor);
+                if (createsEveryTick)
+                    drawList->AddCircleFilled({rightX + rightWidth - 16.0F, rowY + 7.0F}, 3.5F,
+                                              warningColor);
                 ImGui::PushID(ImGuiId(action.id));
                 ImGui::SetCursorScreenPos({rightX, rowY});
-                const float actionWidth =
-                    (std::min)(rightWidth, ImGui::CalcTextSize(cached.sentence.c_str()).x + 8.0F);
+                const float actionWidth = rightWidth;
                 ImGui::InvisibleButton("##action", ImVec2(actionWidth, rowBlockHeight));
                 const bool hovered = ImGui::IsItemHovered();
                 rowHovered = rowHovered || hovered;
@@ -1599,14 +1797,23 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     m_rowDragScope = SelectionScope::Actions;
                     m_dragStartX = io.MousePos.x;
                     m_dragStartY = io.MousePos.y;
+                    m_dragGrabOffsetY = io.MousePos.y - rowY;
                     m_dragLabel = IsSelected(action.id) && m_selectedIds.size() > 1
                         ? std::to_string(m_selectedIds.size()) + " actions"
                         : "1 action";
+                    m_dragLabelWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
                 }
                 if (m_dragMode == DragMode::Active && m_dragKind == DragKind::Row && hovered) {
                     m_rowDropEventId = event.id;
-                    m_rowDropAfterId = action.id;
-                    m_rowDropY = rowY + rowBlockHeight;
+                    const bool after = io.MousePos.y >= rowY + rowBlockHeight * 0.5F;
+                    if (after) {
+                        m_rowDropAfterId = action.id;
+                    } else if (row > 0) {
+                        m_rowDropAfterId = event.actions[row - 1].id;
+                    } else {
+                        m_rowDropAfterId = 0;
+                    }
+                    m_rowDropY = after ? rowY + rowBlockHeight : rowY;
                     m_rowDropValid = m_rowDragScope == SelectionScope::Actions;
                 }
                 if (selectedRow) {
@@ -1622,6 +1829,9 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
                     ImGui::SetTooltip("Warning: %s", cached.warning.c_str());
                 else if (hovered && ImGui::CalcTextSize(cached.sentence.c_str()).x > actionWidth)
                     ImGui::SetTooltip("%s", cached.sentence.c_str());
+                if (hovered && createsEveryTick)
+                    ImGui::SetTooltip(
+                        "This event has no conditions: it creates an instance every tick.");
                 if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !selectedRow)
                     SelectOnly(SelectionScope::Actions, event.id, action.id);
                 if (!context.readOnly && ImGui::BeginPopupContextItem("##actionMenu")) {
@@ -1748,10 +1958,12 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             m_dragSourceId = event.id;
             m_dragStartX = io.MousePos.x;
             m_dragStartY = io.MousePos.y;
+            m_dragGrabOffsetY = io.MousePos.y - top;
             m_dragLabel = m_numbers[index];
             const std::size_t subtree = sheet.SubtreeEnd(index) - index;
             if (subtree > 1)
                 m_dragLabel += "  +" + std::to_string(subtree - 1);
+            m_dragLabelWidth = ImGui::CalcTextSize(m_dragLabel.c_str()).x;
         }
         if (!context.readOnly && !rowHovered && eventHovered &&
             ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -2011,14 +2223,21 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
 
     if (context.browsedTexturePath != nullptr)
         m_picker.SetBrowsedTexture(*context.browsedTexturePath);
-    if (const auto picked = m_picker.Draw(scene)) {
+    if (const auto picked = m_picker.Draw(scene, context.sceneNames)) {
         output.before = sheet;
         if (picked->rowId == 0) {
             if (picked->condition) {
-                if (Condition* condition = sheet.AddCondition(picked->eventId)) {
+                Condition* condition = picked->parentConditionId != 0
+                    ? sheet.AddChildCondition(picked->eventId, picked->parentConditionId)
+                    : sheet.AddCondition(picked->eventId);
+                if (condition == nullptr && picked->parentConditionId != 0)
+                    condition = sheet.AddCondition(picked->eventId);
+                if (condition != nullptr) {
                     const std::uint64_t id = condition->id;
+                    const std::uint8_t depth = condition->depth;
                     *condition = picked->conditionValue;
                     condition->id = id;
+                    condition->depth = depth; // the slot decides the depth
                     SelectOnly(SelectionScope::Conditions, picked->eventId, id);
                 }
             } else if (Action* action = sheet.AddAction(picked->eventId)) {
@@ -2032,8 +2251,10 @@ EventSheetPanelOutput EventSheetPanel::Draw(Scene& scene, const EventSheetPanelC
             if (picked->condition) {
                 for (Condition& condition : event->conditions) {
                     if (condition.id == rowId) {
+                        const std::uint8_t depth = condition.depth;
                         condition = picked->conditionValue;
                         condition.id = rowId;
+                        condition.depth = depth; // editing never re-parents a row
                     }
                 }
             } else {

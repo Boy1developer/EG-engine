@@ -1,5 +1,6 @@
 #include <eg/editor/EditorHistory.hpp>
 
+#include <eg/engine/AssetPreloader.hpp>
 #include <eg/engine/AngleMath.hpp>
 #include <eg/engine/CursorLockPolicy.hpp>
 #include <eg/engine/EventCatalog.hpp>
@@ -14,7 +15,10 @@
 #include <eg/engine/RayMath.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneReferences.hpp>
+#include <eg/engine/SceneRuntime.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/StringExpression.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -24,11 +28,14 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <new>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 #include <vector>
 
 namespace {
@@ -324,7 +331,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(scene, document, &error), "a scene with events serializes: " + error);
     const std::string withEvents = document;
     Check(document.find("eventSheet") != std::string::npos, "a non-empty sheet is written");
-    Check(document.find("\"version\": 13") != std::string::npos,
+    Check(document.find("\"version\": 21") != std::string::npos,
           "scene documents are version 12");
 
     eg::Scene loaded;
@@ -340,7 +347,7 @@ void TestEventSheetSerialization()
     Check(eg::SerializeScene(empty, document, &error), "an empty scene serializes");
     Check(document.find("eventSheet") == std::string::npos, "an empty sheet is not written");
 
-    const std::string version11 = "\"version\": 13";
+    const std::string version11 = "\"version\": 21";
     const auto versionPosition = document.find(version11);
     Check(versionPosition != std::string::npos, "the version field is found");
     document.replace(versionPosition, version11.size(), "\"version\": 10");
@@ -1239,6 +1246,2307 @@ void TestDirectionalLightStateRows()
         Check(eg::ValidateEventSheet(scene.Events(), &error),
               "the valid light mode passes");
     }
+}
+
+void TestCreateObjectActionModel()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::CreateObject;
+    action->objectId = cubeId;
+    action->args = {"1", "2", "3"};
+    Check(eg::ActionArgumentCount(action->kind) == 3,
+          "creating an object takes X, Y and Z");
+    Check(!eg::ToString(eg::ActionKind::CreateObject).empty(),
+          "the create action has a stable name");
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error), "a create action serializes: " + error);
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "a create action loads: " + error);
+    Check(loaded.Events() == scene.Events(), "the create action round trips");
+}
+
+void TestCreateObjectRuntime()
+{
+    // A creation appends a copy at the position with a new id, without a
+    // structure revision bump.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(cubeId)->transform.rotation = {10.0F, 20.0F, 30.0F};
+        const std::uint64_t revision = scene.StructureRevision();
+        const std::size_t objectCount = scene.Objects().size();
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::CreateObject;
+        action->objectId = cubeId;
+        action->args = {"1", "2", "3"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == objectCount + 1,
+              "the create action appends one object");
+        Check(scene.StructureRevision() == revision,
+              "creating does not bump the structure revision");
+        const eg::SceneObject& instance = scene.Objects().back();
+        Check(instance.id != cubeId, "the instance has a new id");
+        Check(instance.type == eg::ObjectType::Cube, "the instance copies the type");
+        Check(instance.transform.position == eg::Vec3{1.0F, 2.0F, 3.0F},
+              "the instance is at the requested position");
+        Check(instance.transform.rotation == scene.FindObject(cubeId)->transform.rotation,
+              "the instance copies the rotation");
+    }
+    // Lights are never created; a missing source or a NaN position creates
+    // nothing.
+    {
+        eg::Scene scene;
+        const std::uint64_t lightId = scene.AddDirectionalLight();
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        const auto addCreate = [&sheet](const std::uint64_t sourceId,
+                                        std::vector<std::string> args) {
+            eg::Event* event = sheet.AddEvent();
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::CreateObject;
+            action->objectId = sourceId;
+            action->args = std::move(args);
+        };
+        addCreate(lightId, {"0", "0", "0"});
+        addCreate(999999, {"0", "0", "0"});
+        addCreate(cubeId, {"1/(obj(" + std::to_string(cubeId) + ").X - obj(" +
+            std::to_string(cubeId) + ").X)", "0", "0"});
+        const std::size_t objectCount = scene.Objects().size();
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == objectCount,
+              "lights, missing sources and NaN positions create nothing");
+    }
+    // The limit is 1000 live instances.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::CreateObject;
+        action->objectId = cubeId;
+        action->args = {"0", "0", "0"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 1005; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == 1 + eg::kMaxRuntimeInstances,
+              "the create limit is 1000 live instances");
+    }
+    // The instances live in the runtime scene only.
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* action = edit.Events().AddAction(event->id);
+        action->kind = eg::ActionKind::CreateObject;
+        action->objectId = cubeId;
+        action->args = {"0", "0", "0"};
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(session.RuntimeScene()->Objects().size() == edit.Objects().size() + 2,
+              "the runtime scene gets the instances");
+        session.Stop();
+        Check(edit.Objects().size() == 1, "the edit scene never gets the instances");
+    }
+}
+
+void TestCreateObjectRedirect()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    scene.FindObject(cubeId)->transform.position = {0.0F, 0.0F, 0.0F};
+    eg::EventSheet& sheet = scene.Events();
+    eg::Event* parent = sheet.AddEvent();
+    eg::Action* create = sheet.AddAction(parent->id);
+    create->kind = eg::ActionKind::CreateObject;
+    create->objectId = cubeId;
+    create->args = {"5", "0", "0"};
+    // A child condition and action target the created instance.
+    eg::Event* child = sheet.AddChildEvent(parent->id);
+    eg::Condition* condition = sheet.AddCondition(child->id);
+    condition->kind = eg::ConditionKind::ObjectNumber;
+    condition->objectId = cubeId;
+    condition->property = eg::ObjectProperty::PositionX;
+    condition->compare = eg::CompareOp::Equal;
+    condition->value = "5";
+    eg::Action* moveInstance = sheet.AddAction(child->id);
+    moveInstance->kind = eg::ActionKind::ObjectNumber;
+    moveInstance->objectId = cubeId;
+    moveInstance->property = eg::ObjectProperty::PositionX;
+    moveInstance->modify = eg::ModifyOp::Add;
+    moveInstance->args = {"100"};
+    // A later sibling sees the source object again.
+    eg::Event* sibling = sheet.AddEvent();
+    eg::Action* moveSource = sheet.AddAction(sibling->id);
+    moveSource->kind = eg::ActionKind::ObjectNumber;
+    moveSource->objectId = cubeId;
+    moveSource->property = eg::ObjectProperty::PositionX;
+    moveSource->modify = eg::ModifyOp::Add;
+    moveSource->args = {"10"};
+    eg::EventRuntime runtime;
+    runtime.Start(scene, {});
+    runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+    Check(scene.Objects().size() == 2, "one instance was created");
+    Check(NearlyEqual(scene.FindObject(cubeId)->transform.position.x, 10.0F),
+          "the sibling event sees the source again");
+    Check(NearlyEqual(scene.Objects().back().transform.position.x, 105.0F),
+          "the child condition and action target the created instance");
+}
+
+void TestDeleteObjectModel()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Action* action = scene.Events().AddAction(event->id);
+    action->kind = eg::ActionKind::DeleteObject;
+    action->objectId = cubeId;
+    action->mode = 1;
+    Check(eg::ActionArgumentCount(action->kind) == 0,
+          "deleting an object takes no arguments");
+    Check(!eg::ToString(eg::ActionKind::DeleteObject).empty(),
+          "the delete action has a stable name");
+    std::string document;
+    std::string error;
+    Check(eg::SerializeScene(scene, document, &error), "a delete action serializes: " + error);
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "a delete action loads: " + error);
+    Check(loaded.Events() == scene.Events(), "the delete action round trips");
+    action->mode = 2;
+    Check(!eg::ValidateEventSheet(scene.Events(), &error),
+          "an invalid delete mode is rejected");
+}
+
+void TestDeleteObjectRuntime()
+{
+    // Mode 0 deletes the object itself; the slot stays for compiled rows and
+    // is skipped instead of being erased.
+    {
+        eg::Scene scene;
+        scene.AddObject(eg::ObjectType::Cube);
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Condition* pressed = sheet.AddCondition(event->id);
+        pressed->kind = eg::ConditionKind::KeyPressed;
+        pressed->key = eg::KeyCode::D;
+        eg::Action* remove = sheet.AddAction(event->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = sphereId;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(scene.Objects().size() == 2, "deleting keeps the slot");
+        Check(scene.Objects()[1].runtimeDead, "the slot is marked dead");
+        Check(scene.FindObject(sphereId) == nullptr, "the deleted object is gone");
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(scene.Objects().size() == 2 && scene.Objects()[1].runtimeDead,
+              "deleting twice does nothing");
+    }
+    // A create then a delete of the instance in the same event, and a
+    // negated condition on the deleted instance: false even when negated.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        eg::Action* create = sheet.AddAction(event->id);
+        create->kind = eg::ActionKind::CreateObject;
+        create->objectId = cubeId;
+        create->args = {"1", "0", "0"};
+        eg::Action* remove = sheet.AddAction(event->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = cubeId; // follows the redirect to the instance
+        eg::Event* child = sheet.AddChildEvent(event->id);
+        eg::Condition* notGone = sheet.AddCondition(child->id);
+        notGone->kind = eg::ConditionKind::ObjectNumber;
+        notGone->objectId = cubeId;
+        notGone->negate = true;
+        notGone->property = eg::ObjectProperty::PositionX;
+        notGone->compare = eg::CompareOp::Equal;
+        notGone->value = "12345"; // false while alive, so the negation passes
+        eg::Action* mark = sheet.AddAction(child->id);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == 2, "one instance was created");
+        Check(scene.Objects()[1].runtimeDead, "the instance was deleted");
+        Check(scene.Objects()[1].transform.position.y != 99.0F,
+              "a negated condition on a deleted object is false");
+    }
+    // Mode 1 deletes every instance of the source and keeps the source.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* creator = sheet.AddEvent();
+        eg::Action* create = sheet.AddAction(creator->id);
+        create->kind = eg::ActionKind::CreateObject;
+        create->objectId = cubeId;
+        create->args = {"0", "0", "0"};
+        eg::Event* remover = sheet.AddEvent();
+        eg::Action* removeAll = sheet.AddAction(remover->id);
+        removeAll->kind = eg::ActionKind::DeleteObject;
+        removeAll->objectId = cubeId;
+        removeAll->mode = 1;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId) != nullptr, "mode 1 keeps the source");
+        Check(scene.Objects().size() == 2 && scene.Objects()[1].runtimeDead,
+              "mode 1 deletes the instance");
+    }
+    // A reused slot gets a new generation: a stale redirect never reaches
+    // the new object in it.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t sphereId = scene.AddObject(eg::ObjectType::Sphere).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        const auto addCreate = [&](const std::uint64_t source, const char* x) {
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::CreateObject;
+            action->objectId = source;
+            action->args = {x, "0", "0"};
+        };
+        const auto addDelete = [&](const std::uint64_t target) {
+            eg::Action* action = sheet.AddAction(event->id);
+            action->kind = eg::ActionKind::DeleteObject;
+            action->objectId = target;
+        };
+        addCreate(cubeId, "1");
+        addCreate(sphereId, "2");
+        addDelete(cubeId);       // kills the cube instance in slot 2
+        addCreate(sphereId, "3"); // reuses slot 2 with a new generation
+        eg::Action* move = sheet.AddAction(event->id);
+        move->kind = eg::ActionKind::ObjectNumber;
+        move->objectId = cubeId; // stale redirect to slot 2
+        move->property = eg::ObjectProperty::PositionX;
+        move->modify = eg::ModifyOp::Add;
+        move->args = {"10"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.Objects().size() == 4, "one slot was reused, not appended");
+        Check(scene.Objects()[2].runtimeGeneration == 1,
+              "the reused slot has a new generation");
+        Check(NearlyEqual(scene.Objects()[2].transform.position.x, 3.0F),
+              "a stale redirect never reaches the reused object");
+    }
+    // Deleting frees a place at the 1000 instance limit.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* creator = sheet.AddEvent();
+        eg::Action* create = sheet.AddAction(creator->id);
+        create->kind = eg::ActionKind::CreateObject;
+        create->objectId = cubeId;
+        create->args = {"0", "0", "0"};
+        eg::Event* remover = sheet.AddEvent();
+        eg::Condition* pressed = sheet.AddCondition(remover->id);
+        pressed->kind = eg::ConditionKind::KeyPressed;
+        pressed->key = eg::KeyCode::D;
+        eg::Action* removeAll = sheet.AddAction(remover->id);
+        removeAll->kind = eg::ActionKind::DeleteObject;
+        removeAll->objectId = cubeId;
+        removeAll->mode = 1;
+        const auto liveCount = [](const eg::Scene& counted) {
+            std::size_t count = 0;
+            for (const eg::SceneObject& object : counted.Objects())
+                count += object.runtimeDead ? 0 : 1;
+            return count;
+        };
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 1005; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(liveCount(scene) == 1 + eg::kMaxRuntimeInstances,
+              "the create limit is 1000 live instances");
+        eg::InputSnapshot deleteInput;
+        deleteInput.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, deleteInput);
+        Check(liveCount(scene) == 1, "deleting all instances leaves the source");
+        for (int tick = 0; tick < 5; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(liveCount(scene) == 6, "deleting frees places for new instances");
+    }
+    // Stop discards the runtime scene: the edit scene keeps everything.
+    {
+        eg::Scene edit;
+        const std::uint64_t cubeId = edit.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = edit.Events().AddEvent();
+        eg::Action* remove = edit.Events().AddAction(event->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = cubeId;
+        eg::RuntimeSession session;
+        session.Start(edit);
+        eg::EventRuntime runtime;
+        runtime.Start(*session.RuntimeScene(), {});
+        session.Advance(1.0 / 30.0, [&runtime](eg::Scene& runtimeScene, double) {
+            runtime.Tick(runtimeScene, 1.0F / 60.0F, eg::InputSnapshot{});
+        });
+        Check(session.RuntimeScene()->FindObject(cubeId) == nullptr,
+              "the runtime copy is deleted");
+        session.Stop();
+        Check(edit.FindObject(cubeId) != nullptr, "Stop restores the edit scene");
+    }
+    // A deleted platform stops colliding and containing: NOT colliding
+    // passes again (the capsule falls) and the collision-ended edge fires.
+    {
+        eg::Scene scene;
+        const std::uint64_t platformId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t capsuleId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* deleter = sheet.AddEvent();
+        eg::Condition* pressed = sheet.AddCondition(deleter->id);
+        pressed->kind = eg::ConditionKind::KeyPressed;
+        pressed->key = eg::KeyCode::D;
+        eg::Action* remove = sheet.AddAction(deleter->id);
+        remove->kind = eg::ActionKind::DeleteObject;
+        remove->objectId = platformId;
+        eg::Event* fall = sheet.AddEvent();
+        eg::Condition* notColliding = sheet.AddCondition(fall->id);
+        notColliding->kind = eg::ConditionKind::ObjectCollision;
+        notColliding->objectId = capsuleId;
+        notColliding->otherObjectId = platformId;
+        notColliding->negate = true;
+        eg::Action* drop = sheet.AddAction(fall->id);
+        drop->kind = eg::ActionKind::ObjectNumber;
+        drop->objectId = capsuleId;
+        drop->property = eg::ObjectProperty::PositionY;
+        drop->modify = eg::ModifyOp::Add;
+        drop->args = {"-1"};
+        eg::Event* ended = sheet.AddEvent();
+        eg::Condition* collisionEnded = sheet.AddCondition(ended->id);
+        collisionEnded->kind = eg::ConditionKind::ObjectCollisionEnded;
+        collisionEnded->objectId = capsuleId;
+        collisionEnded->otherObjectId = platformId;
+        eg::Action* markEnded = sheet.AddAction(ended->id);
+        markEnded->kind = eg::ActionKind::ObjectNumber;
+        markEnded->objectId = capsuleId;
+        markEnded->property = eg::ObjectProperty::PositionX;
+        markEnded->modify = eg::ModifyOp::Set;
+        markEnded->args = {"99"};
+        eg::Event* outside = sheet.AddEvent();
+        eg::Condition* notInside = sheet.AddCondition(outside->id);
+        notInside->kind = eg::ConditionKind::ObjectInside;
+        notInside->objectId = capsuleId;
+        notInside->otherObjectId = platformId;
+        notInside->negate = true;
+        eg::Action* markOutside = sheet.AddAction(outside->id);
+        markOutside->kind = eg::ActionKind::ObjectNumber;
+        markOutside->objectId = capsuleId;
+        markOutside->property = eg::ObjectProperty::PositionZ;
+        markOutside->modify = eg::ModifyOp::Set;
+        markOutside->args = {"7"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(capsuleId)->transform.position.y == 0.0F &&
+                  scene.FindObject(capsuleId)->transform.position.z == 0.0F,
+              "while the platform exists the capsule rests on it");
+        eg::InputSnapshot deleteInput;
+        deleteInput.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, deleteInput);
+        Check(scene.FindObject(platformId) == nullptr &&
+                  scene.FindObject(capsuleId)->transform.position.y == -1.0F &&
+                  scene.FindObject(capsuleId)->transform.position.z == 7.0F,
+              "after deleting the platform the capsule falls and is outside it");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(capsuleId)->transform.position.y == -2.0F &&
+                  scene.FindObject(capsuleId)->transform.position.x == 99.0F,
+              "the capsule keeps falling and collision-ended fired");
+    }
+}
+
+void TestConditionTreeModel()
+{
+    // Building a nested tree with AddChildCondition, then moving,
+    // duplicating and removing whole blocks.
+    {
+        eg::Scene scene;
+        eg::EventSheet& sheet = scene.Events();
+        eg::Event* event = sheet.AddEvent();
+        const std::uint64_t eventId = event->id;
+        eg::Condition* root = sheet.AddCondition(eventId);
+        root->kind = eg::ConditionKind::And;
+        const std::uint64_t andId = root->id;
+        eg::Condition* child = sheet.AddChildCondition(eventId, andId);
+        Check(child != nullptr && child->depth == 1,
+              "a container accepts a child at depth 1");
+        child->kind = eg::ConditionKind::KeyPressed;
+        child->key = eg::KeyCode::W;
+        const std::uint64_t keyId = child->id;
+        eg::Condition* nested = sheet.AddChildCondition(eventId, andId);
+        nested->kind = eg::ConditionKind::Or;
+        const std::uint64_t orId = nested->id;
+        eg::Condition* grandchild = sheet.AddChildCondition(eventId, orId);
+        Check(grandchild != nullptr && grandchild->depth == 2,
+              "a nested container accepts a grandchild");
+        grandchild->kind = eg::ConditionKind::KeyReleased;
+        eg::Condition* plain = sheet.AddCondition(eventId);
+        plain->kind = eg::ConditionKind::AnyKeyPressed;
+        const std::uint64_t plainId = plain->id;
+        Check(sheet.AddChildCondition(eventId, plainId) == nullptr,
+              "a plain condition cannot take children");
+        Check(sheet.AddChildCondition(eventId, keyId) == nullptr,
+              "a leaf condition cannot take children");
+        std::string error;
+        Check(eg::ValidateEventSheet(sheet, &error),
+              "a nested condition tree is valid: " + error);
+        Check(eg::EventSheet::ConditionSubtreeEnd(sheet.FindEvent(eventId)->conditions, 0) == 4,
+              "the container subtree covers its descendants");
+        Check(!eg::ToString(eg::ConditionKind::And).empty() &&
+                  !eg::ToString(eg::ConditionKind::Or).empty() &&
+                  !eg::ToString(eg::ConditionKind::Not).empty(),
+              "the container kinds have stable names");
+        // Serialization ships the depths and the tree round trips.
+        std::string document;
+        Check(eg::SerializeScene(scene, document, &error),
+              "a condition tree serializes: " + error);
+        Check(document.find("\"depth\": 1") != std::string::npos &&
+                  document.find("\"version\": 21") != std::string::npos,
+              "the document stores condition depths at format 16");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error),
+              "a condition tree loads: " + error);
+        Check(loaded.Events() == sheet, "the condition tree round trips");
+        // The same tree without depth fields (a v15 document) loads flat.
+        std::string legacy = document;
+        const std::string depthField = ", \"depth\": 1";
+        for (std::size_t at = legacy.find(depthField); at != std::string::npos;
+             at = legacy.find(depthField))
+            legacy.erase(at, depthField.size());
+        const std::string depthField2 = ", \"depth\": 2";
+        for (std::size_t at = legacy.find(depthField2); at != std::string::npos;
+             at = legacy.find(depthField2))
+            legacy.erase(at, depthField2.size());
+        const std::size_t versionAt = legacy.find("\"version\": 21");
+        Check(versionAt != std::string::npos, "the legacy fixture carries the version");
+        legacy.replace(versionAt, std::string("\"version\": 21").size(), "\"version\": 15");
+        eg::Scene legacyScene;
+        Check(eg::DeserializeScene(legacy, legacyScene, &error),
+              "a pre-tree document still loads: " + error);
+        bool flat = true;
+        for (const eg::Condition& row : legacyScene.Events().events[0].conditions)
+            flat = flat && row.depth == 0;
+        Check(flat, "a pre-tree document loads with every condition at depth 0");
+
+        // Duplicating the container duplicates the block with fresh ids.
+        eg::Condition* copy = sheet.DuplicateCondition(eventId, andId);
+        Check(copy != nullptr && copy->depth == 0, "duplicating a container copies the block");
+        const std::vector<eg::Condition>& rows = sheet.FindEvent(eventId)->conditions;
+        Check(rows.size() == 9 && rows[4].depth == 0 && rows[5].depth == 1 &&
+                  rows[6].depth == 1 && rows[7].depth == 2 &&
+                  rows[4].id != andId && rows[5].id != keyId && rows[6].id != orId,
+              "the duplicated block keeps its depths with fresh ids");
+        Check(eg::ValidateEventSheet(sheet, &error), "the duplicated tree stays valid");
+        // Removing the original container removes its block, copies stay.
+        Check(sheet.RemoveCondition(eventId, andId), "removing a container succeeds");
+        Check(sheet.FindEvent(eventId)->conditions.size() == 5,
+              "removing a container removes its children");
+        Check(eg::ValidateEventSheet(sheet, &error), "the sheet stays valid after the block cut");
+        Check(!sheet.RemoveCondition(eventId, andId), "removing it twice fails");
+    }
+    // Moving blocks among siblings.
+    {
+        eg::EventSheet sheet;
+        eg::Event* event = sheet.AddEvent();
+        const std::uint64_t eventId = event->id;
+        const auto add = [&](const eg::ConditionKind kind, const std::uint8_t depth) {
+            eg::Condition* row = sheet.AddCondition(eventId);
+            row->kind = kind;
+            row->depth = depth;
+            return row->id;
+        };
+        const std::uint64_t first = add(eg::ConditionKind::AnyKeyPressed, 0);
+        const std::uint64_t container = add(eg::ConditionKind::And, 0);
+        const std::uint64_t child = add(eg::ConditionKind::KeyPressed, 1);
+        const std::uint64_t last = add(eg::ConditionKind::AnyKeyReleased, 0);
+        Check(!sheet.MoveCondition(eventId, child, -1),
+              "the first child has no previous sibling");
+        Check(sheet.MoveCondition(eventId, container, 1), "a container block moves down");
+        const std::vector<eg::Condition>& rows = sheet.FindEvent(eventId)->conditions;
+        Check(rows[2].id == container && rows[3].id == child && rows[3].depth == 1,
+              "the block moved with its child and depths");
+        Check(sheet.MoveCondition(eventId, container, -1), "a container block moves back up");
+        Check(sheet.FindEvent(eventId)->conditions[1].id == container,
+              "the block is home again");
+        Check(!sheet.MoveCondition(eventId, last, 1), "the last row cannot move down");
+        Check(sheet.MoveCondition(eventId, first, 1), "a plain row still moves");
+        Check(eg::ValidateEventSheet(sheet), "moves keep the sheet valid");
+    }
+    // Invalid trees are rejected by validation.
+    {
+        const auto invalid = [](const auto& build) {
+            eg::EventSheet sheet;
+            eg::Event* event = sheet.AddEvent();
+            const std::uint64_t eventId = event->id;
+            build(sheet, eventId);
+            return !eg::ValidateEventSheet(sheet);
+        };
+        const auto addPlain = [](eg::EventSheet& sheet, const std::uint64_t eventId,
+                                 const eg::ConditionKind kind, const std::uint8_t depth,
+                                 const bool negate = false) {
+            eg::Condition* row = sheet.AddCondition(eventId);
+            row->kind = kind;
+            row->depth = depth;
+            row->negate = negate;
+            return row->id;
+        };
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::And, 0);
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 2);
+              }),
+              "skipping a nesting level is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 0);
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 1);
+              }),
+              "a child under a plain condition is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::Not, 0, true);
+              }),
+              "a negated container is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed, 1);
+              }),
+              "a first condition below the top level is rejected");
+        Check(invalid([&](eg::EventSheet& sheet, const std::uint64_t eventId) {
+                  addPlain(sheet, eventId, eg::ConditionKind::KeyPressed,
+                           static_cast<std::uint8_t>(eg::EventSheet::MaxConditionDepth + 1));
+              }),
+              "a condition past the depth limit is rejected");
+    }
+}
+
+void TestConditionTreeRuntime()
+{
+    // T = W is down, F = A is down (never pressed here), I = a condition on
+    // a missing object (invalid: false even negated, never invertible).
+    const auto run = [](const auto& build) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        const auto add = [&](const eg::ConditionKind kind, const std::uint8_t depth) {
+            eg::Condition* row = scene.Events().AddCondition(eventId);
+            row->kind = kind;
+            row->depth = depth;
+            return row->id;
+        };
+        const auto key = [&](const std::uint8_t depth, const eg::KeyCode code,
+                             const bool negate = false) {
+            eg::Condition* row = scene.Events().AddCondition(eventId);
+            row->kind = eg::ConditionKind::KeyPressed;
+            row->key = code;
+            row->depth = depth;
+            row->negate = negate;
+            return row->id;
+        };
+        const auto invalid = [&](const std::uint8_t depth, const bool negate = false) {
+            eg::Condition* row = scene.Events().AddCondition(eventId);
+            row->kind = eg::ConditionKind::ObjectNumber;
+            row->objectId = 987654321ULL;
+            row->property = eg::ObjectProperty::PositionX;
+            row->value = "0";
+            row->depth = depth;
+            row->negate = negate;
+            return row->id;
+        };
+        const auto t = [&](const std::uint8_t depth) { return key(depth, eg::KeyCode::W); };
+        const auto f = [&](const std::uint8_t depth) { return key(depth, eg::KeyCode::A); };
+        build(add, t, f, invalid);
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        return scene.Objects()[0].transform.position.y == 99.0F;
+    };
+    using eg::ConditionKind;
+    Check(run([](auto& add, auto& t, auto&, auto&) {
+              add(ConditionKind::And, 0); t(1); t(1);
+          }),
+          "And(true, true) passes");
+    Check(!run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::And, 0); t(1); f(1);
+          }),
+          "And(true, false) fails");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::Or, 0); f(1); t(1);
+          }),
+          "Or(false, true) passes");
+    Check(!run([](auto& add, auto&, auto& f, auto&) {
+              add(ConditionKind::Or, 0); f(1); f(1);
+          }),
+          "Or(false, false) fails");
+    Check(!run([](auto& add, auto& t, auto&, auto&) {
+              add(ConditionKind::Not, 0); t(1);
+          }),
+          "Not(true) fails");
+    Check(run([](auto& add, auto&, auto& f, auto&) {
+              add(ConditionKind::Not, 0); f(1);
+          }),
+          "Not(false) passes");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::Not, 0); t(1); f(1);
+          }),
+          "Not(true, false) passes (not all true)");
+    Check(!run([](auto& add, auto&, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); invalid(1);
+          }),
+          "Not(invalid) fails: invalid is never inverted into a pass");
+    Check(!run([](auto& add, auto& t, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::And, 1); invalid(2); t(2);
+          }),
+          "Not(And(invalid, true)) fails");
+    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::And, 1); f(2); invalid(2);
+          }),
+          "Not(And(false, invalid)) passes (false dominates invalid)");
+    Check(run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::And, 1); invalid(2); f(2);
+          }),
+          "Not(And(invalid, false)) passes (order-independent dominance)");
+    Check(!run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Or, 1); invalid(2); f(2);
+          }),
+          "Not(Or(invalid, false)) fails");
+    Check(run([](auto& add, auto& t, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Not, 1);
+              add(ConditionKind::Or, 2); invalid(3); t(3);
+          }),
+          "Not(Not(Or(invalid, true))) passes (true dominates invalid)");
+    Check(!run([](auto& add, auto&, auto& f, auto& invalid) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Not, 1);
+              add(ConditionKind::Or, 2); invalid(3); f(3);
+          }),
+          "Not(Not(Or(invalid, false))) fails");
+    Check(!run([](auto& add, auto&, auto&, auto&) {
+              add(ConditionKind::And, 0);
+          }),
+          "an empty And fails");
+    Check(!run([](auto& add, auto&, auto&, auto&) {
+              add(ConditionKind::Not, 0); add(ConditionKind::Or, 1);
+          }),
+          "Not(empty) fails instead of passing");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::And, 0);
+              add(ConditionKind::Or, 1); f(2); t(2);
+              add(ConditionKind::Not, 1); f(2);
+          }),
+          "And(Or(false, true), Not(false)) passes");
+    Check(!run([](auto& add, auto& t, auto&, auto& invalid) {
+              (void)t;
+              invalid(0, true);
+          }),
+          "a negated invalid top-level condition still fails");
+    Check(!run([](auto& add, auto&, auto&, auto& invalid) {
+              add(ConditionKind::Not, 0); invalid(1, true);
+          }),
+          "Not(negated invalid) fails: negation cannot clean an invalid row");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              t(0);
+              add(ConditionKind::Or, 0); f(1); t(1);
+          }),
+          "top-level rows and containers are ANDed together");
+    Check(!run([](auto& add, auto& t, auto& f, auto&) {
+              f(0);
+              add(ConditionKind::Or, 0); f(1); t(1);
+          }),
+          "a false top-level row fails the event before the container");
+    Check(run([](auto& add, auto& t, auto& f, auto&) {
+              add(ConditionKind::Not, 0);
+              add(ConditionKind::And, 1);
+              add(ConditionKind::Or, 2); f(3); f(3);
+              t(2);
+          }),
+          "three levels: Not(And(Or(false, false), true)) passes");
+    // Edge state still rolls while a short-circuit skips the row: the Or
+    // passes on tick 1 through the key and never evaluates the ended row,
+    // but the collision edge must remember the overlap for tick 2.
+    {
+        eg::Scene scene;
+        const std::uint64_t firstId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t secondId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        eg::Condition* group = scene.Events().AddCondition(eventId);
+        group->kind = eg::ConditionKind::Or;
+        eg::Condition* held = scene.Events().AddCondition(eventId);
+        held->kind = eg::ConditionKind::KeyPressed;
+        held->key = eg::KeyCode::W;
+        held->depth = 1;
+        eg::Condition* ended = scene.Events().AddCondition(eventId);
+        ended->kind = eg::ConditionKind::ObjectCollisionEnded;
+        ended->objectId = firstId;
+        ended->otherObjectId = secondId;
+        ended->depth = 1;
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = firstId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::Action* separate = scene.Events().AddAction(eventId);
+        separate->kind = eg::ActionKind::ObjectNumber;
+        separate->objectId = secondId;
+        separate->property = eg::ObjectProperty::PositionX;
+        separate->modify = eg::ModifyOp::Set;
+        separate->args = {"100"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot heldInput;
+        heldInput.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        runtime.Tick(scene, 1.0F / 60.0F, heldInput);
+        Check(scene.FindObject(firstId)->transform.position.y == 99.0F,
+              "the Or passes through the key on tick 1");
+        scene.FindObject(firstId)->transform.position.y = 0.0F;
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(firstId)->transform.position.y == 99.0F,
+              "the skipped collision-ended edge still fires on tick 2");
+    }
+}
+
+void TestTriggerOnceAndCompareNumbersModel()
+{
+    eg::Scene scene;
+    const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+    eg::Event* event = scene.Events().AddEvent();
+    eg::Condition* trigger = scene.Events().AddCondition(event->id);
+    trigger->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+    eg::Condition* compare = scene.Events().AddCondition(event->id);
+    compare->kind = eg::ConditionKind::CompareNumbers;
+    compare->value = "1 + 2";
+    compare->secondValue = "3";
+    compare->compare = eg::CompareOp::Equal;
+    Check(!eg::ToString(eg::ConditionKind::TriggerOnceWhileTrue).empty() &&
+              !eg::ToString(eg::ConditionKind::CompareNumbers).empty(),
+          "the new condition kinds have stable names");
+    std::string error;
+    Check(eg::ValidateEventSheet(scene.Events(), &error),
+          "trigger once and compare numbers are valid: " + error);
+    std::string document;
+    Check(eg::SerializeScene(scene, document, &error), "the new rows serialize: " + error);
+    Check(document.find("\"secondValue\": \"3\"") != std::string::npos &&
+              document.find("\"version\": 21") != std::string::npos,
+          "the document stores the second value at format 17");
+    eg::Scene loaded;
+    Check(eg::DeserializeScene(document, loaded, &error), "the new rows load: " + error);
+    Check(loaded.Events() == scene.Events(), "the new rows round trip");
+    // A v16 document (no secondValue field) still loads, with it empty.
+    std::string legacy = document;
+    const std::string field = ", \"secondValue\": \"3\"";
+    const std::size_t at = legacy.find(field);
+    Check(at != std::string::npos, "the legacy fixture carries the field");
+    legacy.erase(at, field.size());
+    const std::size_t versionAt = legacy.find("\"version\": 21");
+    legacy.replace(versionAt, std::string("\"version\": 21").size(), "\"version\": 16");
+    eg::Scene legacyScene;
+    Check(eg::DeserializeScene(legacy, legacyScene, &error),
+          "a v16 document still loads: " + error);
+    Check(legacyScene.Events().events[0].conditions[1].secondValue.empty(),
+          "a v16 document loads with an empty second value");
+    // Validation rules for the new rows.
+    scene.Events().events[0].conditions[0].negate = true;
+    Check(!eg::ValidateEventSheet(scene.Events(), &error),
+          "a negated trigger once is rejected");
+    scene.Events().events[0].conditions[0].negate = false;
+    {
+        eg::Scene nested;
+        eg::Event* outer = nested.Events().AddEvent();
+        eg::Condition* group = nested.Events().AddCondition(outer->id);
+        group->kind = eg::ConditionKind::Or;
+        const std::uint64_t groupId = group->id;
+        eg::Condition* child = nested.Events().AddChildCondition(outer->id, groupId);
+        child->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+        Check(!eg::ValidateEventSheet(nested.Events(), &error),
+              "trigger once inside Or is rejected");
+        // Mutate by index: the insert above may have reallocated the rows.
+        nested.Events().events[0].conditions[0].kind = eg::ConditionKind::Not;
+        Check(!eg::ValidateEventSheet(nested.Events(), &error),
+              "trigger once inside Not is rejected");
+        nested.Events().events[0].conditions[0].kind = eg::ConditionKind::And;
+        Check(eg::ValidateEventSheet(nested.Events(), &error),
+              "trigger once inside And is allowed: " + error);
+    }
+    scene.Events().events[0].conditions[1].secondValue =
+        std::string(eg::EventSheet::MaxExpressionLength + 1, '1');
+    Check(!eg::ValidateEventSheet(scene.Events(), &error),
+          "an over-long second value is rejected");
+    (void)cubeId;
+}
+
+void TestTriggerOnceAndCompareNumbersRuntime()
+{
+    const auto held = []() {
+        eg::InputSnapshot input;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::W));
+        return input;
+    };
+    const auto keyDown = [&](eg::EventSheet& sheet, const std::uint64_t eventId,
+                             const std::uint8_t depth) {
+        eg::Condition* row = sheet.AddCondition(eventId);
+        row->kind = eg::ConditionKind::KeyPressed;
+        row->key = eg::KeyCode::W;
+        row->depth = depth;
+        return row->id;
+    };
+    const auto marker = [&](eg::EventSheet& sheet, const std::uint64_t eventId,
+                            const std::uint64_t cubeId) {
+        eg::Action* action = sheet.AddAction(eventId);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionY;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+    };
+    // Held key: fires once, stays quiet while the key stays down, and fires
+    // again after a tick where the event was not reached.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        keyDown(scene.Events(), event->id, 0);
+        eg::Condition* trigger = scene.Events().AddCondition(event->id);
+        trigger->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+        marker(scene.Events(), event->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "trigger once fires on the first reached tick");
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "trigger once stays quiet while reached every tick");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "trigger once does not fire when not reached");
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 2.0F,
+              "trigger once fires again after an unreached tick");
+        // A recompile (a new object bumps the structure revision) keeps the
+        // reached history by row id.
+        scene.AddObject(eg::ObjectType::Cube);
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 2.0F,
+              "a recompile does not re-fire a reached trigger once");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 3.0F,
+              "trigger once still works after the recompile");
+    }
+    // In a sub-event: reached only while the parent passes.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* parent = scene.Events().AddEvent();
+        keyDown(scene.Events(), parent->id, 0);
+        eg::Event* child = scene.Events().AddChildEvent(parent->id);
+        eg::Condition* trigger = scene.Events().AddCondition(child->id);
+        trigger->kind = eg::ConditionKind::TriggerOnceWhileTrue;
+        marker(scene.Events(), child->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 1.0F,
+              "a sub-event trigger once fires once");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, held());
+        Check(scene.FindObject(cubeId)->transform.position.y == 2.0F,
+              "a sub-event trigger once resets while the parent fails");
+    }
+    // Compare two numbers: constants, a dynamic side, NaN under Not.
+    const auto compareFires = [&](const char* left, const char* right,
+                                  const eg::CompareOp op, const bool negated = false,
+                                  const bool wrapNot = false) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        std::uint8_t depth = 0;
+        if (wrapNot) {
+            eg::Condition* group = scene.Events().AddCondition(eventId);
+            group->kind = eg::ConditionKind::Not;
+            depth = 1;
+        }
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = eg::ConditionKind::CompareNumbers;
+        row->value = left;
+        row->secondValue = right;
+        row->compare = op;
+        row->depth = depth;
+        row->negate = negated;
+        marker(scene.Events(), eventId, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F, eg::InputSnapshot{}); // TimeDelta = 1
+        return scene.FindObject(cubeId)->transform.position.y == 1.0F;
+    };
+    Check(compareFires("1 + 2", "3", eg::CompareOp::Equal),
+          "compare numbers: equal constants pass");
+    Check(compareFires("1 + 2", "4", eg::CompareOp::Less),
+          "compare numbers: less passes");
+    Check(!compareFires("1 + 2", "4", eg::CompareOp::Greater),
+          "compare numbers: greater fails");
+    Check(compareFires("TimeDelta + 1", "2", eg::CompareOp::Equal),
+          "compare numbers: a dynamic side evaluates");
+    Check(compareFires("TimeDelta + 1", "2", eg::CompareOp::NotEqual, true),
+          "compare numbers: a negated false comparison passes");
+    Check(compareFires("sqrt(-1)", "0", eg::CompareOp::Equal, false, true) == false,
+          "compare numbers: NaN inside Not does not pass");
+    Check(compareFires("2", "3", eg::CompareOp::Greater, false, true),
+          "compare numbers: Not(false comparison) passes");
+    Check(compareFires("2", "3", eg::CompareOp::Greater, true),
+          "compare numbers: negated false comparison passes at the top level");
+}
+
+void TestStringComparison()
+{
+    // The standalone string compiler: literals, escapes, concatenation,
+    // SceneName() and ToString(), plus its parse errors.
+    const auto compile = [](const std::string_view text, const std::string_view name = "",
+                            const std::string_view previous = "") {
+        eg::CompiledStringExpression compiled;
+        eg::StringExpressionError error;
+        const bool ok = eg::CompileStringExpression(text, {}, name, previous, compiled, &error);
+        return std::pair{ok, compiled};
+    };
+    {
+        const auto [ok, compiled] = compile("\"a\" + \"b\"");
+        Check(ok && compiled.isConstant && compiled.constant == "ab",
+              "string literals concatenate and fold");
+    }
+    {
+        const auto [ok, compiled] = compile("\"a\\\"b\\\\c\"");
+        Check(ok && compiled.constant == "a\"b\\c", "escapes \\\" and \\\\ read literally");
+    }
+    {
+        const auto [ok, compiled] = compile("ToString(1 + 2)");
+        Check(ok && compiled.isConstant && compiled.constant == "3",
+              "ToString folds a constant number");
+    }
+    {
+        const auto [ok, compiled] = compile("ToString(1.5) + \"!\"");
+        Check(ok && compiled.constant == "1.5!", "ToString formats fractions");
+    }
+    {
+        const auto [ok, compiled] = compile("SceneName()", "Main");
+        Check(ok && compiled.isConstant && compiled.constant == "Main",
+              "SceneName folds to the given name");
+    }
+    {
+        const auto [ok, compiled] = compile("CurrentSceneName()", "Main");
+        Check(ok && compiled.isConstant && compiled.constant == "Main",
+              "CurrentSceneName is an alias of SceneName");
+    }
+    {
+        const auto [ok, compiled] = compile("PreviousSceneName()", "Main", "Below");
+        Check(ok && compiled.isConstant && compiled.constant == "Below",
+              "PreviousSceneName folds to the scene below");
+    }
+    {
+        const auto [ok, compiled] = compile("PreviousSceneName()");
+        Check(ok && compiled.isConstant && compiled.constant.empty(),
+              "PreviousSceneName is empty at the bottom of the stack");
+    }
+    {
+        const auto [ok, compiled] = compile("SceneNameAt(0)", "Main", "Below");
+        Check(ok && !compiled.isConstant && compiled.terms.size() == 1 &&
+                  compiled.terms[0].kind == eg::CompiledStringExpression::Term::Kind::SceneNameAt,
+              "SceneNameAt stays a runtime term");
+    }
+    {
+        const auto [ok, compiled] = compile("\"a\" + ToString(TimeDelta)");
+        Check(ok && !compiled.isConstant && compiled.terms.size() == 2,
+              "a dynamic ToString stays dynamic");
+    }
+    for (const char* bad : {"", "\"unterminated", "\"bad\\nescape\"", "Foo()", "\"a\" \"b\"",
+                            "ToString()", "ToString(1", "\"a\" +", "SceneName(1)", "1 + 2",
+                            "SceneNameAt()", "SceneNameAt(1", "PreviousSceneName(1)",
+                            "CurrentSceneName(2)"}) {
+        const auto [ok, compiled] = compile(bad);
+        (void)compiled;
+        Check(!ok, std::string("invalid string expression is rejected: ") + bad);
+    }
+    Check(eg::FormatStringNumber(3.0F) == "3" && eg::FormatStringNumber(-0.5F) == "-0.5",
+          "number formatting is the shortest round-trip form");
+
+    // Runtime comparisons, including a NaN ToString under Not and the
+    // 4096-byte result limit.
+    const auto fires = [](const char* left, const char* right, const eg::CompareOp op,
+                          const std::string& sceneName = "Main", const bool wrapNot = false,
+                          const float delta = 1.0F / 60.0F) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        const std::uint64_t eventId = event->id;
+        std::uint8_t depth = 0;
+        if (wrapNot) {
+            eg::Condition* group = scene.Events().AddCondition(eventId);
+            group->kind = eg::ConditionKind::Not;
+            depth = 1;
+        }
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = eg::ConditionKind::CompareStrings;
+        row->value = left;
+        row->secondValue = right;
+        row->compare = op;
+        row->depth = depth;
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"99"};
+        eg::EventRuntimeSettings settings;
+        settings.sceneName = sceneName;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        const std::string compileMessage =
+            std::string("a string comparison compiles: ") + left + " vs " + right;
+        Check(runtime.DroppedRowCount() == 0, compileMessage);
+        runtime.Tick(scene, delta, eg::InputSnapshot{});
+        return scene.FindObject(cubeId)->transform.position.y == 99.0F;
+    };
+    Check(fires("\"a\" + \"b\"", "\"ab\"", eg::CompareOp::Equal),
+          "string concatenation compares equal");
+    Check(fires("\"a\"", "\"b\"", eg::CompareOp::NotEqual),
+          "string not-equal passes");
+    Check(!fires("\"a\"", "\"b\"", eg::CompareOp::Equal), "string equal fails when different");
+    Check(fires("SceneName()", "\"Main\"", eg::CompareOp::Equal),
+          "SceneName() reads the runtime scene name");
+    Check(!fires("SceneName()", "\"Other\"", eg::CompareOp::Equal),
+          "SceneName() does not invent other names");
+    Check(fires("ToString(TimeDelta)", "\"1\"", eg::CompareOp::Equal, "Main", false, 1.0F),
+          "a dynamic ToString evaluates per tick");
+    // sqrt(-1) as a bare constant is rejected by the numeric compiler's
+    // folder, so the NaN is produced dynamically (MouseX reads 0 here).
+    Check(!fires("ToString(sqrt(MouseX - 1))", "\"nan\"", eg::CompareOp::Equal, "Main", true),
+          "a NaN ToString inside Not does not pass");
+    {
+        const std::string longName(eg::kMaxStringResultBytes + 100, 'x');
+        Check(!fires("SceneName()", "\"x\"", eg::CompareOp::Equal, longName, true),
+              "an over-long string result is invalid, even under Not");
+    }
+    // SceneNameAt reads the project list from the settings; empty list means
+    // only index 0 (the current scene). A bad index makes the string invalid,
+    // so the row never passes, not even negated.
+    {
+        const auto atMarks = [](const char* left, const char* right, const bool negate,
+                                const bool withNames) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareStrings;
+            row->value = left;
+            row->secondValue = right;
+            row->compare = eg::CompareOp::Equal;
+            row->negate = negate;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionY;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {"99"};
+            eg::EventRuntimeSettings settings;
+            settings.sceneName = withNames ? "B" : "Solo";
+            if (withNames)
+                settings.sceneNames = {"A", "B"};
+            eg::EventRuntime runtime;
+            runtime.Start(scene, settings);
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->transform.position.y == 99.0F;
+        };
+        Check(atMarks("SceneNameAt(0)", "\"A\"", false, true),
+              "SceneNameAt(0) reads the first project scene");
+        Check(atMarks("SceneNameAt(1)", "\"B\"", false, true),
+              "SceneNameAt(1) reads the second project scene");
+        Check(atMarks("SceneNameAt(1 + 0 * TimeDelta)", "\"B\"", false, true),
+              "SceneNameAt accepts a dynamic index");
+        Check(atMarks("SceneNameAt(0)", "\"Solo\"", false, false),
+              "without a project list only index 0 is the current scene");
+        Check(!atMarks("SceneNameAt(1)", "\"Solo\"", false, false),
+              "index 1 is out of range without a project list");
+        for (const char* bad : {"SceneNameAt(-1)", "SceneNameAt(1.5)", "SceneNameAt(0/0)",
+                                "SceneNameAt(2)"}) {
+            Check(!atMarks(bad, "\"A\"", false, true) && !atMarks(bad, "\"A\"", true, true),
+                  std::string("a bad SceneNameAt index never passes: ") + bad);
+        }
+    }
+    // No allocation after warm-up with a dynamic string term.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::CompareStrings;
+        row->value = "ToString(TimeDelta)";
+        row->secondValue = "\"0.016666668\"";
+        row->compare = eg::CompareOp::Equal;
+        eg::Action* mark = scene.Events().AddAction(event->id);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Add;
+        mark->args = {"1"};
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        for (int tick = 0; tick < 3; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_allocationCount = 0;
+        g_countAllocations = true;
+        for (int tick = 0; tick < 100; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        g_countAllocations = false;
+        Check(g_allocationCount == 0, "a warmed-up string comparison allocates nothing");
+    }
+    // Validation and serialization.
+    {
+        eg::Scene scene;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::CompareStrings;
+        row->value = "\"a\"";
+        row->secondValue = "\"b\"";
+        row->compare = eg::CompareOp::Less;
+        std::string error;
+        Check(!eg::ValidateEventSheet(scene.Events(), &error),
+              "a string comparison with < is rejected");
+        row->compare = eg::CompareOp::NotEqual;
+        Check(eg::ValidateEventSheet(scene.Events(), &error),
+              "a string comparison with != is valid: " + error);
+        std::string document;
+        Check(eg::SerializeScene(scene, document, &error), "a string row serializes: " + error);
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "a string row loads: " + error);
+        Check(loaded.Events() == scene.Events(), "a string row round trips");
+    }
+}
+
+void TestBasicSceneConditions()
+{
+    const auto addMarker = [](eg::Scene& scene, const std::uint64_t eventId,
+                              const std::uint64_t cubeId) {
+        eg::Action* mark = scene.Events().AddAction(eventId);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionY;
+        mark->modify = eg::ModifyOp::Add;
+        mark->args = {"1"};
+    };
+    const auto count = [](const eg::Scene& scene, const std::uint64_t cubeId) {
+        return scene.FindObject(cubeId)->transform.position.y;
+    };
+    // At the beginning: first tick only, and a recompile cannot revive it.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::AtBeginningOfScene;
+        addMarker(scene, event->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the beginning holds on the first tick");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the beginning does not hold on the second tick");
+        scene.AddObject(eg::ObjectType::Cube); // bumps the revision: recompile next tick
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "a recompile does not revive the beginning");
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 2.0F, "a fresh Start begins the scene again");
+    }
+    // Does scene exist: project names, the current name alone, dynamics.
+    const auto existsFires = [&](const char* text, const std::string& current,
+                                const std::vector<std::string>& names) {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::SceneExists;
+        row->value = text;
+        addMarker(scene, event->id, cubeId);
+        eg::EventRuntimeSettings settings;
+        settings.sceneName = current;
+        settings.sceneNames = names;
+        eg::EventRuntime runtime;
+        runtime.Start(scene, settings);
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        return count(scene, cubeId) == 1.0F;
+    };
+    Check(existsFires("\"Level 2\"", "Main", {"Main", "Level 2"}),
+          "a project scene exists by name");
+    Check(existsFires("\"Main\"", "Main", {"Main", "Level 2"}),
+          "the current scene exists");
+    Check(!existsFires("\"Menu\"", "Main", {"Main", "Level 2"}),
+          "an unknown scene does not exist");
+    Check(existsFires("SceneName()", "Main", {"Main"}),
+          "SceneName() exists as itself");
+    Check(existsFires("\"Solo\"", "Solo", {}),
+          "without a project only the current scene exists");
+    Check(!existsFires("\"Other\"", "Solo", {}),
+          "without a project other names do not exist");
+    Check(existsFires("\"Lev\" + \"el 2\"", "Main", {"Main", "Level 2"}),
+          "a concatenated name exists");
+    // Game just resumed: one tick per NotifyResumed.
+    {
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::GameJustResumed;
+        addMarker(scene, event->id, cubeId);
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 0.0F, "no resume, no fire");
+        runtime.NotifyResumed();
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the tick after a resume fires");
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 1.0F, "the resume fires for one tick only");
+        runtime.NotifyResumed();
+        runtime.NotifyResumed();
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+        Check(count(scene, cubeId) == 2.0F,
+              "repeated notifies still fire for a single tick");
+    }
+    Check(!eg::ToString(eg::ConditionKind::AtBeginningOfScene).empty() &&
+              !eg::ToString(eg::ConditionKind::SceneExists).empty() &&
+              !eg::ToString(eg::ConditionKind::GameJustResumed).empty(),
+          "the scene condition kinds have stable names");
+}
+
+void TestSceneStack()
+{
+    struct ProviderContext {
+        std::map<std::string, eg::Scene> scenes;
+        int loads = 0;
+    };
+    const auto loadScene = [](void* context, const std::string& name, eg::Scene& outScene) {
+        ProviderContext& provider = *static_cast<ProviderContext*>(context);
+        ++provider.loads;
+        const auto found = provider.scenes.find(name);
+        if (found == provider.scenes.end())
+            return false;
+        outScene = found->second;
+        return true;
+    };
+    const auto makeSettings = [&](ProviderContext& provider) {
+        eg::EventRuntimeSettings settings;
+        settings.sceneProvider = {&provider, loadScene};
+        settings.sceneNames = {"A", "B"};
+        return settings;
+    };
+    const auto setX = [](eg::Scene& scene, const std::uint64_t eventId,
+                         const std::uint64_t cubeId, const std::string& value) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Set;
+        action->args = {value};
+    };
+    const auto addX = [](eg::Scene& scene, const std::uint64_t eventId,
+                         const std::uint64_t cubeId) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = eg::ActionKind::ObjectNumber;
+        action->objectId = cubeId;
+        action->property = eg::ObjectProperty::PositionX;
+        action->modify = eg::ModifyOp::Add;
+        action->args = {"1"};
+    };
+    const auto switchAction = [](eg::Scene& scene, const std::uint64_t eventId,
+                                 const eg::ActionKind kind, const char* text,
+                                 const std::uint8_t mode = 0) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = kind;
+        action->text = text;
+        action->mode = mode;
+    };
+    const auto tickCountEquals = [](eg::Scene& scene, const std::uint64_t eventId,
+                                    const char* value) {
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = eg::ConditionKind::CompareNumbers;
+        row->value = "TickCount";
+        row->secondValue = value;
+        row->compare = eg::CompareOp::Equal;
+    };
+    const auto posX = [](const eg::Scene* scene, const std::uint64_t cubeId) {
+        return scene->FindObject(cubeId)->transform.position.x;
+    };
+    const auto tick = [](eg::SceneRuntime& stack) {
+        stack.Tick(1.0F / 60.0F, eg::InputSnapshot{});
+    };
+
+    // Change replaces the scene after the tick; the new scene starts fresh
+    // with its own name (SceneName()) and its own first tick.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* change = sceneA.Events().AddEvent();
+        switchAction(sceneA, change->id, eg::ActionKind::ChangeScene, "\"B\"");
+        setX(sceneA, change->id, cubeA, "7");
+
+        eg::Scene sceneB;
+        const std::uint64_t cubeB = sceneB.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* named = sceneB.Events().AddEvent();
+        eg::Condition* nameRow = sceneB.Events().AddCondition(named->id);
+        nameRow->kind = eg::ConditionKind::CompareStrings;
+        nameRow->value = "SceneName()";
+        nameRow->secondValue = "\"B\"";
+        nameRow->compare = eg::CompareOp::Equal;
+        setX(sceneB, named->id, cubeB, "4");
+        eg::Event* beginning = sceneB.Events().AddEvent();
+        eg::Condition* beginRow = sceneB.Events().AddCondition(beginning->id);
+        beginRow->kind = eg::ConditionKind::AtBeginningOfScene;
+        setX(sceneB, beginning->id, cubeB, "3");
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "B",
+              "change replaces the scene after the tick");
+        Check(posX(stack.ActiveScene(), cubeB) == 0.0F,
+              "the new scene has not ticked yet");
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeB) == 3.0F,
+              "the entry scene name matches and the beginning fired");
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeB) == 4.0F,
+              "the beginning does not fire again in the new scene");
+    }
+    // Pause and start keeps the scene below paused with its state; returning
+    // fires SceneJustResumed there for exactly one tick.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* resumed = sceneA.Events().AddEvent();
+        eg::Condition* resumedRow = sceneA.Events().AddCondition(resumed->id);
+        resumedRow->kind = eg::ConditionKind::SceneJustResumed;
+        setX(sceneA, resumed->id, cubeA,
+             "obj(" + std::to_string(cubeA) + ").X + 100");
+        eg::Event* always = sceneA.Events().AddEvent();
+        addX(sceneA, always->id, cubeA);
+        eg::Event* pause = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, pause->id, "2");
+        switchAction(sceneA, pause->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+
+        eg::Scene sceneB;
+        sceneB.AddObject(eg::ObjectType::Cube);
+        eg::Event* back = sceneB.Events().AddEvent();
+        tickCountEquals(sceneB, back->id, "1");
+        switchAction(sceneB, back->id, eg::ActionKind::ReturnToPreviousScene, "");
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeA) == 1.0F, "scene A runs first");
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "pause and start pushes the named scene");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "return pops back to the paused scene");
+        Check(posX(stack.ActiveScene(), cubeA) == 2.0F,
+              "the paused scene kept its state");
+        tick(stack);
+        // Resume fired (+100 over the kept 2), then the always row added 1.
+        Check(posX(stack.ActiveScene(), cubeA) == 103.0F,
+              "scene just resumed fires on the kept state");
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeA) == 104.0F,
+              "scene just resumed fires for one tick only");
+    }
+    // Actions after a switch request in the same tick still run on the old
+    // scene, because the switch applies only after the tick ends.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* resumed = sceneA.Events().AddEvent();
+        eg::Condition* resumedRow = sceneA.Events().AddCondition(resumed->id);
+        resumedRow->kind = eg::ConditionKind::SceneJustResumed;
+        setX(sceneA, resumed->id, cubeA,
+             "obj(" + std::to_string(cubeA) + ").X + 100");
+        eg::Event* push = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, push->id, "1");
+        switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+        setX(sceneA, push->id, cubeA, "7");
+        eg::Event* after = sceneA.Events().AddEvent();
+        // Add (not Set) so the outcome still shows both halves: the sheet
+        // finished on A (7 + 1), then the resume added 100 on the next tick.
+        addX(sceneA, after->id, cubeA);
+
+        eg::Scene sceneB;
+        sceneB.AddObject(eg::ObjectType::Cube);
+        eg::Event* back = sceneB.Events().AddEvent();
+        switchAction(sceneB, back->id, eg::ActionKind::ReturnToPreviousScene, "");
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "the push waits until the tick ends");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "the return waits until the tick ends");
+        tick(stack);
+        // (7 + 1 from the finished sheet) + 100 (resumed) + 1 (the closing
+        // row runs again after the resume row) proves both halves.
+        Check(posX(stack.ActiveScene(), cubeA) == 109.0F,
+              "the rest of the sheet ran before the switch");
+    }
+    // Return at the bottom and switches to unknown scenes do nothing; when
+    // several switches fire in one tick, the last one wins; Stop clears all.
+    {
+        eg::Scene sceneA;
+        const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* mixed = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, mixed->id, "1");
+        switchAction(sceneA, mixed->id, eg::ActionKind::ChangeScene, "\"B\"");
+        switchAction(sceneA, mixed->id, eg::ActionKind::ReturnToPreviousScene, "");
+        eg::Event* unknown = sceneA.Events().AddEvent();
+        tickCountEquals(sceneA, unknown->id, "2");
+        switchAction(sceneA, unknown->id, eg::ActionKind::ChangeScene, "\"Nope\"");
+        eg::Event* always = sceneA.Events().AddEvent();
+        addX(sceneA, always->id, cubeA);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", eg::Scene{}}};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "the last switch of the tick wins");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "changing to an unknown scene does nothing");
+        Check(provider.loads >= 1, "the unknown scene was asked for");
+        Check(posX(stack.ActiveScene(), cubeA) == 2.0F,
+              "scene A kept running through the no-op switches");
+        stack.NotifyResumed();
+        stack.Stop();
+        Check(stack.Depth() == 0 && stack.ActiveScene() == nullptr &&
+                  stack.ActiveRuntime() == nullptr,
+              "Stop clears the whole stack");
+        tick(stack);
+        Check(stack.Depth() == 0, "ticking a stopped stack does nothing");
+        stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+        tick(stack);
+        Check(posX(stack.ActiveScene(), cubeA) == 1.0F,
+              "a fresh Start begins the scene again");
+    }
+    // Change scene with stop-others: stack A, push B, then B changes to C
+    // stopping A as well (depth 1, Return does nothing). Without it, the
+    // paused A below survives (depth 2, Return goes back to A). An unknown
+    // target with stop-others leaves the whole stack untouched.
+    const auto makeStopScene = [](const char* target, const std::uint8_t mode,
+                                  eg::Scene& scene) {
+        scene.AddObject(eg::ObjectType::Cube);
+        eg::Event* change = scene.Events().AddEvent();
+        eg::Action* action = scene.Events().AddAction(change->id);
+        action->kind = eg::ActionKind::ChangeScene;
+        action->text = target;
+        action->mode = mode;
+    };
+    // The scene that lands on top after the change tries to return on its
+    // first tick: at depth 1 that is a no-op, above a paused scene it pops
+    // back to it. The return cannot live in the changing scene, because a
+    // successful change replaces that scene on the stack.
+    const auto addReturn = [](eg::Scene& scene) {
+        eg::Event* back = scene.Events().AddEvent();
+        eg::Action* ret = scene.Events().AddAction(back->id);
+        ret->kind = eg::ActionKind::ReturnToPreviousScene;
+    };
+    {
+        eg::Scene sceneA;
+        sceneA.AddObject(eg::ObjectType::Cube);
+        eg::Event* push = sceneA.Events().AddEvent();
+        eg::Action* pushAction = sceneA.Events().AddAction(push->id);
+        pushAction->kind = eg::ActionKind::PauseSceneAndStart;
+        pushAction->text = "\"B\"";
+
+        eg::Scene sceneB;
+        makeStopScene("\"C\"", 1, sceneB);
+        eg::Scene sceneC;
+        sceneC.AddObject(eg::ObjectType::Cube);
+        addReturn(sceneC);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+        eg::EventRuntimeSettings settings = makeSettings(provider);
+        settings.sceneNames = {"A", "B", "C"};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), settings);
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "the push happened before the stop-others change");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "C",
+              "stop others clears the paused scenes below");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "C",
+              "return does nothing with an empty stack below");
+    }
+    {
+        eg::Scene sceneA;
+        sceneA.AddObject(eg::ObjectType::Cube);
+        eg::Event* push = sceneA.Events().AddEvent();
+        eg::Action* pushAction = sceneA.Events().AddAction(push->id);
+        pushAction->kind = eg::ActionKind::PauseSceneAndStart;
+        pushAction->text = "\"B\"";
+
+        eg::Scene sceneB;
+        makeStopScene("\"C\"", 0, sceneB);
+        eg::Scene sceneC;
+        sceneC.AddObject(eg::ObjectType::Cube);
+        addReturn(sceneC);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+        eg::EventRuntimeSettings settings = makeSettings(provider);
+        settings.sceneNames = {"A", "B", "C"};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), settings);
+        tick(stack);
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "C",
+              "change without stop-others keeps the paused scene below");
+        tick(stack);
+        Check(stack.Depth() == 1 && stack.ActiveName() == "A",
+              "return goes back to the paused scene");
+    }
+    {
+        eg::Scene sceneA;
+        sceneA.AddObject(eg::ObjectType::Cube);
+        eg::Event* push = sceneA.Events().AddEvent();
+        eg::Action* pushAction = sceneA.Events().AddAction(push->id);
+        pushAction->kind = eg::ActionKind::PauseSceneAndStart;
+        pushAction->text = "\"B\"";
+
+        eg::Scene sceneB;
+        makeStopScene("\"Nope\"", 1, sceneB);
+
+        ProviderContext provider;
+        provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+        eg::EventRuntimeSettings settings = makeSettings(provider);
+        settings.sceneNames = {"A", "B"};
+        eg::SceneRuntime stack;
+        stack.Start("A", eg::Scene(sceneA), settings);
+        tick(stack);
+        tick(stack);
+        Check(stack.Depth() == 2 && stack.ActiveName() == "B",
+              "an unknown target with stop-others leaves the stack unchanged");
+    }
+    // PreviousSceneName tracks the stack below: the pusher after a push, the
+    // scene under the replacement after a change, empty after a return to
+    // the bottom. CurrentSceneName and SceneNameAt read the same context.
+    {
+        const auto stringEvent = [](eg::Scene& scene, const std::uint64_t cubeId,
+                                    const eg::ObjectProperty property, const char* left,
+                                    const char* right, const char* value) {
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareStrings;
+            row->value = left;
+            row->secondValue = right;
+            row->compare = eg::CompareOp::Equal;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = property;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {value};
+            return event;
+        };
+        const auto pos = [](const eg::Scene* scene, const std::uint64_t cubeId,
+                            const eg::ObjectProperty property) {
+            const eg::Vec3& p = scene->FindObject(cubeId)->transform.position;
+            return property == eg::ObjectProperty::PositionX ? p.x
+                   : property == eg::ObjectProperty::PositionY ? p.y
+                                                               : p.z;
+        };
+        {
+            eg::Scene sceneA;
+            sceneA.AddObject(eg::ObjectType::Cube);
+            eg::Event* push = sceneA.Events().AddEvent();
+            tickCountEquals(sceneA, push->id, "1");
+            switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+
+            eg::Scene sceneB;
+            const std::uint64_t cubeB = sceneB.AddObject(eg::ObjectType::Cube).id;
+            stringEvent(sceneB, cubeB, eg::ObjectProperty::PositionX,
+                        "PreviousSceneName()", "\"A\"", "5");
+            stringEvent(sceneB, cubeB, eg::ObjectProperty::PositionY,
+                        "CurrentSceneName()", "\"B\"", "6");
+            stringEvent(sceneB, cubeB, eg::ObjectProperty::PositionZ,
+                        "SceneNameAt(2)", "\"C\"", "7");
+            eg::Scene sceneC;
+            sceneC.AddObject(eg::ObjectType::Cube);
+
+            ProviderContext provider;
+            provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+            eg::EventRuntimeSettings settings = makeSettings(provider);
+            settings.sceneNames = {"A", "B", "C"};
+            eg::SceneRuntime stack;
+            stack.Start("A", eg::Scene(sceneA), settings);
+            tick(stack);
+            Check(stack.Depth() == 2 && stack.ActiveName() == "B", "the push puts B on top");
+            tick(stack);
+            Check(pos(stack.ActiveScene(), cubeB, eg::ObjectProperty::PositionX) == 5.0F &&
+                      pos(stack.ActiveScene(), cubeB, eg::ObjectProperty::PositionY) == 6.0F &&
+                      pos(stack.ActiveScene(), cubeB, eg::ObjectProperty::PositionZ) == 7.0F,
+                  "after a push: previous is A, current is B, index 2 is C");
+        }
+        {
+            eg::Scene sceneA;
+            sceneA.AddObject(eg::ObjectType::Cube);
+            eg::Event* push = sceneA.Events().AddEvent();
+            tickCountEquals(sceneA, push->id, "1");
+            switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+
+            eg::Scene sceneB;
+            sceneB.AddObject(eg::ObjectType::Cube);
+            eg::Event* change = sceneB.Events().AddEvent();
+            switchAction(sceneB, change->id, eg::ActionKind::ChangeScene, "\"C\"");
+
+            eg::Scene sceneC;
+            const std::uint64_t cubeC = sceneC.AddObject(eg::ObjectType::Cube).id;
+            stringEvent(sceneC, cubeC, eg::ObjectProperty::PositionX,
+                        "PreviousSceneName()", "\"A\"", "5");
+            stringEvent(sceneC, cubeC, eg::ObjectProperty::PositionY,
+                        "CurrentSceneName()", "\"C\"", "6");
+
+            ProviderContext provider;
+            provider.scenes = {{"A", sceneA}, {"B", sceneB}, {"C", sceneC}};
+            eg::EventRuntimeSettings settings = makeSettings(provider);
+            settings.sceneNames = {"A", "B", "C"};
+            eg::SceneRuntime stack;
+            stack.Start("A", eg::Scene(sceneA), settings);
+            tick(stack);
+            tick(stack);
+            Check(stack.Depth() == 2 && stack.ActiveName() == "C",
+                  "the change replaces B with C above A");
+            tick(stack);
+            Check(pos(stack.ActiveScene(), cubeC, eg::ObjectProperty::PositionX) == 5.0F &&
+                      pos(stack.ActiveScene(), cubeC, eg::ObjectProperty::PositionY) == 6.0F,
+                  "after a change: previous is A below, current is C");
+        }
+        {
+            eg::Scene sceneA;
+            const std::uint64_t cubeA = sceneA.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* push = sceneA.Events().AddEvent();
+            tickCountEquals(sceneA, push->id, "1");
+            switchAction(sceneA, push->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+            eg::Event* resumed = stringEvent(sceneA, cubeA, eg::ObjectProperty::PositionY,
+                                             "PreviousSceneName()", "\"\"", "7");
+            eg::Condition* resumedRow = sceneA.Events().AddCondition(resumed->id);
+            resumedRow->kind = eg::ConditionKind::SceneJustResumed;
+
+            eg::Scene sceneB;
+            sceneB.AddObject(eg::ObjectType::Cube);
+            eg::Event* back = sceneB.Events().AddEvent();
+            switchAction(sceneB, back->id, eg::ActionKind::ReturnToPreviousScene, "");
+
+            ProviderContext provider;
+            provider.scenes = {{"A", sceneA}, {"B", sceneB}};
+            eg::SceneRuntime stack;
+            stack.Start("A", eg::Scene(sceneA), makeSettings(provider));
+            tick(stack);
+            tick(stack);
+            Check(stack.Depth() == 1 && stack.ActiveName() == "A", "the return pops back to A");
+            tick(stack);
+            Check(pos(stack.ActiveScene(), cubeA, eg::ObjectProperty::PositionY) == 7.0F,
+                  "after a return to the bottom: previous is empty");
+        }
+    }
+    // Numeric scene expressions: the constant queries fold from the settings
+    // at Compile; the two preloader-backed ones stay dynamic. Unknown names
+    // and missing preloaders read NaN, which never passes in either direction.
+    {
+        const auto numericSettings = [] {
+            eg::EventRuntimeSettings settings;
+            settings.sceneName = "B";
+            settings.previousSceneName = "A";
+            settings.pausedSceneNames = {"A"};
+            settings.sceneNames = {"A", "B", "C"};
+            return settings;
+        };
+        const auto numericMarks = [&](const char* left, const char* right,
+                                      const eg::CompareOp op,
+                                      eg::AssetPreloader* preloader = nullptr) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareNumbers;
+            row->value = left;
+            row->secondValue = right;
+            row->compare = op;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionY;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {"99"};
+            eg::EventRuntimeSettings settings = numericSettings();
+            settings.preloader = preloader;
+            eg::EventRuntime runtime;
+            runtime.Start(scene, settings);
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->transform.position.y == 99.0F;
+        };
+        Check(numericMarks("SceneExists(\"C\")", "1", eg::CompareOp::Equal),
+              "numeric exists finds a project scene");
+        Check(numericMarks("SceneExists(\"Nope\")", "0", eg::CompareOp::Equal),
+              "numeric exists is 0 for an unknown scene");
+        Check(numericMarks("SceneExists(SceneName())", "1", eg::CompareOp::Equal),
+              "numeric exists of the current scene");
+        Check(numericMarks("SceneExists(PreviousSceneName())", "1", eg::CompareOp::Equal),
+              "numeric exists of the previous scene");
+        Check(numericMarks("IsScenePaused(\"A\")", "1", eg::CompareOp::Equal),
+              "the scene below is paused");
+        Check(numericMarks("IsScenePaused(\"B\")", "0", eg::CompareOp::Equal),
+              "the current scene is not paused");
+        Check(numericMarks("IsScenePaused(PreviousSceneName())", "1", eg::CompareOp::Equal),
+              "the previous scene is the paused one");
+        Check(numericMarks("SceneIndex(\"C\")", "2", eg::CompareOp::Equal),
+              "scene index is 0-based");
+        Check(numericMarks("SceneIndex(PreviousSceneName())", "0", eg::CompareOp::Equal),
+              "the previous scene has index 0 here");
+        Check(!numericMarks("SceneIndex(\"x\")", "0", eg::CompareOp::Equal) &&
+                  !numericMarks("SceneIndex(\"x\")", "0", eg::CompareOp::NotEqual),
+              "an unknown scene index is NaN in both directions");
+        Check(numericMarks("SceneCount()", "3", eg::CompareOp::Equal), "scene count");
+        Check(numericMarks("SceneStackDepth()", "2", eg::CompareOp::Equal),
+              "stack depth counts the paused scene below");
+        Check(numericMarks("scenecount()", "3", eg::CompareOp::Equal),
+              "numeric scene names are case-insensitive");
+        Check(!numericMarks("SceneLoadingProgress(\"B\")", "0", eg::CompareOp::Equal) &&
+                  !numericMarks("SceneLoadingProgress(\"B\")", "0", eg::CompareOp::NotEqual),
+              "progress without a preloader never passes");
+        Check(!numericMarks("ScenePreloaded(\"B\")", "1", eg::CompareOp::Equal) &&
+                  !numericMarks("ScenePreloaded(\"B\")", "0", eg::CompareOp::Equal),
+              "preloaded without a preloader is NaN");
+        // The same functions as action arguments (X preset to 7 so a NaN
+        // write, which must be skipped, stays visible).
+        const auto actionX = [&](const char* expr) {
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            scene.FindObject(cubeId)->transform.position.x = 7.0F;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionX;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {expr};
+            eg::EventRuntime runtime;
+            runtime.Start(scene, numericSettings());
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            return scene.FindObject(cubeId)->transform.position.x;
+        };
+        Check(actionX("SceneIndex(\"C\")") == 2.0F, "action argument: scene index");
+        Check(actionX("SceneCount()") == 3.0F, "action argument: scene count");
+        Check(actionX("SceneStackDepth()") == 2.0F, "action argument: stack depth");
+        Check(actionX("SceneExists(\"C\")") == 1.0F, "action argument: scene exists");
+        Check(actionX("IsScenePaused(\"A\")") == 1.0F, "action argument: scene paused");
+        Check(actionX("SceneCount() / 0") == 7.0F, "SceneCount()/0 writes nothing");
+        {
+            // ToString of a numeric scene function inside a string term.
+            eg::Scene scene;
+            const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+            eg::Event* event = scene.Events().AddEvent();
+            eg::Condition* row = scene.Events().AddCondition(event->id);
+            row->kind = eg::ConditionKind::CompareStrings;
+            row->value = "ToString(SceneCount())";
+            row->secondValue = "\"3\"";
+            row->compare = eg::CompareOp::Equal;
+            eg::Action* mark = scene.Events().AddAction(event->id);
+            mark->kind = eg::ActionKind::ObjectNumber;
+            mark->objectId = cubeId;
+            mark->property = eg::ObjectProperty::PositionY;
+            mark->modify = eg::ModifyOp::Set;
+            mark->args = {"99"};
+            eg::EventRuntime runtime;
+            runtime.Start(scene, numericSettings());
+            runtime.Tick(scene, 1.0F / 60.0F, eg::InputSnapshot{});
+            Check(scene.FindObject(cubeId)->transform.position.y == 99.0F,
+                  "ToString(SceneCount()) formats the count");
+        }
+        {
+            // With a preloader: the asset-less scene B reports progress 1 and
+            // preloaded; an unknown scene has progress NaN and preloaded 0.
+            const auto loadEmptyScene = [](void*, const std::string& name,
+                                           eg::Scene& outScene) {
+                if (name != "B")
+                    return false;
+                outScene.AddObject(eg::ObjectType::Cube);
+                return true;
+            };
+            eg::AssetPreloader preloader;
+            preloader.Configure({}, {nullptr, loadEmptyScene});
+            Check(numericMarks("SceneLoadingProgress(\"B\")", "1", eg::CompareOp::Equal,
+                               &preloader),
+                  "progress of a loaded scene is 1");
+            Check(numericMarks("ScenePreloaded(\"B\")", "1", eg::CompareOp::Equal, &preloader),
+                  "a loaded scene is preloaded");
+            Check(numericMarks("ScenePreloaded(\"Nowhere\")", "0", eg::CompareOp::Equal,
+                               &preloader),
+                  "an unknown scene is not preloaded (0, not NaN, with a preloader)");
+            Check(!numericMarks("SceneLoadingProgress(\"Nowhere\")", "0",
+                                eg::CompareOp::NotEqual, &preloader) &&
+                      !numericMarks("SceneLoadingProgress(\"Nowhere\")", "0",
+                                    eg::CompareOp::Equal, &preloader),
+                  "progress of an unknown scene never passes");
+            preloader.Stop();
+        }
+        {
+            eg::Scene scene;
+            scene.AddObject(eg::ObjectType::Cube).name = "Level";
+            std::string stored;
+            std::string error;
+            Check(eg::ToStorageForm("SceneExists(\"Level\")", scene, stored, &error) &&
+                      stored == "SceneExists(\"Level\")",
+                  "storage form keeps a quoted scene name even when an object shares it");
+        }
+    }
+    // The new kinds round trip through the catalog, validation and the scene
+    // document (format v20).
+    {
+        Check(!eg::ToString(eg::ConditionKind::SceneJustResumed).empty() &&
+                  eg::ConditionKindFromString(eg::ToString(eg::ConditionKind::SceneJustResumed)) ==
+                      eg::ConditionKind::SceneJustResumed,
+              "scene just resumed round trips through its stable name");
+        for (const eg::ActionKind kind : {eg::ActionKind::ChangeScene,
+                                          eg::ActionKind::PauseSceneAndStart,
+                                          eg::ActionKind::ReturnToPreviousScene}) {
+            Check(!eg::ToString(kind).empty() &&
+                      eg::ActionKindFromString(eg::ToString(kind)) == kind,
+                  "the scene switch kinds round trip through their stable names");
+        }
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* row = scene.Events().AddCondition(event->id);
+        row->kind = eg::ConditionKind::SceneJustResumed;
+        switchAction(scene, event->id, eg::ActionKind::ChangeScene, "\"B\"", 1);
+        switchAction(scene, event->id, eg::ActionKind::PauseSceneAndStart, "\"B\"");
+        switchAction(scene, event->id, eg::ActionKind::ReturnToPreviousScene, "");
+        setX(scene, event->id, cubeId, "1");
+        Check(eg::ValidateEventSheet(scene.Events()), "the scene switch rows validate");
+        {
+            eg::Scene invalid = scene;
+            invalid.Events().events.front().actions.front().mode = 2;
+            Check(!eg::ValidateEventSheet(invalid.Events()),
+                  "change scene mode 2 is rejected");
+        }
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "the switch rows serialize");
+        Check(document.find("\"version\": 21") != std::string::npos,
+              "scene documents are written at version 20");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "the switch rows load back");
+        const eg::Event& roundTripped = loaded.Events().events.front();
+        Check(roundTripped.conditions.size() == 1 &&
+                  roundTripped.conditions[0].kind == eg::ConditionKind::SceneJustResumed &&
+                  roundTripped.actions.size() == 4 &&
+                  roundTripped.actions[0].kind == eg::ActionKind::ChangeScene &&
+                  roundTripped.actions[0].text == "\"B\"" &&
+                  roundTripped.actions[0].mode == 1 &&
+                  roundTripped.actions[1].kind == eg::ActionKind::PauseSceneAndStart &&
+                  roundTripped.actions[2].kind == eg::ActionKind::ReturnToPreviousScene,
+              "every scene switch row survives the document round trip");
+    }
+}
+
+void TestSceneRenameReferences()
+{
+    const auto addCondition = [](eg::Scene& scene, const std::uint64_t eventId,
+                                 const eg::ConditionKind kind, const char* value) {
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = kind;
+        row->value = value;
+        return row;
+    };
+    const auto addAction = [](eg::Scene& scene, const std::uint64_t eventId,
+                              const eg::ActionKind kind, const char* text) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = kind;
+        action->text = text;
+        return action;
+    };
+    {
+        eg::Scene scene;
+        scene.AddObject(eg::ObjectType::Cube);
+        const std::uint64_t first = scene.Events().AddEvent()->id;
+        addCondition(scene, first, eg::ConditionKind::SceneExists, "\"A\"");
+        addCondition(scene, first, eg::ConditionKind::ScenePreloaded, "\"A\"");
+        eg::Condition* progress =
+            addCondition(scene, first, eg::ConditionKind::SceneLoadingProgress, "\"A\"");
+        progress->secondValue = "0.5";
+        eg::Condition* numeric =
+            addCondition(scene, first, eg::ConditionKind::CompareNumbers,
+                         "SceneIndex(\"A\")");
+        numeric->secondValue = "SceneExists(\"B\")";
+        eg::Condition* textRow =
+            addCondition(scene, first, eg::ConditionKind::CompareStrings,
+                         "ToString(SceneIndex(\"A\"))");
+        textRow->secondValue = "\"x\"";
+        addCondition(scene, first, eg::ConditionKind::CompareStrings, "\"A\" + \"B\"");
+        addCondition(scene, first, eg::ConditionKind::CompareStrings, "\"prefix A\"");
+        addCondition(scene, first, eg::ConditionKind::And, "");
+        eg::Condition* nested =
+            addCondition(scene, first, eg::ConditionKind::SceneExists, "\"A\"");
+        nested->depth = 1;
+        eg::Action* change =
+            addAction(scene, first, eg::ActionKind::ChangeScene, "\"A\"");
+        change->mode = 1;
+        addAction(scene, first, eg::ActionKind::PauseSceneAndStart, "\"A\"");
+        addAction(scene, first, eg::ActionKind::PreloadScene, "\"A\"");
+        eg::Action* numbered =
+            addAction(scene, first, eg::ActionKind::ObjectNumber, "");
+        numbered->args = {"SceneCount() + SceneIndex(\"A\")"};
+        const std::uint64_t second = scene.Events().AddEvent()->id;
+        addCondition(scene, second, eg::ConditionKind::SceneExists, "\"A\"");
+
+        const std::size_t changed = eg::RenameSceneReferences(scene.Events(), "A", "Arena");
+        Check(changed == 11, "rename touches all six rows, numeric fields and the nested row");
+        const eg::EventSheet& sheet = scene.Events();
+        Check(sheet.events[0].conditions[0].value == "\"Arena\"" &&
+                  sheet.events[0].conditions[1].value == "\"Arena\"" &&
+                  sheet.events[0].conditions[2].value == "\"Arena\"" &&
+                  sheet.events[0].conditions[2].secondValue == "0.5",
+              "the three scene-name conditions use the new name");
+        Check(sheet.events[0].conditions[3].value == "SceneIndex(\"Arena\")" &&
+                  sheet.events[0].conditions[3].secondValue == "SceneExists(\"B\")",
+              "numeric scene functions rewrite only the old name");
+        Check(sheet.events[0].conditions[4].value == "ToString(SceneIndex(\"Arena\"))",
+              "ToString inside a string field rewrites too");
+        Check(sheet.events[0].conditions[5].value == "\"A\" + \"B\"" &&
+                  sheet.events[0].conditions[6].value == "\"prefix A\"",
+              "concatenations and longer literals stay unchanged");
+        Check(sheet.events[0].conditions[8].value == "\"Arena\"",
+              "a nested child condition rewrites");
+        Check(sheet.events[0].actions[0].text == "\"Arena\"" &&
+                  sheet.events[0].actions[0].mode == 1 &&
+                  sheet.events[0].actions[1].text == "\"Arena\"" &&
+                  sheet.events[0].actions[2].text == "\"Arena\"",
+              "the three scene actions rewrite (mode kept)");
+        Check(sheet.events[0].actions[3].args[0] ==
+                  "SceneCount() + SceneIndex(\"Arena\")",
+              "numeric action arguments rewrite");
+        Check(sheet.events[1].conditions[0].value == "\"Arena\"",
+              "later events rewrite too");
+        Check(eg::RenameSceneReferences(scene.Events(), "Missing", "Other") == 0,
+              "an unknown old name changes nothing");
+        Check(eg::RenameSceneReferences(scene.Events(), "Arena", "Arena") == 0,
+              "renaming to the same name changes nothing");
+    }
+    {
+        // Names containing a quote and a backslash round trip through the
+        // quoted-literal escaping on both sides.
+        eg::Scene scene;
+        const std::uint64_t eventId = scene.Events().AddEvent()->id;
+        addCondition(scene, eventId, eg::ConditionKind::SceneExists, "\"A\\\"B\"");
+        addCondition(scene, eventId, eg::ConditionKind::CompareNumbers,
+                     "SceneIndex(\"A\\\"B\")");
+        Check(eg::RenameSceneReferences(scene.Events(), "A\"B", "C\\D") == 2,
+              "quoted names with escapes rewrite");
+        Check(scene.Events().events[0].conditions[0].value == "\"C\\\\D\"" &&
+                  scene.Events().events[0].conditions[1].value == "SceneIndex(\"C\\\\D\")",
+              "the new name is escaped as a quoted literal");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t eventId = scene.Events().AddEvent()->id;
+        eg::Condition* row =
+            addCondition(scene, eventId, eg::ConditionKind::CompareNumbers,
+                         "sceneindex(\"A\")");
+        (void)row;
+        Check(eg::RenameSceneReferences(scene.Events(), "A", "Arena") == 1 &&
+                  scene.Events().events[0].conditions[0].value == "sceneindex(\"Arena\")",
+              "numeric scene function names match case-insensitively");
+    }
+    {
+        // A result beyond the field length limit leaves the field unchanged.
+        eg::Scene scene;
+        const std::uint64_t eventId = scene.Events().AddEvent()->id;
+        addCondition(scene, eventId, eg::ConditionKind::SceneExists, "\"A\"");
+        const std::string longName(3000, 'x');
+        Check(eg::RenameSceneReferences(scene.Events(), "A", longName) == 0 &&
+                  scene.Events().events[0].conditions[0].value == "\"A\"",
+              "an over-long result is left unchanged");
+    }
+}
+
+void TestPreloader()
+{
+    const auto writeFile = [](const std::filesystem::path& path) {
+        std::ofstream stream(path, std::ios::binary);
+        stream << "test asset bytes";
+        return static_cast<bool>(stream);
+    };
+    const auto pumpUntil = [](eg::AssetPreloader& preloader, const std::function<bool()>& done) {
+        for (int attempt = 0; attempt < 200 && !done(); ++attempt) {
+            preloader.Pump(eg::kPreloadInstallsPerTick);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        preloader.Pump(64);
+    };
+
+    // A temporary project with real files on disk (worker-thread reads).
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "eg-preload-test";
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::create_directories(root / "assets", ignored);
+
+    eg::Scene sceneB;
+    eg::SceneObject& model = sceneB.AddObject(eg::ObjectType::Model);
+    model.modelPath = "assets/model.fbx";
+    model.material.albedoMap = "assets/albedo.png";
+    const std::uint64_t modelId = model.id;
+    eg::SceneObject& missing = sceneB.AddObject(eg::ObjectType::Cube);
+    missing.material.normalMap = "assets/missing.png";
+    const std::uint64_t missingId = missing.id;
+    eg::SceneObject& plain = sceneB.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t plainId = plain.id;
+
+    struct ProviderContext {
+        eg::Scene scene;
+        int loads = 0;
+    };
+    ProviderContext provider{sceneB, 0};
+    const auto loadScene = [](void* context, const std::string& name, eg::Scene& outScene) {
+        auto& self = *static_cast<ProviderContext*>(context);
+        ++self.loads;
+        if (name != "B")
+            return false;
+        outScene = self.scene;
+        return true;
+    };
+
+    {
+        // Asset collection: model + textures, deduplicated, missing kept.
+        // (Re-read by id: adding later objects may reallocate the list.)
+        const std::vector<std::string> assets =
+            eg::CollectObjectAssets(*sceneB.FindObject(modelId));
+        Check(assets.size() == 2 && assets[0] == "assets/model.fbx" &&
+                  assets[1] == "assets/albedo.png",
+              "object assets collect the model and its textures");
+        Check(eg::CollectObjectAssets(plain).empty(),
+              "an object without files has no assets");
+    }
+    {
+        eg::AssetPreloader preloader;
+        preloader.Configure(root, {&provider, loadScene});
+        float progress = -1.0F;
+        Check(preloader.SceneProgress("B", progress) && progress == 0.0F,
+              "progress starts at zero");
+        Check(!preloader.IsScenePreloaded("B"), "nothing is preloaded yet");
+        Check(preloader.IsObjectPreloaded(*sceneB.FindObject(plainId)),
+              "a fileless object is always ready");
+        preloader.RequestScene("B");
+        preloader.RequestScene("B"); // duplicate request is a no-op
+        Check(preloader.TrackedAssetCount() == 3, "duplicate requests do not requeue paths");
+        Check(writeFile(root / "assets/model.fbx"), "the model fixture writes");
+        Check(writeFile(root / "assets/albedo.png"), "the texture fixture writes");
+        // The missing file fails: progress caps below 1 and never reaches it.
+        pumpUntil(preloader, [&]() { return preloader.TrackedAssetCount() == 3; });
+        for (int attempt = 0; attempt < 200; ++attempt) {
+            preloader.Pump(eg::kPreloadInstallsPerTick);
+            if (preloader.SceneProgress("B", progress) && progress >= 2.0F / 3.0F)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        float after = 0.0F;
+        Check(preloader.SceneProgress("B", after) && after == 2.0F / 3.0F,
+              "a missing file keeps progress below one");
+        Check(!preloader.IsScenePreloaded("B"), "a scene with a failed asset is not preloaded");
+        Check(preloader.IsObjectPreloaded(*sceneB.FindObject(modelId)),
+              "the model object became ready");
+        Check(!preloader.IsObjectPreloaded(*sceneB.FindObject(missingId)),
+              "the missing-texture object is not ready");
+        float unknown = 0.0F;
+        Check(!preloader.SceneProgress("Nowhere", unknown),
+              "an unknown scene has no progress");
+        Check(!preloader.IsScenePreloaded("Nowhere"),
+              "an unknown scene is never preloaded");
+        preloader.Stop();
+        Check(!preloader.IsWorkerRunning(), "Stop joins the worker");
+        // Writing the missing file now must stay unread (cancelled): Stop
+        // already dropped the queue, readiness does not change afterwards.
+        Check(writeFile(root / "assets/missing.png"), "the late fixture writes");
+        Check(!preloader.IsObjectPreloaded(*sceneB.FindObject(missingId)),
+              "a cancelled read stays unready");
+        (void)plainId;
+    }
+    {
+        // Runtime wiring: PreloadScene/Object actions and the three
+        // conditions on a live tick loop. Uses its own scene whose missing
+        // texture is never written (the standalone block above writes its
+        // missing file late on purpose, which would unblock this one).
+        eg::Scene sceneC;
+        {
+            eg::SceneObject& modelC = sceneC.AddObject(eg::ObjectType::Model);
+            modelC.modelPath = "assets/model.fbx";
+            modelC.material.albedoMap = "assets/albedo.png";
+            eg::SceneObject& missingC = sceneC.AddObject(eg::ObjectType::Cube);
+            missingC.material.normalMap = "assets/absent.png"; // never written
+        }
+        ProviderContext providerC{sceneC, 0};
+        eg::Scene sceneA;
+        const std::uint64_t cubeId = sceneA.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* preload = sceneA.Events().AddEvent();
+        eg::Action* preloadScene = sceneA.Events().AddAction(preload->id);
+        preloadScene->kind = eg::ActionKind::PreloadScene;
+        preloadScene->text = "\"B\"";
+        eg::Event* ready = sceneA.Events().AddEvent();
+        eg::Condition* readyRow = sceneA.Events().AddCondition(ready->id);
+        readyRow->kind = eg::ConditionKind::ScenePreloaded;
+        readyRow->value = "\"B\"";
+        eg::Event* half = sceneA.Events().AddEvent();
+        eg::Condition* halfRow = sceneA.Events().AddCondition(half->id);
+        halfRow->kind = eg::ConditionKind::SceneLoadingProgress;
+        halfRow->value = "\"B\"";
+        halfRow->secondValue = "2 / 3";
+        halfRow->compare = eg::CompareOp::GreaterEqual;
+        eg::Action* mark = sceneA.Events().AddAction(half->id);
+        mark->kind = eg::ActionKind::ObjectNumber;
+        mark->objectId = cubeId;
+        mark->property = eg::ObjectProperty::PositionX;
+        mark->modify = eg::ModifyOp::Set;
+        mark->args = {"1"};
+        eg::Event* numbers = sceneA.Events().AddEvent();
+        eg::Condition* numRow = sceneA.Events().AddCondition(numbers->id);
+        numRow->kind = eg::ConditionKind::SceneLoadingProgress;
+        numRow->value = "\"B\"";
+        numRow->secondValue = "1";
+        numRow->compare = eg::CompareOp::Equal;
+
+        eg::AssetPreloader preloader;
+        preloader.Configure(root, {&providerC, loadScene});
+        eg::EventRuntimeSettings settings;
+        settings.projectRoot = root;
+        settings.preloader = &preloader;
+        settings.sceneProvider = {&providerC, loadScene};
+        settings.sceneNames = {"A", "B"};
+        eg::EventRuntime runtime;
+        runtime.Start(sceneA, settings);
+        Check(runtime.DroppedRowCount() == 0, "the preload rows compile");
+        float lastProgress = 0.0F;
+        bool monotonic = true;
+        for (int tickIndex = 0; tickIndex < 300; ++tickIndex) {
+            runtime.Tick(sceneA, 1.0F / 60.0F, eg::InputSnapshot{});
+            float now = 0.0F;
+            if (preloader.SceneProgress("B", now)) {
+                monotonic = monotonic && now >= lastProgress;
+                lastProgress = now;
+            }
+            if (sceneA.FindObject(cubeId)->transform.position.x == 1.0F)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(monotonic, "loading progress never goes backwards");
+        Check(sceneA.FindObject(cubeId)->transform.position.x == 1.0F,
+              "progress reaches two thirds and the row fires");
+        Check(lastProgress == 2.0F / 3.0F, "progress stalls at the missing asset");
+        Check(!preloader.IsScenePreloaded("B"), "the scene never completes");
+        preloader.Stop();
+        Check(!preloader.IsWorkerRunning(), "Stop cancels the worker during Play");
+        runtime.Stop();
+    }
+    {
+        // The new kinds round trip (catalog + validation + document v21).
+        for (const eg::ConditionKind kind : {eg::ConditionKind::ScenePreloaded,
+                                             eg::ConditionKind::ObjectPreloaded,
+                                             eg::ConditionKind::SceneLoadingProgress}) {
+            Check(!eg::ToString(kind).empty() &&
+                      eg::ConditionKindFromString(eg::ToString(kind)) == kind,
+                  "the preload condition kinds round trip through their stable names");
+        }
+        for (const eg::ActionKind kind : {eg::ActionKind::PreloadScene,
+                                          eg::ActionKind::PreloadObject}) {
+            Check(!eg::ToString(kind).empty() &&
+                      eg::ActionKindFromString(eg::ToString(kind)) == kind,
+                  "the preload action kinds round trip through their stable names");
+        }
+        eg::Scene scene;
+        const std::uint64_t cubeId = scene.AddObject(eg::ObjectType::Cube).id;
+        eg::Event* event = scene.Events().AddEvent();
+        eg::Condition* objectRow = scene.Events().AddCondition(event->id);
+        objectRow->kind = eg::ConditionKind::ObjectPreloaded;
+        objectRow->objectId = cubeId;
+        eg::Condition* sceneRow = scene.Events().AddCondition(event->id);
+        sceneRow->kind = eg::ConditionKind::ScenePreloaded;
+        sceneRow->value = "\"B\"";
+        eg::Action* preloadScene = scene.Events().AddAction(event->id);
+        preloadScene->kind = eg::ActionKind::PreloadScene;
+        preloadScene->text = "\"B\"";
+        eg::Action* preloadObject = scene.Events().AddAction(event->id);
+        preloadObject->kind = eg::ActionKind::PreloadObject;
+        preloadObject->objectId = cubeId;
+        Check(eg::ValidateEventSheet(scene.Events()), "the preload rows validate");
+        std::string document;
+        std::string error;
+        Check(eg::SerializeScene(scene, document, &error), "the preload rows serialize");
+        Check(document.find("\"version\": 21") != std::string::npos,
+              "scene documents are written at version 21");
+        eg::Scene loaded;
+        Check(eg::DeserializeScene(document, loaded, &error), "the preload rows load back");
+        const eg::Event& roundTripped = loaded.Events().events.front();
+        Check(roundTripped.conditions.size() == 2 &&
+                  roundTripped.actions.size() == 2 &&
+                  roundTripped.actions[0].kind == eg::ActionKind::PreloadScene &&
+                  roundTripped.actions[0].text == "\"B\"",
+              "every preload row survives the document round trip");
+    }
+    std::filesystem::remove_all(root, ignored);
 }
 
 void TestInputLatch()
@@ -2523,6 +4831,62 @@ void TestMousePicking()
               "the row of a deleted dragged object becomes always false");
     }
     {
+        // Deleting the hovered object during play: it is no longer hovered
+        // (NOT MouseOverObject passes) and the hover-ended edge fires once.
+        eg::Scene scene;
+        const std::uint64_t targetId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t watcherId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(watcherId)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture deleter = AddEventFixture(scene);
+        deleter.condition->kind = eg::ConditionKind::KeyPressed;
+        deleter.condition->key = eg::KeyCode::D;
+        deleter.action->kind = eg::ActionKind::DeleteObject;
+        deleter.action->objectId = targetId;
+        const EventFixture ended = AddEventFixture(scene);
+        ended.condition->kind = eg::ConditionKind::MouseOverEnded;
+        ended.condition->objectId = targetId;
+        ended.action->kind = eg::ActionKind::ObjectNumber;
+        ended.action->objectId = watcherId;
+        ended.action->property = eg::ObjectProperty::PositionX;
+        ended.action->modify = eg::ModifyOp::Add;
+        ended.action->args = {"1"};
+        const EventFixture notOver = AddEventFixture(scene);
+        notOver.condition->kind = eg::ConditionKind::MouseOverObject;
+        notOver.condition->objectId = targetId;
+        notOver.condition->negate = true;
+        notOver.action->kind = eg::ActionKind::ObjectNumber;
+        notOver.action->objectId = watcherId;
+        notOver.action->property = eg::ObjectProperty::PositionY;
+        notOver.action->modify = eg::ModifyOp::Add;
+        notOver.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 100.0F) &&
+                  NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 0.0F),
+              "while hovered: no ended edge and NOT-over does not pass");
+        input = hoverTick(true);
+        input.mouse.frame = 2;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(scene.FindObject(targetId) == nullptr, "the hovered object was deleted");
+        input = hoverTick(true);
+        input.mouse.frame = 3;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 101.0F) &&
+                  NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 1.0F),
+              "after deletion: hover ended fires and NOT-over passes");
+        input = hoverTick(true);
+        input.mouse.frame = 4;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 101.0F) &&
+                  NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 2.0F),
+              "the hover-ended edge fires only once");
+    }
+    {
         // One frame with eight ticks runs one pick.
         eg::Scene scene;
         std::uint64_t nearId = 0;
@@ -2536,6 +4900,53 @@ void TestMousePicking()
             runtime.Tick(scene, 1.0F / 60.0F, input);
         Check(runtime.Stats().mousePickFrames == 1,
               "eight ticks of one frame run one pick");
+    }
+    {
+        // One frame snapshot across many ticks: the hover is picked once
+        // per frame (frame counter) and every tick of the frame sees it,
+        // including the ones after the latch consumed the press edge. A
+        // click fires on the press tick (hover + edge together).
+        eg::Scene scene;
+        std::uint64_t nearId = 0;
+        std::uint64_t farId = 0;
+        makePairScene(scene, 0, nearId, farId);
+        const EventFixture click = AddEventFixture(scene);
+        click.condition->kind = eg::ConditionKind::ObjectClicked;
+        click.condition->objectId = nearId;
+        click.condition->button = eg::MouseButton::Left;
+        click.action->kind = eg::ActionKind::ObjectNumber;
+        click.action->objectId = nearId;
+        click.action->property = eg::ObjectProperty::PositionX;
+        click.action->modify = eg::ModifyOp::Add;
+        click.action->args = {"10"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 11;
+        input.mouse.pressedEdge = eg::MouseButtonMask(eg::MouseButton::Left);
+        input.mouse.down = eg::MouseButtonMask(eg::MouseButton::Left);
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        // The latch delivers the press edge to the first tick only; later
+        // ticks of the same frame keep the level with no edge.
+        input.mouse.pressedEdge = 0;
+        for (int tick = 0; tick < 2; ++tick)
+            runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 3.0F),
+              "every tick of the frame sees the hover");
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 10.0F),
+              "a click fires once per press");
+        // The hover row moved the object up on every hover tick and the
+        // click moved it +10 in X; put it back under the ray so the next
+        // frame picks it again (a moved object legitimately leaves the
+        // fixed ray, which is not a latch failure).
+        scene.FindObject(nearId)->transform.position = {0.0F, 0.0F, 0.0F};
+        input.mouse.frame = 12; // next frame: button still held, no new edge
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.y, 1.0F),
+              "the next frame picks again");
+        Check(NearlyEqual(scene.FindObject(nearId)->transform.position.x, 0.0F),
+              "a held button does not re-click");
     }
     {
         // A sheet without mouse rows does no picking.
@@ -5412,6 +7823,20 @@ int main()
     TestObjectMetrics();
     TestDirectionalLightEvents();
     TestDirectionalLightStateRows();
+    TestCreateObjectActionModel();
+    TestCreateObjectRuntime();
+    TestCreateObjectRedirect();
+    TestDeleteObjectModel();
+    TestDeleteObjectRuntime();
+    TestConditionTreeModel();
+    TestConditionTreeRuntime();
+    TestTriggerOnceAndCompareNumbersModel();
+    TestTriggerOnceAndCompareNumbersRuntime();
+    TestStringComparison();
+    TestBasicSceneConditions();
+    TestSceneStack();
+    TestSceneRenameReferences();
+    TestPreloader();
     TestRotationProperties();
     TestInputLatch();
     TestMouseLatch();

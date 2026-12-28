@@ -561,6 +561,8 @@ public:
         directionalLightCount = 0;
         bool anyDirectional = false;
         for (const eg::SceneObject& object : scene.Objects()) {
+            if (object.runtimeDead)
+                continue; // deleted runtime instance: keep its slot, draw nothing
             if (object.type != eg::ObjectType::DirectionalLight)
                 continue;
             anyDirectional = true;
@@ -859,7 +861,7 @@ public:
         const Uint64 offsets[] = {0};
         XMFLOAT4X4 shadowConstants{};
         for (const eg::SceneObject& object : scene.Objects()) {
-            if (!object.castShadow ||
+            if (object.runtimeDead || !object.castShadow ||
                 object.type == eg::ObjectType::DirectionalLight)
                 continue;
             const MeshData* mesh = ResolveMesh(object);
@@ -903,7 +905,7 @@ public:
             return false;
         std::size_t casterIndex = 0;
         for (const eg::SceneObject& object : scene.Objects()) {
-            if (!object.castShadow ||
+            if (object.runtimeDead || !object.castShadow ||
                 object.type == eg::ObjectType::DirectionalLight)
                 continue;
             if (casterIndex >= key.casters.size())
@@ -945,7 +947,7 @@ public:
                            -(std::numeric_limits<float>::max)()};
         bool haveBounds = false;
         for (const eg::SceneObject& object : scene.Objects()) {
-            if (!object.castShadow ||
+            if (object.runtimeDead || !object.castShadow ||
                 object.type == eg::ObjectType::DirectionalLight)
                 continue;
             const MeshData* mesh = ResolveMesh(object);
@@ -2291,6 +2293,8 @@ void DiligentRenderer::RenderScene(const eg::Scene& scene,
                          SurfaceIsTransparent(material.surfaceType)});
     };
     for (const eg::SceneObject& object : scene.Objects()) {
+        if (object.runtimeDead)
+            continue; // deleted runtime instance: keep its slot, draw nothing
         if (object.type == eg::ObjectType::Model) {
             const std::string meshKey =
                 ModelMeshKey(object.modelPath, object.modelHash);

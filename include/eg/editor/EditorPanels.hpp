@@ -4,7 +4,10 @@
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneRuntime.hpp>
 #include <eg/engine/RuntimeSession.hpp>
+#include <imgui.h>
+
 #include <eg/editor/EditorCamera.hpp>
 #include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/EventSheetPanel.hpp>
@@ -87,6 +90,24 @@ public:
 
 private:
     void DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer);
+    // Play-mode helpers over the scene stack: the active scene's runtime,
+    // its prewarm/dropped-row notes, and the provider that loads scenes
+    // for switch actions from the project.
+    eg::EventRuntime* PlayRuntime() { return m_sceneRuntime.ActiveRuntime(); }
+    const eg::EventRuntime* PlayRuntime() const { return m_sceneRuntime.ActiveRuntime(); }
+    bool PlayUsesMouse() const
+    {
+        const eg::EventRuntime* runtime = PlayRuntime();
+        return runtime != nullptr && runtime->Sheet().usesMouse();
+    }
+    void NotePlaySceneStarted(eg::render::IRenderer& renderer);
+    // This frame's world ray through the mouse (center when locked), using
+    // the current viewport size; called before the Play tick and again
+    // after the viewport is drawn so picking never uses a stale ray.
+    void ComputePlayRay(SceneViewportRenderer& viewport, const ImVec2& viewportMin,
+                        const ImVec2& viewportSize);
+    static bool LoadPlayScene(void* context, const std::string& name, Scene& outScene);
+    static void PlaySceneSwitch(void* context, SceneRuntime& runtime);
     void DrawObjectList(Scene& scene);
     void DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                       eg::render::IRenderer& renderer);
@@ -140,7 +161,7 @@ private:
                                 eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
     void SaveProjectStructure();
     void DrawSceneSwitcher(Scene& scene);
-    void DrawSceneRenamePopup();
+    void DrawSceneRenamePopup(Scene& scene);
     std::string CurrentSceneName() const;
     std::string NextSceneName() const;
     void SetProjectIniPath();
@@ -195,7 +216,15 @@ private:
     bool m_showViewportGrid = true;
     bool m_showViewportStats = true;
     RuntimeSession m_runtimeSession;
-    EventRuntime m_eventRuntime;
+    // The clock lives in m_runtimeSession; the scenes and their event
+    // runtimes live in the stack (switch actions push/pop/replace entries).
+    SceneRuntime m_sceneRuntime;
+    // Copy of the untitled scene at Play start, so a switch back to it (its
+    // name is empty without a project) can reload it from the provider.
+    std::optional<Scene> m_untitledPlayScene;
+    // Set by the switch sink when a tick changed the active scene; the next
+    // Draw prewarms the new top scene's materials.
+    bool m_playSceneSwitched = false;
     InputLatch m_inputLatch;
     // Play Input Capture: the viewport mouse goes to the events (Alt gives it
     // back to the editor temporarily). Persisted in EditorSettings.
@@ -203,6 +232,7 @@ private:
     // Buttons whose press started inside the viewport; only those reach the
     // events (a press outside and dragged in must not count).
     std::uint8_t m_playMouseHeld = 0;
+    bool m_appFocused = true; // last frame's focus, for the resume edge
     // Last viewport rectangle, hover state and world ray drawn (the input
     // sampling above the viewport reads them one frame behind).
     float m_playViewportX = 0.0F;
@@ -214,6 +244,8 @@ private:
     bool m_playRayValid = false;
     float m_playRayOrigin[3]{};
     float m_playRayDirection[3]{};
+    // Whether this frame's ray was already computed from the current size.
+    bool m_playRayComputedThisFrame = false;
     // An image picked for the event picker's texture field, waiting for the
     // next Events draw to be handed over.
     std::optional<std::string> m_pendingEventTexturePath;
@@ -229,6 +261,9 @@ private:
     // Project state. A project is inactive until one is opened or the first
     // save writes one; the scenes (and their documents) live in m_project.
     eg::Project m_project{};
+    // Cached project scene names for the picker dropdowns; rebuilt only
+    // when the names themselves change.
+    std::vector<std::string> m_projectSceneNames;
     bool m_hasProject = false;
     std::size_t m_currentSceneIndex = 0;
     Scene m_savedScene{};

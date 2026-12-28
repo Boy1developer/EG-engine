@@ -3,6 +3,7 @@
 #include <eg/engine/MaterialProperties.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <unordered_set>
 #include <utility>
@@ -302,8 +303,10 @@ std::size_t EventSheet::MoveSubtree(const std::uint64_t id, const std::size_t in
         return npos;
     const std::size_t end = SubtreeEnd(index);
     const std::size_t count = end - index;
+    // The boundary gaps are in-place moves: insertIndex == index reinserts
+    // at the root's own slot (only the depth changes), == end right after.
     if (insertIndex > events.size() ||
-        (insertIndex >= index && insertIndex < end))
+        (insertIndex > index && insertIndex < end))
         return npos; // out of bounds or inside the moved range
     if (newDepth > MaxEventDepth)
         return npos;
@@ -393,6 +396,24 @@ Event* EventSheet::InsertSubtree(const std::size_t insertIndex, const std::uint8
     return &events[insertIndex];
 }
 
+bool IsConditionContainer(const ConditionKind kind)
+{
+    return kind == ConditionKind::And || kind == ConditionKind::Or ||
+        kind == ConditionKind::Not;
+}
+
+std::size_t EventSheet::ConditionSubtreeEnd(const std::vector<Condition>& conditions,
+                                            const std::size_t index)
+{
+    if (index >= conditions.size())
+        return conditions.size();
+    const std::uint8_t depth = conditions[index].depth;
+    std::size_t end = index + 1;
+    while (end < conditions.size() && conditions[end].depth > depth)
+        ++end;
+    return end;
+}
+
 Condition* EventSheet::AddCondition(const std::uint64_t eventId)
 {
     Event* event = FindEvent(eventId);
@@ -404,26 +425,131 @@ Condition* EventSheet::AddCondition(const std::uint64_t eventId)
     return &event->conditions.back();
 }
 
+Condition* EventSheet::AddChildCondition(const std::uint64_t eventId,
+                                         const std::uint64_t parentConditionId)
+{
+    Event* event = FindEvent(eventId);
+    if (event == nullptr || event->conditions.size() >= MaxConditionsPerEvent)
+        return nullptr;
+    const std::vector<Condition>& conditions = event->conditions;
+    std::size_t parent = npos;
+    for (std::size_t index = 0; index < conditions.size(); ++index) {
+        if (conditions[index].id == parentConditionId) {
+            parent = index;
+            break;
+        }
+    }
+    if (parent == npos || !IsConditionContainer(conditions[parent].kind) ||
+        conditions[parent].depth >= MaxConditionDepth)
+        return nullptr;
+    Condition condition;
+    condition.id = AllocateId();
+    condition.depth = static_cast<std::uint8_t>(conditions[parent].depth + 1);
+    const std::size_t insert = ConditionSubtreeEnd(conditions, parent);
+    const auto placed = event->conditions.insert(
+        event->conditions.begin() + static_cast<std::ptrdiff_t>(insert),
+        std::move(condition));
+    return &*placed;
+}
+
 bool EventSheet::RemoveCondition(const std::uint64_t eventId, const std::uint64_t conditionId)
 {
     Event* event = FindEvent(eventId);
-    return event != nullptr && RemoveRow(event->conditions, conditionId);
+    if (event == nullptr)
+        return false;
+    std::vector<Condition>& conditions = event->conditions;
+    for (std::size_t index = 0; index < conditions.size(); ++index) {
+        if (conditions[index].id != conditionId)
+            continue;
+        const std::size_t end = ConditionSubtreeEnd(conditions, index);
+        conditions.erase(conditions.begin() + static_cast<std::ptrdiff_t>(index),
+                         conditions.begin() + static_cast<std::ptrdiff_t>(end));
+        return true;
+    }
+    return false;
 }
 
 bool EventSheet::MoveCondition(const std::uint64_t eventId, const std::uint64_t conditionId,
                                const int delta)
 {
     Event* event = FindEvent(eventId);
-    return event != nullptr && MoveRow(event->conditions, conditionId, delta);
+    if (event == nullptr || delta == 0)
+        return false;
+    std::vector<Condition>& conditions = event->conditions;
+    const auto indexOf = [&conditions, conditionId]() {
+        for (std::size_t index = 0; index < conditions.size(); ++index) {
+            if (conditions[index].id == conditionId)
+                return index;
+        }
+        return npos;
+    };
+    // One sibling step at a time; the block (the row and its subtree) moves
+    // as one and the depths inside it never change.
+    const int steps = delta > 0 ? delta : -delta;
+    for (int step = 0; step < steps; ++step) {
+        const std::size_t index = indexOf();
+        if (index == npos)
+            return false;
+        const std::uint8_t depth = conditions[index].depth;
+        const std::size_t end = ConditionSubtreeEnd(conditions, index);
+        if (delta < 0) {
+            // Previous sibling: the nearest preceding row at the same depth.
+            // A shallower row first means this row is the first child.
+            std::size_t previous = index;
+            bool found = false;
+            while (previous > 0) {
+                --previous;
+                if (conditions[previous].depth == depth) {
+                    found = true;
+                    break;
+                }
+                if (conditions[previous].depth < depth)
+                    break;
+            }
+            if (!found)
+                return false;
+            std::rotate(conditions.begin() + static_cast<std::ptrdiff_t>(previous),
+                        conditions.begin() + static_cast<std::ptrdiff_t>(index),
+                        conditions.begin() + static_cast<std::ptrdiff_t>(end));
+        } else {
+            if (end >= conditions.size() || conditions[end].depth != depth)
+                return false;
+            const std::size_t nextEnd = ConditionSubtreeEnd(conditions, end);
+            std::rotate(conditions.begin() + static_cast<std::ptrdiff_t>(index),
+                        conditions.begin() + static_cast<std::ptrdiff_t>(end),
+                        conditions.begin() + static_cast<std::ptrdiff_t>(nextEnd));
+        }
+    }
+    return true;
 }
 
 Condition* EventSheet::DuplicateCondition(const std::uint64_t eventId,
                                           const std::uint64_t conditionId)
 {
     Event* event = FindEvent(eventId);
-    if (event == nullptr || event->conditions.size() >= MaxConditionsPerEvent)
+    if (event == nullptr)
         return nullptr;
-    return DuplicateRow(event->conditions, conditionId, *this);
+    std::vector<Condition>& conditions = event->conditions;
+    std::size_t index = npos;
+    for (std::size_t row = 0; row < conditions.size(); ++row) {
+        if (conditions[row].id == conditionId) {
+            index = row;
+            break;
+        }
+    }
+    if (index == npos)
+        return nullptr;
+    const std::size_t end = ConditionSubtreeEnd(conditions, index);
+    if (conditions.size() + (end - index) > MaxConditionsPerEvent)
+        return nullptr;
+    std::vector<Condition> copies(conditions.begin() + static_cast<std::ptrdiff_t>(index),
+                                  conditions.begin() + static_cast<std::ptrdiff_t>(end));
+    for (Condition& copy : copies)
+        copy.id = AllocateId();
+    conditions.insert(conditions.begin() + static_cast<std::ptrdiff_t>(end),
+                      std::make_move_iterator(copies.begin()),
+                      std::make_move_iterator(copies.end()));
+    return &conditions[end];
 }
 
 Action* EventSheet::AddAction(const std::uint64_t eventId)
@@ -529,6 +655,7 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
             return fail("Event has too many conditions.");
         if (event.actions.size() > EventSheet::MaxActionsPerEvent)
             return fail("Event has too many actions.");
+        std::array<ConditionKind, EventSheet::MaxConditionDepth + 1> ancestorKinds{};
         for (std::size_t row = 0; row < event.conditions.size(); ++row) {
             const Condition& condition = event.conditions[row];
             if (!acceptId(condition.id,
@@ -549,10 +676,44 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 return fail("Event sheet mouse button condition needs a button.");
             if (condition.axis > 2)
                 return fail("Event sheet condition has an invalid axis.");
+            if (condition.depth > EventSheet::MaxConditionDepth)
+                return fail(eventName + " condition " + std::to_string(row + 1) +
+                            " is nested too deeply.");
+            if (row == 0) {
+                if (condition.depth != 0)
+                    return fail("The first condition of an event must be at the top level "
+                                "(depth 0).");
+            } else {
+                const Condition& previous = event.conditions[row - 1];
+                if (condition.depth > previous.depth + 1)
+                    return fail(eventName + " condition " + std::to_string(row + 1) +
+                                " skips a nesting level.");
+                if (condition.depth > previous.depth &&
+                    !IsConditionContainer(previous.kind))
+                    return fail("Only And, Or and Not conditions may have child conditions.");
+            }
+            if (IsConditionContainer(condition.kind) && condition.negate)
+                return fail("And, Or and Not conditions cannot be negated.");
+            if (condition.kind == ConditionKind::CompareStrings &&
+                condition.compare != CompareOp::Equal &&
+                condition.compare != CompareOp::NotEqual)
+                return fail("Event sheet string comparison needs = or !=.");
+            if (condition.kind == ConditionKind::TriggerOnceWhileTrue) {
+                if (condition.negate)
+                    return fail("Trigger once while true cannot be negated.");
+                for (std::uint8_t level = 0; level < condition.depth; ++level) {
+                    if (ancestorKinds[level] == ConditionKind::Or ||
+                        ancestorKinds[level] == ConditionKind::Not)
+                        return fail("Trigger once while true cannot be inside Or or Not.");
+                }
+            }
+            ancestorKinds[condition.depth] = condition.kind;
             if (condition.mode > ConditionModeLimit(condition.kind))
                 return fail("Event sheet condition has an invalid mode.");
             if (condition.value.size() > EventSheet::MaxExpressionLength)
                 return fail("Event sheet expression exceeds the length limit.");
+            if (condition.secondValue.size() > EventSheet::MaxExpressionLength)
+                return fail("Event sheet second expression exceeds the length limit.");
             const MaterialPropertyInfo* material =
                 MaterialPropertyAt(condition.materialProperty);
             switch (condition.kind) {
@@ -659,9 +820,29 @@ bool ValidateEventSheet(const EventSheet& sheet, std::string* error)
                 if (action.mode > 2)
                     return fail("Event sheet light action has an invalid shadow quality.");
                 break;
+            case ActionKind::DeleteObject:
+                if (action.mode > 1)
+                    return fail("Event sheet delete action has an invalid mode.");
+                break;
+            case ActionKind::ChangeScene:
+                if (action.mode > 1)
+                    return fail("Event sheet change scene has an invalid mode.");
+                if (action.text.size() > EventSheet::MaxExpressionLength)
+                    return fail("Event sheet scene name exceeds the length limit.");
+                break;
+            case ActionKind::PauseSceneAndStart:
+            case ActionKind::PreloadScene:
+                // The scene name is a string expression, bounded like the
+                // other expressions instead of the shorter material text.
+                if (action.text.size() > EventSheet::MaxExpressionLength)
+                    return fail("Event sheet scene name exceeds the length limit.");
+                break;
             default: break;
             }
-            if (action.text.size() > EventSheet::MaxMaterialTextLength)
+            if (action.kind != ActionKind::ChangeScene &&
+                action.kind != ActionKind::PauseSceneAndStart &&
+                action.kind != ActionKind::PreloadScene &&
+                action.text.size() > EventSheet::MaxMaterialTextLength)
                 return fail("Event sheet material text exceeds the length limit.");
         }
     }

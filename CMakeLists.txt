@@ -82,6 +82,7 @@ add_library(eg_engine_core
     src/engine/CollisionMath.cpp
     src/engine/CollisionMesh.cpp
     src/engine/Expression.cpp
+    src/engine/StringExpression.cpp
     src/engine/ObjectMetrics.cpp
     src/engine/RayMath.cpp
     src/engine/CursorLockPolicy.cpp
@@ -90,6 +91,9 @@ add_library(eg_engine_core
     src/engine/MaterialBindingCache.cpp
     src/engine/KeyCode.cpp
     src/engine/EventRuntime.cpp
+    src/engine/SceneRuntime.cpp
+    src/engine/SceneReferences.cpp
+    src/engine/AssetPreloader.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)

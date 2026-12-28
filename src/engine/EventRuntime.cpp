@@ -6,8 +6,10 @@
 #include <eg/engine/MaterialQuery.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/RayMath.hpp>
+#include <eg/engine/StringExpression.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <string>
 
@@ -19,6 +21,42 @@ struct TickContext {
     BoundsProvider bounds;
     const InputSnapshot* input = nullptr;
     ExpressionEnvironment environment;
+    // Dynamic scene queries read through here (the shared preloader and the
+    // sheet's resolved name table); set next to the object reader in Tick.
+    AssetPreloader* preloader = nullptr;
+    const std::vector<std::string>* sceneQueryNames = nullptr;
+    // Redirects from created instances: rows after a creation in the same
+    // subtree see the instance instead of the source object (last creation
+    // wins). Scoped by the compiled event index, popped when the subtree ends.
+    struct Redirect {
+        std::uint32_t sourceIndex = kNoObjectIndex;
+        std::uint32_t instanceIndex = kNoObjectIndex;
+        std::uint32_t generation = 0; // instance slot generation at creation
+        std::uint32_t untilEvent = 0; // compiled event index, exclusive
+    };
+    std::array<Redirect, EventSheet::MaxEventDepth + 2> redirects{};
+    std::size_t redirectCount = 0;
+    std::uint32_t currentSubtreeEnd = 0;
+
+    std::uint32_t Resolve(const std::uint32_t index) const
+    {
+        if (redirectCount == 0 || index == kNoObjectIndex)
+            return index;
+        for (std::size_t entry = redirectCount; entry > 0; --entry) {
+            const Redirect& redirect = redirects[entry - 1];
+            if (redirect.sourceIndex != index)
+                continue;
+            // The instance must still be the same live object: a deleted or
+            // reused slot never resolves, so a stale redirect cannot reach a
+            // new object that took its place.
+            if (scene == nullptr || scene->IsRuntimeSlotDead(redirect.instanceIndex) ||
+                scene->Objects()[redirect.instanceIndex].runtimeGeneration !=
+                    redirect.generation)
+                return kNoObjectIndex;
+            return redirect.instanceIndex;
+        }
+        return index;
+    }
 };
 
 namespace {
@@ -36,7 +74,7 @@ std::uint32_t FindObjectIndex(const Scene& scene, const std::uint64_t id)
         return kNoObjectIndex;
     const std::vector<SceneObject>& objects = scene.Objects();
     for (std::size_t index = 0; index < objects.size(); ++index) {
-        if (objects[index].id == id)
+        if (objects[index].id == id && !objects[index].runtimeDead)
             return static_cast<std::uint32_t>(index);
     }
     return kNoObjectIndex;
@@ -47,6 +85,8 @@ std::uint64_t ResolveObjectName(const Scene& scene, const std::string_view name)
     std::uint64_t foundId = 0;
     std::size_t matches = 0;
     for (const SceneObject& object : scene.Objects()) {
+        if (object.runtimeDead)
+            continue;
         if (object.name == name) {
             foundId = object.id;
             ++matches;
@@ -61,6 +101,8 @@ bool ReadObjectValue(TickContext& context, const std::uint32_t index,
     if (index == kNoObjectIndex || index >= context.scene->Objects().size())
         return false;
     const SceneObject& object = context.scene->Objects()[index];
+    if (object.runtimeDead)
+        return false; // a deleted object has no values
     // Light numbers never need the object bounds (a light has none).
     if (IsLightProperty(property))
         return ReadObjectProperty(object, property, context.bounds, result);
@@ -89,9 +131,32 @@ float ReadObjectThunk(void* context, const std::uint64_t object, const ObjectPro
     float result = 0.0F;
     // An undefined property reads as NaN, never as 0: a condition on it must
     // not accidentally pass and an action must skip it.
-    return ReadObjectValue(tick, static_cast<std::uint32_t>(object), property, result)
+    return ReadObjectValue(tick, tick.Resolve(static_cast<std::uint32_t>(object)), property,
+                           result)
         ? result
         : QuietNaN();
+}
+
+// Only the two dynamic queries reach the evaluator: the constant ones are
+// folded to PushConstant by RewriteNumberOps at Compile. Without a preloader
+// (or a name outside the table) the result is NaN, never a silent 0.
+float ReadSceneThunk(void* context, const SceneQuery query, const std::uint64_t index)
+{
+    auto& tick = *static_cast<TickContext*>(context);
+    if (tick.preloader == nullptr || tick.sceneQueryNames == nullptr ||
+        index >= tick.sceneQueryNames->size())
+        return QuietNaN();
+    const std::string& name = (*tick.sceneQueryNames)[static_cast<std::size_t>(index)];
+    switch (query) {
+    case SceneQuery::LoadingProgress: {
+        float progress = 0.0F;
+        return tick.preloader->SceneProgress(name, progress)
+            ? SafeClamp(progress, 0.0F, 1.0F)
+            : QuietNaN();
+    }
+    case SceneQuery::Preloaded: return tick.preloader->IsScenePreloaded(name) ? 1.0F : 0.0F;
+    default: return QuietNaN();
+    }
 }
 
 bool CompareValues(const float left, const float right, const CompareOp op)
@@ -153,6 +218,13 @@ void EventRuntime::Start(Scene& scene, const EventRuntimeSettings& settings)
     m_tickCount = 0;
     m_randomState = settings.randomSeed;
     m_running = true;
+    m_runtimeInstances = 0;
+    m_triggerStates.clear();
+    m_resumedPending = false;
+    m_resumedThisTick = false;
+    m_sceneResumedPending = false;
+    m_sceneResumedThisTick = false;
+    m_pendingSwitch = SceneSwitchRequest{};
     m_requestedCursor = CursorMode::Normal;
     // A new run starts with no hover history and no drag.
     m_hoverFrame = 0xffffffffU;
@@ -171,6 +243,7 @@ void EventRuntime::Stop()
     m_conditionLogged.clear();
     m_pairCache.clear();
     m_edgeStates.clear();
+    m_triggerStates.clear();
     m_promotions.clear();
     m_pendingPromotions.clear();
     m_resetSnapshots.clear();
@@ -200,6 +273,12 @@ void EventRuntime::Stop()
     m_requestedCursor = CursorMode::Normal;
     m_elapsed = 0.0;
     m_tickCount = 0;
+    m_runtimeInstances = 0;
+    m_resumedPending = false;
+    m_resumedThisTick = false;
+    m_sceneResumedPending = false;
+    m_sceneResumedThisTick = false;
+    m_pendingSwitch = SceneSwitchRequest{};
 }
 
 void EventRuntime::SetDebugTrace(const bool enabled)
@@ -276,6 +355,20 @@ void EventRuntime::Compile(Scene& scene)
                 }
             }
         }
+        if (valid) {
+            // Every compiled condition learns where its subtree ends, from
+            // the raw depths: a leaf ends right after itself, a container
+            // after its last descendant. The evaluator jumps there.
+            const std::size_t count = m_sheet.conditions.size() - conditionBegin;
+            for (std::size_t row = 0; row < count; ++row) {
+                const std::uint8_t depth = event.conditions[row].depth;
+                std::size_t end = row + 1;
+                while (end < count && event.conditions[end].depth > depth)
+                    ++end;
+                m_sheet.conditions[conditionBegin + row].subtreeEnd =
+                    static_cast<std::uint32_t>(conditionBegin + end);
+            }
+        }
         if (!valid) {
             // Incomplete events are dropped entirely (invalid expression),
             // and the row is reported so it never disappears silently.
@@ -302,6 +395,18 @@ void EventRuntime::Compile(Scene& scene)
         m_sheet.events.push_back(compiled);
     }
     closeToDepth(0);
+
+    // Creating objects appends to the object list during Tick: reserve it and
+    // the per-object derived cache once, at Compile, so Tick never allocates.
+    const bool createsObjects =
+        std::any_of(m_sheet.actions.begin(), m_sheet.actions.end(),
+                    [](const CompiledAction& action) {
+                        return action.opcode == ActionOp::CreateObject;
+                    });
+    if (createsObjects) {
+        scene.Objects().reserve(scene.Objects().size() + kMaxRuntimeInstances);
+        m_derived.Reset(scene.Objects().size() + kMaxRuntimeInstances);
+    }
     m_logged.assign(m_sheet.actions.size(), false);
     m_conditionLogged.assign(m_sheet.conditions.size(), false);
     m_stats = EventRuntimeStats{};
@@ -317,6 +422,26 @@ void EventRuntime::Compile(Scene& scene)
         CollisionEdgeState state;
         state.condition = static_cast<std::uint32_t>(index);
         m_edgeStates.push_back(state);
+    }
+    // Trigger-once history survives a recompile by row id: a recompiled row
+    // keeps whether (and when) it was last reached.
+    {
+        const std::vector<TriggerOnceState> previous = m_triggerStates;
+        m_triggerStates.clear();
+        for (CompiledCondition& condition : m_sheet.conditions) {
+            if (condition.opcode != ConditionOp::TriggerOnce)
+                continue;
+            TriggerOnceState state;
+            state.rowId = condition.rowId;
+            for (const TriggerOnceState& saved : previous) {
+                if (saved.rowId == condition.rowId) {
+                    state = saved;
+                    break;
+                }
+            }
+            condition.triggerSlot = static_cast<std::uint32_t>(m_triggerStates.size());
+            m_triggerStates.push_back(state);
+        }
     }
     // Unique objects referenced by hover rows; the per-frame hover results
     // are sized here so Tick never allocates.
@@ -348,7 +473,8 @@ void EventRuntime::Compile(Scene& scene)
     if (m_dragObjectId != 0) {
         m_dragObject = kNoObjectIndex;
         for (std::uint32_t index = 0; index < scene.Objects().size(); ++index) {
-            if (scene.Objects()[index].id == m_dragObjectId) {
+            if (scene.Objects()[index].id == m_dragObjectId &&
+                !scene.Objects()[index].runtimeDead) {
                 m_dragObject = index;
                 break;
             }
@@ -382,6 +508,9 @@ void EventRuntime::Compile(Scene& scene)
     CompileMaterialTweens(scene);
     CompileMaterialTextures(scene);
     BuildPrewarmRequests(scene);
+    // String scratch capacity is reserved here so Tick never allocates.
+    m_stringLeft.reserve(kMaxStringResultBytes);
+    m_stringRight.reserve(kMaxStringResultBytes);
 }
 
 void EventRuntime::CompileMaterialPromotions()
@@ -1080,6 +1209,88 @@ bool EventRuntime::CompileCondition(const Condition& condition, const Scene& sce
             compiled.opcode = ConditionOp::AlwaysFalse;
         break;
     }
+    case ConditionKind::And:
+    case ConditionKind::Or:
+    case ConditionKind::Not:
+        // Containers carry no object or expression; their children are the
+        // following deeper rows. Negation is a validation error on them and
+        // is ignored here so a hand-built sheet cannot smuggle it in.
+        compiled.opcode = condition.kind == ConditionKind::And
+            ? ConditionOp::And
+            : condition.kind == ConditionKind::Or ? ConditionOp::Or : ConditionOp::Not;
+        compiled.negate = false;
+        break;
+    case ConditionKind::TriggerOnceWhileTrue:
+        compiled.opcode = ConditionOp::TriggerOnce;
+        break;
+    case ConditionKind::CompareNumbers: {
+        compiled.opcode = ConditionOp::CompareTwoNumbers;
+        if (!AppendExpression(condition.value, scene, compiled.value))
+            return false;
+        compiled.constantValue = m_sheet.values[compiled.value].isConstant;
+        compiled.constant = m_sheet.values[compiled.value].constant;
+        if (!AppendExpression(condition.secondValue, scene, compiled.secondValue))
+            return false;
+        compiled.secondConstantValue =
+            m_sheet.values[compiled.secondValue].isConstant;
+        compiled.secondConstant = m_sheet.values[compiled.secondValue].constant;
+        break;
+    }
+    case ConditionKind::CompareStrings:
+        compiled.opcode = ConditionOp::CompareTwoStrings;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue) ||
+            !AppendStringExpression(condition.secondValue, scene,
+                                    compiled.secondStringValue))
+            return false;
+        break;
+    case ConditionKind::AtBeginningOfScene:
+        compiled.opcode = ConditionOp::AtBeginningOfScene;
+        break;
+    case ConditionKind::GameJustResumed:
+        compiled.opcode = ConditionOp::GameJustResumed;
+        break;
+    case ConditionKind::SceneJustResumed:
+        compiled.opcode = ConditionOp::SceneJustResumed;
+        break;
+    case ConditionKind::SceneExists:
+        compiled.opcode = ConditionOp::SceneExists;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
+            return false;
+        {
+            // A constant name is searched once here; the evaluator then
+            // never touches strings for this row (negate still applies).
+            const CompiledSheet::StringValue& value =
+                m_sheet.stringValues[compiled.stringValue];
+            if (value.isConstant && value.constant.size() <= kMaxStringResultBytes) {
+                bool exists = value.constant == m_settings.sceneName;
+                for (const std::string& name : m_settings.sceneNames)
+                    exists = exists || value.constant == name;
+                compiled.secondConstantValue = true;
+                compiled.secondConstant = exists ? 1.0F : 0.0F;
+            }
+        }
+        break;
+    case ConditionKind::ScenePreloaded:
+        compiled.opcode = ConditionOp::ScenePreloaded;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
+            return false;
+        break;
+    case ConditionKind::ObjectPreloaded:
+        compiled.opcode = ConditionOp::ObjectPreloaded;
+        compiled.object = FindObjectIndex(scene, condition.objectId);
+        if (compiled.object == kNoObjectIndex)
+            compiled.opcode = ConditionOp::AlwaysFalse;
+        break;
+    case ConditionKind::SceneLoadingProgress:
+        compiled.opcode = ConditionOp::SceneLoadingProgress;
+        if (!AppendStringExpression(condition.value, scene, compiled.stringValue))
+            return false;
+        if (!AppendExpression(condition.secondValue, scene, compiled.secondValue))
+            return false;
+        compiled.secondConstantValue =
+            m_sheet.values[compiled.secondValue].isConstant;
+        compiled.secondConstant = m_sheet.values[compiled.secondValue].constant;
+        break;
     default: return false;
     }
     m_sheet.conditions.push_back(compiled);
@@ -1101,8 +1312,33 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         m_sheet.actions.push_back(compiled);
         return true;
     }
+    if (action.kind == ActionKind::ChangeScene ||
+        action.kind == ActionKind::PauseSceneAndStart ||
+        action.kind == ActionKind::ReturnToPreviousScene ||
+        action.kind == ActionKind::PreloadScene) {
+        // Global actions: they record a switch request the scene stack
+        // applies after the tick. The name is a string expression.
+        compiled.opcode = action.kind == ActionKind::ChangeScene
+            ? ActionOp::ChangeScene
+            : action.kind == ActionKind::PauseSceneAndStart
+            ? ActionOp::PauseSceneAndStart
+            : action.kind == ActionKind::PreloadScene
+            ? ActionOp::PreloadScene
+            : ActionOp::ReturnToPreviousScene;
+        if (action.kind == ActionKind::ChangeScene)
+            compiled.mode = action.mode; // 0 = keep paused scenes, 1 = stop them
+        if (action.kind != ActionKind::ReturnToPreviousScene) {
+            if (!AppendStringExpression(action.text, scene, compiled.stringValue))
+                return false; // dropped row, reported at Play start
+            // The name evaluates into this buffer every tick it runs.
+            if (m_sceneNameBuffer.capacity() < kMaxStringResultBytes)
+                m_sceneNameBuffer.reserve(kMaxStringResultBytes);
+        }
+        m_sheet.actions.push_back(compiled);
+        return true;
+    }
     compiled.object = FindObjectIndex(scene, action.objectId);
-    if (compiled.object == kNoObjectIndex)
+    if (compiled.object == kNoObjectIndex && action.kind != ActionKind::CreateObject)
         return true; // missing object: the action is skipped, the event stays
 
     std::size_t argumentCount = 0;
@@ -1327,6 +1563,21 @@ bool EventRuntime::CompileAction(const Action& action, Scene& scene)
         argumentCount = action.kind == ActionKind::SetLightColor ? 3 : 0;
         break;
     }
+    case ActionKind::CreateObject:
+        compiled.opcode = ActionOp::CreateObject;
+        argumentCount = 3;
+        break;
+    case ActionKind::DeleteObject:
+        if (scene.Objects()[compiled.object].type == ObjectType::DirectionalLight)
+            return true; // lights are scene places: events never delete them
+        compiled.opcode = ActionOp::DeleteObject;
+        compiled.mode = action.mode;
+        argumentCount = 0;
+        break;
+    case ActionKind::PreloadObject:
+        compiled.opcode = ActionOp::PreloadObject;
+        argumentCount = 0;
+        break;
     default: return false;
     }
     compiled.args = static_cast<std::uint32_t>(m_sheet.values.size());
@@ -1354,6 +1605,11 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
     ExpressionError error;
     if (!CompileExpression(text, context, expression, &error))
         return false;
+    return RewriteNumberOps(expression, scene) && AppendCompiledNumber(expression, valueIndex);
+}
+
+bool EventRuntime::RewriteNumberOps(CompiledExpression& expression, const Scene& scene)
+{
     for (ExprOp& op : expression.code) {
         if (op.opcode == ExprOpCode::PushMouse) {
             // A mouse value in any expression means the sheet needs the
@@ -1364,6 +1620,89 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
                 m_sheet.mouse.ground = true;
             continue;
         }
+        if (op.opcode == ExprOpCode::PushScene) {
+            // The stack context and the project list never change while this
+            // runtime lives, so every query except the two preloader-backed
+            // ones folds to a constant here, once, at Compile.
+            if (op.object >= expression.sceneArguments.size())
+                return false;
+            const SceneArgument& argument =
+                expression.sceneArguments[static_cast<std::size_t>(op.object)];
+            const SceneQuery query = static_cast<SceneQuery>(op.function);
+            std::string name;
+            switch (argument.source) {
+            case SceneArgument::Source::Literal: name = argument.literal; break;
+            case SceneArgument::Source::Current: name = m_settings.sceneName; break;
+            case SceneArgument::Source::Previous: name = m_settings.previousSceneName; break;
+            }
+            float folded = 0.0F;
+            bool fold = true;
+            std::uint64_t foundIndex = 0;
+            switch (query) {
+            case SceneQuery::Exists: {
+                bool exists = name == m_settings.sceneName;
+                for (const std::string& candidate : m_settings.sceneNames)
+                    exists = exists || name == candidate;
+                folded = exists ? 1.0F : 0.0F;
+                break;
+            }
+            case SceneQuery::Paused: {
+                bool paused = false;
+                for (const std::string& candidate : m_settings.pausedSceneNames)
+                    paused = paused || name == candidate;
+                folded = paused ? 1.0F : 0.0F;
+                break;
+            }
+            case SceneQuery::Index: {
+                bool found = false;
+                for (std::uint64_t candidateIndex = 0;
+                     candidateIndex < m_settings.sceneNames.size(); ++candidateIndex) {
+                    if (name == m_settings.sceneNames[static_cast<std::size_t>(candidateIndex)]) {
+                        found = true;
+                        foundIndex = candidateIndex;
+                        break;
+                    }
+                }
+                if (!found && m_settings.sceneNames.empty() && name == m_settings.sceneName) {
+                    found = true;
+                    foundIndex = 0;
+                }
+                folded = found ? static_cast<float>(foundIndex) : QuietNaN();
+                break;
+            }
+            case SceneQuery::Count:
+                folded = m_settings.sceneNames.empty()
+                    ? 1.0F
+                    : static_cast<float>(m_settings.sceneNames.size());
+                break;
+            case SceneQuery::StackDepth:
+                folded = static_cast<float>(m_settings.pausedSceneNames.size() + 1);
+                break;
+            case SceneQuery::LoadingProgress:
+            case SceneQuery::Preloaded:
+                fold = false;
+                break;
+            }
+            if (fold) {
+                op.opcode = ExprOpCode::PushConstant;
+                op.function = 0;
+                op.object = 0;
+                op.constant = folded;
+            } else {
+                std::uint64_t nameIndex = m_sheet.sceneQueryNames.size();
+                for (std::uint64_t candidateIndex = 0;
+                     candidateIndex < m_sheet.sceneQueryNames.size(); ++candidateIndex) {
+                    if (name == m_sheet.sceneQueryNames[static_cast<std::size_t>(candidateIndex)]) {
+                        nameIndex = candidateIndex;
+                        break;
+                    }
+                }
+                if (nameIndex == m_sheet.sceneQueryNames.size())
+                    m_sheet.sceneQueryNames.push_back(name);
+                op.object = nameIndex;
+            }
+            continue;
+        }
         if (op.opcode != ExprOpCode::PushObject)
             continue;
         const std::uint32_t index = FindObjectIndex(scene, op.object);
@@ -1371,6 +1710,12 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
             return false;
         op.object = index;
     }
+    return true;
+}
+
+bool EventRuntime::AppendCompiledNumber(const CompiledExpression& expression,
+                                        std::uint32_t& valueIndex)
+{
     CompiledValue value;
     value.isConstant = expression.isConstant;
     value.constant = expression.constantValue;
@@ -1385,6 +1730,120 @@ bool EventRuntime::AppendExpression(const std::string& text, const Scene& scene,
     return true;
 }
 
+bool EventRuntime::AppendStringExpression(const std::string& text, const Scene& scene,
+                                          std::uint32_t& valueIndex)
+{
+    ExpressionContext context;
+    context.resolveObject = [](void* userContext, const std::string_view name) {
+        return ResolveObjectName(*static_cast<const Scene*>(userContext), name);
+    };
+    context.objectContext = const_cast<Scene*>(&scene);
+    CompiledStringExpression compiled;
+    StringExpressionError error;
+    if (!CompileStringExpression(text, context, m_settings.sceneName,
+                                 m_settings.previousSceneName, compiled, &error))
+        return false;
+    CompiledSheet::StringValue value;
+    value.isConstant = compiled.isConstant;
+    if (compiled.isConstant) {
+        value.constant = std::move(compiled.constant);
+    } else {
+        value.termsBegin = static_cast<std::uint32_t>(m_sheet.stringTerms.size());
+        for (CompiledStringExpression::Term& term : compiled.terms) {
+            CompiledSheet::StringTerm stored;
+            switch (term.kind) {
+            case CompiledStringExpression::Term::Kind::Literal:
+                stored.kind = CompiledSheet::StringTerm::Kind::Literal;
+                stored.literal = std::move(term.literal);
+                break;
+            case CompiledStringExpression::Term::Kind::SceneName:
+                stored.kind = CompiledSheet::StringTerm::Kind::SceneName;
+                break;
+            case CompiledStringExpression::Term::Kind::Number:
+                stored.kind = CompiledSheet::StringTerm::Kind::Number;
+                if (!RewriteNumberOps(term.number, scene) ||
+                    !AppendCompiledNumber(term.number, stored.value))
+                    return false;
+                break;
+            case CompiledStringExpression::Term::Kind::SceneNameAt:
+                stored.kind = CompiledSheet::StringTerm::Kind::SceneNameAt;
+                if (!RewriteNumberOps(term.number, scene) ||
+                    !AppendCompiledNumber(term.number, stored.value))
+                    return false;
+                break;
+            }
+            m_sheet.stringTerms.push_back(std::move(stored));
+        }
+        value.termCount = static_cast<std::uint16_t>(m_sheet.stringTerms.size() -
+                                                     value.termsBegin);
+    }
+    valueIndex = static_cast<std::uint32_t>(m_sheet.stringValues.size());
+    m_sheet.stringValues.push_back(std::move(value));
+    return true;
+}
+
+bool EventRuntime::EvaluateString(const std::uint32_t valueIndex, TickContext& context,
+                                  std::string& out)
+{
+    out.clear();
+    const CompiledSheet::StringValue& value = m_sheet.stringValues[valueIndex];
+    if (value.isConstant) {
+        if (value.constant.size() > kMaxStringResultBytes)
+            return false;
+        out.assign(value.constant);
+        return true;
+    }
+    const auto append = [&out](const std::string_view piece) {
+        if (out.size() + piece.size() > kMaxStringResultBytes)
+            return false;
+        out.append(piece);
+        return true;
+    };
+    for (std::uint16_t index = 0; index < value.termCount; ++index) {
+        const CompiledSheet::StringTerm& term =
+            m_sheet.stringTerms[value.termsBegin + index];
+        switch (term.kind) {
+        case CompiledSheet::StringTerm::Kind::Literal:
+            if (!append(term.literal))
+                return false;
+            break;
+        case CompiledSheet::StringTerm::Kind::SceneName:
+            if (!append(m_settings.sceneName))
+                return false;
+            break;
+        case CompiledSheet::StringTerm::Kind::Number: {
+            const float number = EvaluateValue(term.value, context);
+            if (!std::isfinite(number))
+                return false;
+            char buffer[64]{};
+            const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), number);
+            if (converted.ec != std::errc{} ||
+                !append(std::string_view(buffer, converted.ptr)))
+                return false;
+            break;
+        }
+        case CompiledSheet::StringTerm::Kind::SceneNameAt: {
+            const float number = EvaluateValue(term.value, context);
+            // The index must be finite, integral and in range; anything
+            // else makes the whole string invalid (never a silent name).
+            if (!std::isfinite(number) ||
+                !CompareValues(number, std::trunc(number), CompareOp::Equal))
+                return false;
+            const std::size_t count =
+                m_settings.sceneNames.empty() ? 1 : m_settings.sceneNames.size();
+            if (number < 0.0F || number >= static_cast<float>(count))
+                return false;
+            const std::size_t index = static_cast<std::size_t>(number);
+            if (!append(m_settings.sceneNames.empty() ? m_settings.sceneName
+                                                     : m_settings.sceneNames[index]))
+                return false;
+            break;
+        }
+        }
+    }
+    return true;
+}
+
 float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& context)
 {
     const CompiledValue& value = m_sheet.values[valueIndex];
@@ -1394,11 +1853,36 @@ float EventRuntime::EvaluateValue(const std::uint32_t valueIndex, TickContext& c
                               value.bytecodeLength, context.environment);
 }
 
-bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
+EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::size_t conditionIndex,
                                      const CompiledCondition& condition, TickContext& context)
 {
+    const std::uint32_t objectIndex = context.Resolve(condition.object);
+    const std::uint32_t otherObjectIndex = context.Resolve(condition.otherObject);
+    // A deleted object (or a redirect to one) makes the row invalid: it is
+    // false even when negated. Presence rows are the exception: they ask
+    // whether the object is there at all (colliding, inside, hovered,
+    // clicked, dragged, tweening), and a deleted object simply is not, so
+    // they read false instead (their helpers return that) and NOT can pass.
+    // Rows that read the object's own values stay invalid above: a deleted
+    // object's value does not exist.
+    const bool presenceRow = condition.opcode == ConditionOp::ObjectCollision ||
+        condition.opcode == ConditionOp::ObjectCollisionStarted ||
+        condition.opcode == ConditionOp::ObjectCollisionEnded ||
+        condition.opcode == ConditionOp::ObjectInside ||
+        condition.opcode == ConditionOp::MouseOverObject ||
+        condition.opcode == ConditionOp::MouseOverStarted ||
+        condition.opcode == ConditionOp::MouseOverEnded ||
+        condition.opcode == ConditionOp::ObjectClicked ||
+        condition.opcode == ConditionOp::ObjectDragging ||
+        condition.opcode == ConditionOp::MaterialTweening;
+    if (!presenceRow &&
+        ((condition.object != kNoObjectIndex &&
+          context.scene->IsRuntimeSlotDead(objectIndex)) ||
+         (condition.otherObject != kNoObjectIndex &&
+          context.scene->IsRuntimeSlotDead(otherObjectIndex))))
+        return ConditionOutcome::Invalid;
     if (condition.opcode == ConditionOp::AlwaysFalse)
-        return false; // missing object reference: false even when negated
+        return ConditionOutcome::Invalid; // missing reference: invalid even when negated
     bool result = false;
     switch (condition.opcode) {
     case ConditionOp::AnyKeyPressed: result = context.input->anyDown; break;
@@ -1436,17 +1920,17 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::MouseInViewport: result = context.input->mouse.inViewport; break;
     case ConditionOp::CursorLocked: result = context.input->mouse.locked; break;
     case ConditionOp::LightEnabled: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         result = object.directionalLight.enabled;
         break;
     }
     case ConditionOp::LightShadowsEnabled: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         result = object.directionalLight.shadowsEnabled;
         break;
     }
     case ConditionOp::LightShadowQuality: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         result = static_cast<std::uint8_t>(object.directionalLight.shadowQuality) ==
             condition.mode;
         break;
@@ -1458,12 +1942,12 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::MouseOverObject:
-        result = HoveredObject(condition.object, condition.mode);
+        result = HoveredObject(objectIndex, condition.mode);
         break;
     case ConditionOp::MouseOverStarted:
     case ConditionOp::MouseOverEnded: {
         if (condition.edge >= m_edgeStates.size())
-            return false;
+            return ConditionOutcome::Invalid;
         const CollisionEdgeState& edge = m_edgeStates[condition.edge];
         result = condition.opcode == ConditionOp::MouseOverStarted
             ? (edge.current != 0 && edge.previous == 0)
@@ -1471,34 +1955,34 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         break;
     }
     case ConditionOp::ObjectClicked:
-        result = HoveredObject(condition.object, condition.mode) &&
+        result = HoveredObject(objectIndex, condition.mode) &&
             (context.input->mouse.pressedEdge & MouseButtonMask(condition.button)) != 0;
         break;
     case ConditionOp::ObjectDragging:
-        result = m_dragObject != kNoObjectIndex && m_dragObject == condition.object &&
+        result = m_dragObject != kNoObjectIndex && m_dragObject == objectIndex &&
             m_dragButton == condition.button;
         break;
     case ConditionOp::ObjectNumber: {
         float objectValue = 0.0F;
-        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
-            return false;
+        if (!ReadObjectValue(context, objectIndex, condition.property, objectValue))
+            return ConditionOutcome::Invalid;
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(objectValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(objectValue, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectDistance: {
-        const SceneObject& first = context.scene->Objects()[condition.object];
-        const SceneObject& second = context.scene->Objects()[condition.otherObject];
-        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+        const SceneObject& first = context.scene->Objects()[objectIndex];
+        const SceneObject& second = context.scene->Objects()[otherObjectIndex];
+        const DerivedObject& firstBounds = context.derived->Get(objectIndex, first,
                                                                 context.bounds);
-        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+        const DerivedObject& secondBounds = context.derived->Get(otherObjectIndex, second,
                                                                  context.bounds);
         if (!firstBounds.valid || !secondBounds.valid)
-            return false;
+            return ConditionOutcome::Invalid;
         const float deltaX = firstBounds.center.x - secondBounds.center.x;
         const float deltaY = firstBounds.center.y - secondBounds.center.y;
         const float deltaZ = firstBounds.center.z - secondBounds.center.z;
@@ -1508,7 +1992,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             if (!std::isfinite(constant)) {
                 // An invalid constant never satisfies a condition.
                 ReportInvalidCondition(conditionIndex, condition);
-                return false;
+                return ConditionOutcome::Invalid;
             } else if (constant < 0.0F) {
                 // Distance is never negative, so the answer is exact.
                 result = condition.compare == CompareOp::Greater ||
@@ -1534,7 +2018,7 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
             const float value = EvaluateValue(condition.value, context);
             if (!std::isfinite(value)) {
                 ReportInvalidCondition(conditionIndex, condition);
-                return false;
+                return ConditionOutcome::Invalid;
             }
             result = CompareValues(std::sqrt(squared), value, condition.compare);
         }
@@ -1542,25 +2026,25 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     }
     case ConditionOp::ObjectAngle: {
         float objectValue = 0.0F;
-        if (!ReadObjectValue(context, condition.object, condition.property, objectValue))
-            return false;
+        if (!ReadObjectValue(context, objectIndex, condition.property, objectValue))
+            return ConditionOutcome::Invalid;
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(objectValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(objectValue, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectFacingObject: {
-        const SceneObject& first = context.scene->Objects()[condition.object];
-        const SceneObject& second = context.scene->Objects()[condition.otherObject];
-        const DerivedObject& firstBounds = context.derived->Get(condition.object, first,
+        const SceneObject& first = context.scene->Objects()[objectIndex];
+        const SceneObject& second = context.scene->Objects()[otherObjectIndex];
+        const DerivedObject& firstBounds = context.derived->Get(objectIndex, first,
                                                                 context.bounds);
-        const DerivedObject& secondBounds = context.derived->Get(condition.otherObject, second,
+        const DerivedObject& secondBounds = context.derived->Get(otherObjectIndex, second,
                                                                  context.bounds);
         if (!firstBounds.valid || !secondBounds.valid)
-            return false;
+            return ConditionOutcome::Invalid;
         const Vec3 direction{secondBounds.center.x - firstBounds.center.x,
                              secondBounds.center.y - firstBounds.center.y,
                              secondBounds.center.z - firstBounds.center.z};
@@ -1574,50 +2058,50 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(angle) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(angle, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectAngleBetween: {
-        const SceneObject& first = context.scene->Objects()[condition.object];
-        const SceneObject& second = context.scene->Objects()[condition.otherObject];
+        const SceneObject& first = context.scene->Objects()[objectIndex];
+        const SceneObject& second = context.scene->Objects()[otherObjectIndex];
         const float angle = OrientationAngle(RotationMatrix(first.transform.rotation),
                                              RotationMatrix(second.transform.rotation));
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(angle) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(angle, value, condition.compare);
         break;
     }
     case ConditionOp::ObjectSurfaceType: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         if (object.type == ObjectType::DirectionalLight) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = ObjectHasSurfaceType(object, static_cast<SurfaceType>(condition.mode));
         break;
     }
     case ConditionOp::ObjectTransparencyState: {
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         bool valid = false;
         const bool matches = ObjectTransparencyStateMatches(object, condition.mode, valid);
         if (!valid) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = matches;
         break;
     }
     case ConditionOp::ObjectCollision: {
-        const PairOutcome outcome = TestOverlap(condition.object, condition.otherObject,
+        const PairOutcome outcome = TestOverlap(objectIndex, otherObjectIndex,
                                                 condition.mode, context);
         if (outcome == PairOutcome::Invalid) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = outcome == PairOutcome::Overlapping;
         break;
@@ -1625,11 +2109,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     case ConditionOp::ObjectCollisionStarted:
     case ConditionOp::ObjectCollisionEnded: {
         if (condition.edge >= m_edgeStates.size())
-            return false;
+            return ConditionOutcome::Invalid;
         const CollisionEdgeState& edge = m_edgeStates[condition.edge];
         if (edge.invalid != 0) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = condition.opcode == ConditionOp::ObjectCollisionStarted
             ? (edge.current != 0 && edge.previous == 0)
@@ -1638,11 +2122,11 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
     }
     case ConditionOp::ObjectInside: {
         bool invalid = false;
-        const bool contained = TestInside(condition.object, condition.otherObject,
+        const bool contained = TestInside(objectIndex, otherObjectIndex,
                                           condition.mode, context, invalid);
         if (invalid) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = contained;
         break;
@@ -1651,15 +2135,15 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
         float propertyValue = 0.0F;
         if (property == nullptr ||
-            !ReadMaterialNumber(*property, context.scene->Objects()[condition.object],
+            !ReadMaterialNumber(*property, context.scene->Objects()[objectIndex],
                                 condition.slot, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(propertyValue, value, condition.compare);
         break;
@@ -1668,15 +2152,15 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
         float propertyValue = 0.0F;
         if (property == nullptr ||
-            !ReadMaterialColorChannel(*property, context.scene->Objects()[condition.object],
+            !ReadMaterialColorChannel(*property, context.scene->Objects()[objectIndex],
                                       condition.slot, condition.axis, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         const float value = EvaluateValue(condition.value, context);
         if (!std::isfinite(propertyValue) || !std::isfinite(value)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = CompareValues(propertyValue, value, condition.compare);
         break;
@@ -1685,54 +2169,264 @@ bool EventRuntime::EvaluateCondition(const std::size_t conditionIndex,
         const MaterialPropertyInfo* property = MaterialPropertyAt(condition.materialProperty);
         int propertyValue = 0;
         if (property == nullptr ||
-            !ReadMaterialChoice(*property, context.scene->Objects()[condition.object],
+            !ReadMaterialChoice(*property, context.scene->Objects()[objectIndex],
                                 condition.slot, propertyValue)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = propertyValue == MaterialChoiceValue(*property, condition.mode);
         break;
     }
     case ConditionOp::MaterialTexture: {
         std::uint8_t actualSlot = 0;
-        if (!FirstTargetSlot(context.scene->Objects()[condition.object], condition.slot,
+        if (!FirstTargetSlot(context.scene->Objects()[objectIndex], condition.slot,
                              actualSlot)) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         const MaterialTextureState* state =
-            FindTextureState(condition.object, actualSlot, condition.materialProperty);
+            FindTextureState(objectIndex, actualSlot, condition.materialProperty);
         if (state == nullptr) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = condition.mode == 1 ? state->hash == condition.textHash : !state->empty;
         break;
     }
     case ConditionOp::MaterialTweening: {
         if (condition.materialProperty == 0) {
-            result = condition.object < m_objectTweens.size() &&
-                m_objectTweens[condition.object] > 0;
+            result = objectIndex < m_objectTweens.size() &&
+                m_objectTweens[objectIndex] > 0;
             break;
         }
-        const SceneObject& object = context.scene->Objects()[condition.object];
+        const SceneObject& object = context.scene->Objects()[objectIndex];
         bool tweening = false;
         const bool ok = ForEachTargetSlot(
             object, condition.slot, [&](const std::uint8_t actualSlot) {
                 const MaterialTween* tween =
-                    FindTween(condition.object, actualSlot, condition.materialProperty);
+                    FindTween(objectIndex, actualSlot, condition.materialProperty);
                 tweening = tweening || (tween != nullptr && tween->active);
             });
         if (!ok) {
             ReportInvalidCondition(conditionIndex, condition);
-            return false;
+            return ConditionOutcome::Invalid;
         }
         result = tweening;
         break;
     }
-    default: return false;
+    case ConditionOp::TriggerOnce: {
+        // Reached means the evaluator got here: every earlier condition of
+        // the event (and every And ancestor) already passed. A row skipped
+        // by a short-circuit was not reached and keeps its older tick.
+        if (condition.triggerSlot >= m_triggerStates.size())
+            return ConditionOutcome::Invalid;
+        TriggerOnceState& state = m_triggerStates[condition.triggerSlot];
+        const bool reachedLastTick =
+            state.hasReached && state.lastReachedTick + 1 == m_tickCount;
+        result = !reachedLastTick;
+        state.hasReached = true;
+        state.lastReachedTick = m_tickCount;
+        break;
     }
-    return condition.negate ? !result : result;
+    case ConditionOp::CompareTwoNumbers: {
+        const float left = condition.constantValue
+            ? condition.constant
+            : EvaluateValue(condition.value, context);
+        const float right = condition.secondConstantValue
+            ? condition.secondConstant
+            : EvaluateValue(condition.secondValue, context);
+        if (!std::isfinite(left) || !std::isfinite(right)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = CompareValues(left, right, condition.compare);
+        break;
+    }
+    case ConditionOp::CompareTwoStrings: {
+        if (condition.compare != CompareOp::Equal &&
+            condition.compare != CompareOp::NotEqual) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        if (!EvaluateString(condition.stringValue, context, m_stringLeft) ||
+            !EvaluateString(condition.secondStringValue, context, m_stringRight)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        const bool equal = m_stringLeft == m_stringRight;
+        result = condition.compare == CompareOp::Equal ? equal : !equal;
+        break;
+    }
+    case ConditionOp::AtBeginningOfScene:
+        // m_tickCount is the running tick number (reset only by Start), so
+        // a recompile mid-run can never make the beginning come back.
+        result = m_tickCount == 1;
+        break;
+    case ConditionOp::GameJustResumed:
+        result = m_resumedThisTick;
+        break;
+    case ConditionOp::SceneJustResumed:
+        result = m_sceneResumedThisTick;
+        break;
+    case ConditionOp::SceneExists: {
+        if (condition.secondConstantValue) {
+            // Found (or not) at Compile; no string work per tick.
+            result = condition.secondConstant > 0.5F;
+            break;
+        }
+        if (!EvaluateString(condition.stringValue, context, m_stringLeft)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = m_stringLeft == m_settings.sceneName;
+        for (const std::string& name : m_settings.sceneNames)
+            result = result || m_stringLeft == name;
+        break;
+    }
+    case ConditionOp::ScenePreloaded: {
+        if (m_settings.preloader == nullptr || !EvaluateString(condition.stringValue, context, m_stringLeft)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = m_settings.preloader->IsScenePreloaded(m_stringLeft);
+        break;
+    }
+    case ConditionOp::ObjectPreloaded: {
+        if (m_settings.preloader == nullptr ||
+            objectIndex >= context.scene->Objects().size()) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = m_settings.preloader->IsObjectPreloaded(
+            context.scene->Objects()[objectIndex]);
+        break;
+    }
+    case ConditionOp::SceneLoadingProgress: {
+        const float expected = condition.secondConstantValue
+            ? condition.secondConstant
+            : EvaluateValue(condition.secondValue, context);
+        float progress = 0.0F;
+        if (m_settings.preloader == nullptr || !std::isfinite(expected) ||
+            !EvaluateString(condition.stringValue, context, m_stringLeft) ||
+            !m_settings.preloader->SceneProgress(m_stringLeft, progress)) {
+            ReportInvalidCondition(conditionIndex, condition);
+            return ConditionOutcome::Invalid;
+        }
+        result = CompareValues(progress, expected, condition.compare);
+        break;
+    }
+    default: return ConditionOutcome::Invalid;
+    }
+    return (condition.negate ? !result : result)
+        ? ConditionOutcome::True
+        : ConditionOutcome::False;
+}
+
+EventRuntime::ConditionOutcome EventRuntime::EvaluateConditionTree(
+    const std::size_t rootIndex, TickContext& context)
+{
+    // One open container per nesting level (depths are validated to at most
+    // MaxConditionDepth). The loop walks the compiled conditions once:
+    // entering a container pushes its frame, finishing a child incorporates
+    // its outcome, and a decided container jumps straight to its subtree
+    // end. Collision and mouse edge rows were already rolled for this tick
+    // before any event ran, so skipping a subtree cannot lose an edge.
+    struct Frame {
+        ConditionOp opcode = ConditionOp::And;
+        std::uint32_t end = 0; // first compiled condition after the subtree
+        bool hasInvalid = false;
+        bool hasFalse = false; // Not only: a false child makes it pass
+    };
+    std::array<Frame, EventSheet::MaxConditionDepth + 2> stack{};
+    int open = -1;
+    std::size_t cursor = rootIndex;
+    std::size_t childEnd = rootIndex + 1; // end of the just-finished node
+    ConditionOutcome outcome = ConditionOutcome::Invalid;
+    bool haveOutcome = false;
+    for (;;) {
+        if (!haveOutcome) {
+            const CompiledCondition& condition = m_sheet.conditions[cursor];
+            if (condition.opcode == ConditionOp::And ||
+                condition.opcode == ConditionOp::Or ||
+                condition.opcode == ConditionOp::Not) {
+                if (cursor + 1 >= condition.subtreeEnd ||
+                    static_cast<std::size_t>(condition.subtreeEnd) >
+                        m_sheet.conditions.size()) {
+                    // An empty (or malformed) container never passes, not
+                    // even inside a Not.
+                    outcome = ConditionOutcome::Invalid;
+                    childEnd = cursor + 1;
+                    haveOutcome = true;
+                } else {
+                    if (open + 1 >= static_cast<int>(stack.size()))
+                        return ConditionOutcome::Invalid;
+                    stack[++open] = {condition.opcode, condition.subtreeEnd, false, false};
+                    ++cursor;
+                    continue;
+                }
+            } else {
+                outcome = EvaluateLeafCondition(cursor, condition, context);
+                childEnd = cursor + 1;
+                haveOutcome = true;
+            }
+        }
+        // Incorporate the finished node's outcome into its parents, popping
+        // every container this outcome decides or completes.
+        for (;;) {
+            if (open < 0)
+                return outcome;
+            Frame& frame = stack[open];
+            bool finish = false;
+            ConditionOutcome frameOutcome = ConditionOutcome::Invalid;
+            if (frame.opcode == ConditionOp::And) {
+                if (outcome == ConditionOutcome::False) {
+                    finish = true; // false dominates, invalid included
+                    frameOutcome = ConditionOutcome::False;
+                } else {
+                    if (outcome == ConditionOutcome::Invalid)
+                        frame.hasInvalid = true;
+                    if (childEnd >= frame.end) {
+                        finish = true;
+                        frameOutcome = frame.hasInvalid ? ConditionOutcome::Invalid
+                                                         : ConditionOutcome::True;
+                    }
+                }
+            } else if (frame.opcode == ConditionOp::Or) {
+                if (outcome == ConditionOutcome::True) {
+                    finish = true; // true dominates, invalid included
+                    frameOutcome = ConditionOutcome::True;
+                } else {
+                    if (outcome == ConditionOutcome::Invalid)
+                        frame.hasInvalid = true;
+                    if (childEnd >= frame.end) {
+                        finish = true;
+                        frameOutcome = frame.hasInvalid ? ConditionOutcome::Invalid
+                                                         : ConditionOutcome::False;
+                    }
+                }
+            } else { // Not: scan every child so invalid is never inverted
+                if (outcome == ConditionOutcome::False)
+                    frame.hasFalse = true;
+                else if (outcome == ConditionOutcome::Invalid)
+                    frame.hasInvalid = true;
+                if (childEnd >= frame.end) {
+                    finish = true;
+                    frameOutcome = frame.hasInvalid
+                        ? ConditionOutcome::Invalid
+                        : (frame.hasFalse ? ConditionOutcome::True
+                                          : ConditionOutcome::False);
+                }
+            }
+            if (!finish) {
+                cursor = childEnd;
+                haveOutcome = false;
+                break;
+            }
+            outcome = frameOutcome;
+            childEnd = frame.end;
+            --open;
+        }
+    }
 }
 
 void EventRuntime::ReportSkipped(const std::size_t actionIndex, const CompiledAction& action,
@@ -1780,6 +2474,8 @@ EventRuntime::PairOutcome EventRuntime::TestOverlap(const std::uint32_t first,
         return PairOutcome::Invalid;
     SceneObject& objectA = scene.Objects()[first];
     SceneObject& objectB = scene.Objects()[second];
+    if (objectA.runtimeDead || objectB.runtimeDead)
+        return PairOutcome::Separated; // a deleted object overlaps nothing
     if (objectA.type == ObjectType::DirectionalLight ||
         objectB.type == ObjectType::DirectionalLight)
         return PairOutcome::Invalid;
@@ -1900,6 +2596,8 @@ bool EventRuntime::TestInside(const std::uint32_t first, const std::uint32_t sec
     }
     const SceneObject& innerObject = scene.Objects()[first];
     const SceneObject& outerObject = scene.Objects()[second];
+    if (innerObject.runtimeDead || outerObject.runtimeDead)
+        return false; // a deleted object contains nothing (not invalid)
     if (innerObject.type == ObjectType::DirectionalLight ||
         outerObject.type == ObjectType::DirectionalLight) {
         invalid = true;
@@ -1946,6 +2644,8 @@ bool EventRuntime::TestHoverObject(const std::uint32_t objectIndex, TickContext&
     if (objectIndex >= scene.Objects().size())
         return false;
     const SceneObject& object = scene.Objects()[objectIndex];
+    if (object.runtimeDead)
+        return false;
     const DerivedObject& derived = context.derived->Get(objectIndex, object, context.bounds);
     if (!derived.valid)
         return false;
@@ -2111,23 +2811,186 @@ void EventRuntime::RollEdgeStates(TickContext& context)
     }
 }
 
+void EventRuntime::ReleaseRuntimeSlot(const std::uint32_t index)
+{
+    // Everything keyed by object index must not outlive the object identity.
+    m_derived.Invalidate(index);
+    for (const std::uint32_t tweenIndex : m_activeTweens) {
+        MaterialTween& tween = m_tweens[tweenIndex];
+        if (tween.object == index)
+            DeactivateTween(tween);
+    }
+    if (index < m_objectTweens.size())
+        m_objectTweens[index] = 0; // no live tween survives its object
+    for (MaterialPromotion& promotion : m_promotions) {
+        if (promotion.object == index)
+            promotion.promoted = false;
+    }
+    if (m_dragObject == index) {
+        m_dragObject = kNoObjectIndex;
+        m_dragObjectId = 0;
+        m_dragButton = MouseButton::None;
+    }
+    // The hover cache was computed with the slot's old identity.
+    m_hoverFrame = 0xffffffffU;
+}
+
+void EventRuntime::DeleteRuntimeObject(Scene& scene, const std::uint32_t index)
+{
+    if (!scene.MarkRuntimeSlotDead(index))
+        return;
+    if (scene.Objects()[index].runtimeSource != kNoObjectIndex && m_runtimeInstances > 0)
+        --m_runtimeInstances;
+    ReleaseRuntimeSlot(index);
+}
+
 void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction& action,
                              TickContext& context)
 {
+    // Created instances redirect this subtree: use the live target.
+    const std::uint32_t resolvedObject = context.Resolve(action.object);
+    // kNoObjectIndex is out of range, so a missing or stale target is dead.
+    const bool objectGone = context.scene->IsRuntimeSlotDead(resolvedObject);
+    if (action.opcode == ActionOp::CreateObject) {
+        // The source is copied by value first: appending reallocates nothing
+        // (reserved at Compile) but the reference would still be invalidated.
+        const auto argument = [&](const std::size_t index) {
+            return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
+        };
+        const Vec3 position{argument(0), argument(1), argument(2)};
+        if (objectGone) {
+            // A deleted source cannot be copied.
+            ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
+            return;
+        }
+        const SceneObject source = context.scene->Objects()[resolvedObject];
+        if (source.type == ObjectType::DirectionalLight) {
+            // Lights are scene places, not instances: never create one.
+            ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!FiniteVec3(position)) {
+            ReportSkipped(actionIndex, action, EventLogKind::NonFiniteResult);
+            return;
+        }
+        // Same transform limit as every position write.
+        if (std::abs(position.x) > kMaximumTransformValue ||
+            std::abs(position.y) > kMaximumTransformValue ||
+            std::abs(position.z) > kMaximumTransformValue) {
+            ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
+            return;
+        }
+        if (m_runtimeInstances >= kMaxRuntimeInstances) {
+            ReportSkipped(actionIndex, action, EventLogKind::OutOfRange);
+            return;
+        }
+        const std::size_t instance = context.scene->AppendRuntimeInstance(source, position,
+                                                                          resolvedObject);
+        ++m_runtimeInstances;
+        if (m_objectTweens.size() < context.scene->Objects().size())
+            m_objectTweens.resize(context.scene->Objects().size(), 0);
+        // A reused slot starts a new identity: no cached bounds, tweens,
+        // promotions, hover or drag may leak from its previous object.
+        ReleaseRuntimeSlot(static_cast<std::uint32_t>(instance));
+        // Redirect the compiled source index for the rest of this subtree;
+        // the last creation wins.
+        TickContext::Redirect* slot = nullptr;
+        for (std::size_t entry = 0; entry < context.redirectCount; ++entry) {
+            if (context.redirects[entry].untilEvent == context.currentSubtreeEnd &&
+                context.redirects[entry].sourceIndex == action.object)
+                slot = &context.redirects[entry];
+        }
+        if (slot == nullptr) {
+            slot = context.redirectCount < context.redirects.size()
+                ? &context.redirects[context.redirectCount++]
+                : &context.redirects.back();
+        }
+        *slot = {action.object, static_cast<std::uint32_t>(instance),
+                 context.scene->Objects()[instance].runtimeGeneration,
+                 context.currentSubtreeEnd};
+        return;
+    }
+    if (action.opcode == ActionOp::DeleteObject) {
+        if (objectGone)
+            return; // deleting twice (or a missing object) does nothing
+        if (action.mode == 1) {
+            // Every live instance created from this source; the source stays.
+            for (std::uint32_t index = 0;
+                 index < context.scene->Objects().size(); ++index) {
+                if (context.scene->Objects()[index].runtimeDead ||
+                    context.scene->Objects()[index].runtimeSource != resolvedObject)
+                    continue;
+                DeleteRuntimeObject(*context.scene, index);
+            }
+            return;
+        }
+        DeleteRuntimeObject(*context.scene, resolvedObject);
+        return;
+    }
+    if (action.opcode == ActionOp::PreloadScene) {
+        if (m_settings.preloader == nullptr) {
+            ReportSkipped(actionIndex, action, EventLogKind::UnsupportedWrite);
+            return;
+        }
+        if (!EvaluateString(action.stringValue, context, m_sceneNameBuffer)) {
+            ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+            return;
+        }
+        m_settings.preloader->RequestScene(m_sceneNameBuffer);
+        return;
+    }
+    if (action.opcode == ActionOp::ChangeScene ||
+        action.opcode == ActionOp::PauseSceneAndStart ||
+        action.opcode == ActionOp::ReturnToPreviousScene) {
+        // Record the request only: the scene stack applies it after this
+        // tick ends, so the rest of the sheet still runs on this scene.
+        // When several switch actions fire in one tick, the last one wins.
+        if (action.opcode == ActionOp::ReturnToPreviousScene) {
+            m_pendingSwitch = SceneSwitchRequest{SceneSwitchKind::Return, {}};
+            return;
+        }
+        if (!EvaluateString(action.stringValue, context, m_sceneNameBuffer)) {
+            ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+            return;
+        }
+        m_pendingSwitch = SceneSwitchRequest{
+            action.opcode == ActionOp::ChangeScene ? SceneSwitchKind::Change
+                                                   : SceneSwitchKind::PauseAndStart,
+            m_sceneNameBuffer, action.opcode == ActionOp::ChangeScene && action.mode == 1};
+        return;
+    }
     if (action.opcode == ActionOp::SetCursorMode) {
         // The last write of the frame wins; the editor applies it through
         // CursorLockPolicy (Alt, Pause, Stop and focus loss override it).
         m_requestedCursor = static_cast<CursorMode>(action.mode);
         return;
     }
-    SceneObject& object = context.scene->Objects()[action.object];
+    if (objectGone) {
+        // A deleted object: the action is skipped (logged once).
+        ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+        return;
+    }
+    if (action.otherObject != kNoObjectIndex &&
+        context.scene->IsRuntimeSlotDead(action.otherObject)) {
+        // The other object was deleted: same as a missing reference.
+        ReportSkipped(actionIndex, action, EventLogKind::InvalidWrite);
+        return;
+    }
+    SceneObject& object = context.scene->Objects()[resolvedObject];
     const auto argument = [&](const std::size_t index) {
         return EvaluateValue(action.args + static_cast<std::uint32_t>(index), context);
     };
     const auto skip = [&](const EventLogKind kind) { ReportSkipped(actionIndex, action, kind); };
-    const auto invalidate = [&]() { context.derived->Invalidate(action.object); };
+    const auto invalidate = [&]() { context.derived->Invalidate(resolvedObject); };
 
     switch (action.opcode) {
+    case ActionOp::PreloadObject:
+        if (m_settings.preloader == nullptr) {
+            skip(EventLogKind::UnsupportedWrite);
+            return;
+        }
+        m_settings.preloader->RequestObject(object);
+        return;
     case ActionOp::SetLightColor: {
         // All-or-nothing: every channel must be finite before any write.
         const float red = argument(0);
@@ -2212,7 +3075,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& derived = context.derived->Get(action.object, object,
+        const DerivedObject& derived = context.derived->Get(resolvedObject, object,
                                                             context.bounds);
         if (!derived.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2281,7 +3144,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const SceneObject& other = context.scene->Objects()[action.otherObject];
         const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
                                                                 context.bounds);
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         if (!otherBounds.valid || !selfBounds.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2315,7 +3178,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         if (!selfBounds.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2341,7 +3204,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     }
     case ActionOp::SeparateObjects: {
         const SceneObject& other = context.scene->Objects()[action.otherObject];
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
                                                                 context.bounds);
@@ -2396,7 +3259,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         Vec3 axis{1.0F, 0.0F, 0.0F};
         if (action.localAxis == 1) axis = {0.0F, 1.0F, 0.0F};
@@ -2461,7 +3324,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
     }
     case ActionOp::LookAtObject: {
         const SceneObject& other = context.scene->Objects()[action.otherObject];
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         const DerivedObject& otherBounds = context.derived->Get(action.otherObject, other,
                                                                 context.bounds);
@@ -2490,7 +3353,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
             skip(EventLogKind::NonFiniteResult);
             return;
         }
-        const DerivedObject& selfBounds = context.derived->Get(action.object, object,
+        const DerivedObject& selfBounds = context.derived->Get(resolvedObject, object,
                                                                context.bounds);
         if (!selfBounds.valid) {
             skip(EventLogKind::UnsupportedWrite);
@@ -2568,12 +3431,12 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     clamped = true;
                 }
                 // An instant write cancels any tween on the same target.
-                CancelTween(action.object, actualSlot, action.materialProperty);
+                CancelTween(resolvedObject, actualSlot, action.materialProperty);
                 if (result == current)
                     return; // no-op write
                 material.*property->number = result;
                 if (opacity)
-                    PromoteOpacity(action.object, actualSlot, material);
+                    PromoteOpacity(resolvedObject, actualSlot, material);
                 wrote = true;
             });
         if (!ok) {
@@ -2634,7 +3497,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                                    SafeClamp(result.z, property->minimum, property->maximum)};
                 if (bounded.x != result.x || bounded.y != result.y || bounded.z != result.z)
                     clamped = true;
-                CancelTween(action.object, actualSlot, action.materialProperty);
+                CancelTween(resolvedObject, actualSlot, action.materialProperty);
                 if (bounded.x == current.x && bounded.y == current.y &&
                     bounded.z == current.z)
                     return;
@@ -2686,7 +3549,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         bool wrote = false;
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
-                CancelTween(action.object, actualSlot, action.materialProperty);
+                CancelTween(resolvedObject, actualSlot, action.materialProperty);
                 if (property->type == MaterialPropertyType::Bool) {
                     bool& flag = material.*property->boolean;
                     const bool target = value != 0;
@@ -2699,7 +3562,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     property->intSetter(material, value);
                 }
                 if (property->id == "surfaceType")
-                    ClearPromotion(action.object, actualSlot);
+                    ClearPromotion(resolvedObject, actualSlot);
                 wrote = true;
             });
         if (!ok) {
@@ -2751,7 +3614,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     if (info.type != MaterialPropertyType::Texture)
                         continue;
                     MaterialTextureState* state = FindTextureState(
-                        action.object, snapshot.slot, static_cast<std::uint16_t>(index + 1));
+                        resolvedObject, snapshot.slot, static_cast<std::uint16_t>(index + 1));
                     if (state == nullptr)
                         continue;
                     const std::string& path = material->*info.texture;
@@ -2761,19 +3624,19 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                 // Cancel every tween on the restored slot.
                 for (const std::uint32_t tweenIndex : m_activeTweens) {
                     MaterialTween& tween = m_tweens[tweenIndex];
-                    if (tween.object == action.object && tween.slot == snapshot.slot)
+                    if (tween.object == resolvedObject && tween.slot == snapshot.slot)
                         DeactivateTween(tween);
                 }
-                RestorePromotion(action.object, snapshot.slot, *material);
+                RestorePromotion(resolvedObject, snapshot.slot, *material);
             } else if (property->target == MaterialTarget::Material) {
                 changed =
                     RestoreMaterialProperty(*material, *property, snapshot.material) || changed;
-                CancelTween(action.object, snapshot.slot, action.materialProperty);
+                CancelTween(resolvedObject, snapshot.slot, action.materialProperty);
                 if (property->id == "opacity" || property->id == "surfaceType")
-                    RestorePromotion(action.object, snapshot.slot, *material);
+                    RestorePromotion(resolvedObject, snapshot.slot, *material);
                 if (property->type == MaterialPropertyType::Texture) {
                     MaterialTextureState* state = FindTextureState(
-                        action.object, snapshot.slot, action.materialProperty);
+                        resolvedObject, snapshot.slot, action.materialProperty);
                     if (state != nullptr) {
                         const std::string& path = material->*property->texture;
                         state->hash = MaterialTextureHash(path);
@@ -2815,7 +3678,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
                 MaterialTween* tween =
-                    FindTween(action.object, actualSlot, action.materialProperty);
+                    FindTween(resolvedObject, actualSlot, action.materialProperty);
                 if (tween == nullptr)
                     return;
                 float bounded[3] = {};
@@ -2862,7 +3725,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
                     if (property->type == MaterialPropertyType::Number) {
                         material.*property->number = bounded[0];
                         if (property->id == "opacity")
-                            PromoteOpacity(action.object, actualSlot, material);
+                            PromoteOpacity(resolvedObject, actualSlot, material);
                     } else {
                         Vec3& colorValue = material.*(property->color);
                         colorValue = {bounded[0], bounded[1], bounded[2]};
@@ -2899,7 +3762,7 @@ void EventRuntime::RunAction(const std::size_t actionIndex, const CompiledAction
         const bool ok = ForEachMaterialSlot(
             object, action.slot, [&](Material& material, const std::uint8_t actualSlot) {
                 MaterialTextureState* state =
-                    FindTextureState(action.object, actualSlot, action.materialProperty);
+                    FindTextureState(resolvedObject, actualSlot, action.materialProperty);
                 if (state == nullptr || state->hash == action.textHash)
                     return; // no-op swap
                 // Capacity was reserved at Compile: assign never allocates.
@@ -2932,6 +3795,14 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
         Compile(scene);
     m_elapsed += static_cast<double>(fixedDelta);
     ++m_tickCount;
+    m_resumedThisTick = m_resumedPending;
+    m_resumedPending = false;
+    m_sceneResumedThisTick = m_sceneResumedPending;
+    m_sceneResumedPending = false;
+    // Install a bounded number of finished preload reads before the sheet
+    // reads their progress this tick.
+    if (m_settings.preloader != nullptr)
+        m_settings.preloader->Pump(kPreloadInstallsPerTick);
     if (m_sheet.events.empty())
         return;
     if (m_debugTrace)
@@ -2948,6 +3819,10 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     context.environment.mouse = &input.mouse;
     context.environment.readObject = ReadObjectThunk;
     context.environment.objectContext = &context;
+    context.environment.readScene = ReadSceneThunk;
+    context.environment.sceneContext = &context;
+    context.preloader = m_settings.preloader;
+    context.sceneQueryNames = &m_sheet.sceneQueryNames;
     m_meshPairsThisTick = 0;
     if (m_sheet.mouse.objectPick)
         UpdateMouseHover(context);
@@ -2956,14 +3831,25 @@ void EventRuntime::Tick(Scene& scene, const float fixedDelta, const InputSnapsho
     UpdateMaterialTweens(scene, fixedDelta);
     for (std::size_t eventIndex = 0; eventIndex < m_sheet.events.size();) {
         const CompiledEvent& event = m_sheet.events[eventIndex];
+        // A redirect only lasts for the subtree that created it.
+        while (context.redirectCount > 0 &&
+               context.redirects[context.redirectCount - 1].untilEvent <= eventIndex)
+            --context.redirectCount;
+        context.currentSubtreeEnd = event.subtreeEnd;
         bool passed = true;
-        for (std::uint16_t index = 0; index < event.conditionCount; ++index) {
-            const std::size_t conditionIndex = event.conditionBegin + index;
-            if (!EvaluateCondition(conditionIndex, m_sheet.conditions[conditionIndex],
-                                   context)) {
+        const std::size_t conditionsEnd = event.conditionBegin + event.conditionCount;
+        std::size_t conditionIndex = event.conditionBegin;
+        while (conditionIndex < conditionsEnd) {
+            // Top-level rows are ANDed one subtree at a time; an event
+            // passes only when every root is True (False and Invalid fail).
+            const CompiledCondition& root = m_sheet.conditions[conditionIndex];
+            if (root.subtreeEnd <= conditionIndex || root.subtreeEnd > conditionsEnd ||
+                EvaluateConditionTree(conditionIndex, context) !=
+                    ConditionOutcome::True) {
                 passed = false;
                 break;
             }
+            conditionIndex = root.subtreeEnd;
         }
         if (!passed) {
             // The subtree of a failed event never runs.

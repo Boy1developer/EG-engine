@@ -187,6 +187,30 @@ std::vector<RowDiagnostic> AnalyzeCondition(const Scene& scene, const Condition&
             }
         }
     }
+    if (condition.kind == ConditionKind::CompareNumbers) {
+        if (condition.value.empty() || condition.secondValue.empty())
+            return diagnostics;
+        CompiledExpression left;
+        CompiledExpression right;
+        ExpressionError error;
+        ExpressionAnalysis leftAnalysis;
+        ExpressionAnalysis rightAnalysis;
+        if (!CompileExpression(condition.value, {}, left, &error, &leftAnalysis) ||
+            !CompileExpression(condition.secondValue, {}, right, &error, &rightAnalysis))
+            return diagnostics;
+        bool alwaysTrue = false;
+        bool alwaysFalse = false;
+        if (!CompareRanges(leftAnalysis.range, condition.compare, rightAnalysis.range,
+                           alwaysTrue, alwaysFalse))
+            return diagnostics;
+        if (condition.negate)
+            std::swap(alwaysTrue, alwaysFalse);
+        if (alwaysTrue || alwaysFalse)
+            Add(diagnostics, RowDiagnosticSeverity::Warning,
+                alwaysTrue ? "This condition is always true."
+                           : "This condition is never true.");
+        return diagnostics;
+    }
     if (condition.value.empty())
         return diagnostics;
     CompiledExpression expression;

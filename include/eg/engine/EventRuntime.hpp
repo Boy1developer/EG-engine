@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/AssetPreloader.hpp>
 #include <eg/engine/EventSheet.hpp>
 #include <eg/engine/CollisionMesh.hpp>
 #include <eg/engine/Expression.hpp>
@@ -37,7 +38,9 @@ struct EventLogEntry {
 
 using EventLogSink = void (*)(void* context, const EventLogEntry& entry);
 
-inline constexpr std::uint32_t kNoObjectIndex = 0xffffffffU;
+// Live instances the create action can make in one Play session. Deleting
+// frees a place.
+inline constexpr std::size_t kMaxRuntimeInstances = 1000;
 
 enum class ConditionOp : std::uint8_t {
     AnyKeyPressed,
@@ -79,7 +82,20 @@ enum class ConditionOp : std::uint8_t {
     LightEnabled,
     LightShadowsEnabled,
     LightShadowQuality,
-    AlwaysFalse, // missing object reference: never true, even when negated
+    And, // container: every child true
+    Or,  // container: any child true
+    Not, // container: not every child true
+    TriggerOnce,       // reached this tick, not on the previous one
+    CompareTwoNumbers, // value vs second value
+    CompareTwoStrings, // string expressions, = and != only
+    AtBeginningOfScene,
+    SceneExists,
+    GameJustResumed,
+    SceneJustResumed, // this scene became active again through Pop
+    ScenePreloaded,       // every asset of the named scene is ready
+    ObjectPreloaded,      // every file asset of the object is ready
+    SceneLoadingProgress, // ready/total of the named scene vs second value
+    AlwaysFalse, // missing object reference: invalid, even when negated
     Count,
 };
 
@@ -112,6 +128,13 @@ enum class ActionOp : std::uint8_t {
     SetLightEnabled,
     SetLightShadowsEnabled,
     SetLightShadowQuality,
+    CreateObject,
+    DeleteObject,
+    ChangeScene,           // replace this scene (applied by the scene stack)
+    PauseSceneAndStart,    // push the named scene over this one
+    ReturnToPreviousScene, // pop back to the scene below
+    PreloadScene,          // start reading the named scene's assets
+    PreloadObject,         // start reading the object's assets
     Count,
 };
 
@@ -128,12 +151,19 @@ struct CompiledCondition {
     std::uint32_t object = kNoObjectIndex;
     std::uint32_t otherObject = kNoObjectIndex;
     std::uint32_t value = 0; // index into CompiledSheet::values
+    std::uint32_t secondValue = 0; // right side of CompareTwoNumbers
     std::uint64_t rowId = 0;
     std::uint32_t edge = 0xffffffffU; // index into the runtime's edge state
+    // Index into CompiledSheet::conditions just past this row's subtree
+    // (its own index + 1 for a leaf). Containers jump there to skip the
+    // children a short-circuit already decided.
+    std::uint32_t subtreeEnd = 0;
     float constant = 0.0F;
     ConditionOp opcode = ConditionOp::AnyKeyPressed;
     bool negate = false;
     bool constantValue = false;
+    bool secondConstantValue = false;
+    float secondConstant = 0.0F;
     ObjectProperty property = ObjectProperty::PositionX;
     CompareOp compare = CompareOp::Equal;
     KeyCode key = KeyCode::None;
@@ -148,6 +178,12 @@ struct CompiledCondition {
     // Mouse hover rows: index into the per-frame hover results (sized at
     // Compile), 0xffffffff when the row does not use one.
     std::uint32_t hoverSlot = 0xffffffffU;
+    // Trigger-once rows: index into the runtime's reached-tick table,
+    // remapped by row id at every Compile so a recompile keeps the history.
+    std::uint32_t triggerSlot = 0xffffffffU;
+    // String rows: indices into CompiledSheet::stringValues.
+    std::uint32_t stringValue = 0;
+    std::uint32_t secondStringValue = 0;
 };
 
 struct CompiledAction {
@@ -170,6 +206,9 @@ struct CompiledAction {
     // Texture actions: the validated path and its hash (assigned at Tick).
     std::string text;
     std::uint64_t textHash = 0;
+    // Scene switch actions: index into CompiledSheet::stringValues holding
+    // the scene name expression.
+    std::uint32_t stringValue = 0;
 };
 
 struct CompiledEvent {
@@ -201,11 +240,31 @@ struct MouseUsage {
 };
 
 struct CompiledSheet {
+    // One term of a string expression: a literal slice owned by the sheet,
+    // the current scene name, or a numeric value index.
+    struct StringTerm {
+        enum class Kind : std::uint8_t { Literal, SceneName, Number, SceneNameAt };
+        Kind kind = Kind::Literal;
+        std::string literal;
+        std::uint32_t value = 0;
+    };
+    // One string expression: either a folded constant or a term range.
+    struct StringValue {
+        std::uint32_t termsBegin = 0;
+        std::uint16_t termCount = 0;
+        bool isConstant = false;
+        std::string constant;
+    };
     std::vector<CompiledEvent> events;
     std::vector<CompiledCondition> conditions;
     std::vector<CompiledAction> actions;
     std::vector<CompiledValue> values;
     std::vector<ExprOp> bytecode;
+    std::vector<StringValue> stringValues;
+    std::vector<StringTerm> stringTerms;
+    // Resolved names behind the dynamic PushScene queries (loading progress
+    // and preloaded), deduplicated at Compile; op.object indexes this table.
+    std::vector<std::string> sceneQueryNames;
     std::uint64_t sceneRevision = 0;
     MouseUsage mouse;
     bool empty() const { return events.empty(); }
@@ -217,6 +276,26 @@ struct CompiledSheet {
 struct MeshProvider {
     void* context = nullptr;
     const CollisionMesh* (*find)(void* context, const SceneObject& object) = nullptr;
+};
+
+// Supplies a fresh copy of a named scene for the scene stack (the editor
+// loads it from the project). Returning false means the scene does not
+// exist (or cannot be loaded): the switch silently does nothing.
+struct SceneProvider {
+    void* context = nullptr;
+    bool (*load)(void* context, const std::string& name, Scene& outScene) = nullptr;
+};
+
+// What a scene switch action asked for during a tick. The event runtime
+// only records the request; the scene stack applies it after the tick ends,
+// so a switch never interrupts the sheet that asked for it.
+enum class SceneSwitchKind : std::uint8_t { None, Change, PauseAndStart, Return };
+
+struct SceneSwitchRequest {
+    SceneSwitchKind kind = SceneSwitchKind::None;
+    std::string name; // evaluated scene name (empty for Return)
+    // Change only: also stop every paused scene below before pushing.
+    bool stopOthers = false;
 };
 
 // Plain counters for the editor's debug display. They only ever increment,
@@ -264,12 +343,29 @@ struct CollisionEdgeState {
 struct EventRuntimeSettings {
     BoundsProvider bounds;
     MeshProvider mesh;
+    SceneProvider sceneProvider;
+    // Shared asset preloader for the preload actions/conditions. Owned by
+    // the caller (the scene stack or the host); null disables preloading
+    // (the rows then never pass / do nothing). Its lifetime must outlast
+    // the runtime.
+    AssetPreloader* preloader = nullptr;
     EventLogSink logSink = nullptr;
     void* logContext = nullptr;
     std::uint64_t randomSeed = 0x9e3779b97f4a7c15ULL;
     // Project root for validating texture paths at Compile (empty = the
     // syntactic rules only).
     std::filesystem::path projectRoot;
+    // Name of the scene being played (SceneName() / Does scene exist). The
+    // editor fills it from the project; empty outside a project.
+    std::string sceneName;
+    // Every project scene name for Does scene exist (empty = only sceneName).
+    std::vector<std::string> sceneNames;
+    // Scene stack context, filled by the scene stack before Start (empty {}
+    // for a standalone runtime): the scene directly below this one and every
+    // paused scene below it, bottom first. These never change while this
+    // runtime lives, so expressions read them as constants.
+    std::string previousSceneName;
+    std::vector<std::string> pausedSceneNames;
 };
 
 // One material the renderer should prepare at Play start: the material and
@@ -296,6 +392,21 @@ public:
     // scene's structure revision changed since the last compile.
     void Tick(Scene& scene, float fixedDelta, const InputSnapshot& input);
     void Stop();
+    // The game was paused and resumed (RuntimeSession::Resume or the play
+    // window regaining focus): GameJustResumed holds for the next tick.
+    void NotifyResumed() { m_resumedPending = true; }
+    // This scene became active again after a scene above it returned: the
+    // SceneJustResumed condition holds for the next tick.
+    void NotifySceneResumed() { m_sceneResumedPending = true; }
+    // The switch the sheet asked for during the last tick (None when it did
+    // not). SceneRuntime consumes it after the tick with TakeSceneSwitch().
+    const SceneSwitchRequest& PendingSceneSwitch() const { return m_pendingSwitch; }
+    SceneSwitchRequest TakeSceneSwitch()
+    {
+        SceneSwitchRequest taken = std::move(m_pendingSwitch);
+        m_pendingSwitch = SceneSwitchRequest{};
+        return taken;
+    }
 
     // Debug highlighting: when enabled, Tick records the source ids of the
     // events that ran. Off by default and costs one branch per event.
@@ -406,9 +517,27 @@ private:
     bool CompileCondition(const Condition& condition, const Scene& scene);
     bool CompileAction(const Action& action, Scene& scene);
     bool AppendExpression(const std::string& text, const Scene& scene, std::uint32_t& valueIndex);
+    bool RewriteNumberOps(CompiledExpression& expression, const Scene& scene);
+    bool AppendCompiledNumber(const CompiledExpression& expression,
+                              std::uint32_t& valueIndex);
+    bool AppendStringExpression(const std::string& text, const Scene& scene,
+                                std::uint32_t& valueIndex);
+    bool EvaluateString(std::uint32_t valueIndex, TickContext& context, std::string& out);
     float EvaluateValue(std::uint32_t valueIndex, TickContext& context);
-    bool EvaluateCondition(std::size_t conditionIndex, const CompiledCondition& condition,
-                           TickContext& context);
+    // Three-state leaf result: a missing/deleted object or a non-finite
+    // comparison is Invalid (false even negated), never a plain false a
+    // Not container could invert into a pass.
+    enum class ConditionOutcome : std::uint8_t { True, False, Invalid };
+    ConditionOutcome EvaluateLeafCondition(std::size_t conditionIndex,
+                                           const CompiledCondition& condition,
+                                           TickContext& context);
+    // Evaluates the condition subtree rooted at conditionIndex with an
+    // index loop over the compiled subtree ends (no recursion): And stops
+    // at the first false child, Or at the first true one, Not scans every
+    // child so an invalid child can never be inverted into a pass. An
+    // empty container is Invalid.
+    ConditionOutcome EvaluateConditionTree(std::size_t conditionIndex,
+                                           TickContext& context);
     // Pair tests behind the collision conditions, using the pair cache.
     PairOutcome TestOverlap(std::uint32_t first, std::uint32_t second, std::uint8_t mode,
                             TickContext& context);
@@ -426,6 +555,12 @@ private:
     std::uint32_t m_meshPairsThisTick = 0; // per-tick budget counter
     void RunAction(std::size_t actionIndex, const CompiledAction& action,
                    TickContext& context);
+    // Marks a live slot dead and drops the runtime state keyed by its index
+    // (derived bounds, tweens, promotions, hover, drag).
+    void DeleteRuntimeObject(Scene& scene, std::uint32_t index);
+    // Drops the runtime state keyed by an object index: on delete and when a
+    // dead slot is reused by a new instance.
+    void ReleaseRuntimeSlot(std::uint32_t index);
     void ReportSkipped(std::size_t actionIndex, const CompiledAction& action,
                        EventLogKind kind);
     void ReportInvalidCondition(std::size_t conditionIndex, const CompiledCondition& condition);
@@ -437,6 +572,14 @@ private:
     std::vector<bool> m_conditionLogged;
     std::vector<CollisionCacheEntry> m_pairCache;
     std::vector<CollisionEdgeState> m_edgeStates;
+    // Last tick each trigger-once row was reached, remapped by row id at
+    // Compile (sized 1:1 with the trigger rows).
+    struct TriggerOnceState {
+        std::uint64_t rowId = 0;
+        std::uint64_t lastReachedTick = 0;
+        bool hasReached = false;
+    };
+    std::vector<TriggerOnceState> m_triggerStates;
     std::vector<MaterialPromotion> m_promotions;
     std::uint32_t m_promotionMask = 0;
     std::vector<std::pair<std::uint32_t, std::uint8_t>> m_pendingPromotions;
@@ -472,8 +615,25 @@ private:
     CursorMode m_requestedCursor = CursorMode::Normal;
     double m_elapsed = 0.0;
     std::uint64_t m_tickCount = 0;
+    // String comparison scratch buffers, capacity reserved at Compile so a
+    // warmed-up Tick allocates nothing.
+    std::string m_stringLeft;
+    std::string m_stringRight;
+    // GameJustResumed latch: set by NotifyResumed, consumed by the next Tick.
+    bool m_resumedPending = false;
+    bool m_resumedThisTick = false;
+    // SceneJustResumed latch: set by NotifySceneResumed, consumed likewise.
+    bool m_sceneResumedPending = false;
+    bool m_sceneResumedThisTick = false;
+    // Scene switch requested by an action this tick; the last one wins.
+    SceneSwitchRequest m_pendingSwitch;
+    // Scratch buffer for evaluating a switch action's scene name, reserved
+    // at Compile when the sheet has switch actions.
+    std::string m_sceneNameBuffer;
     std::uint64_t m_randomState = 0x9e3779b97f4a7c15ULL;
     std::size_t m_droppedRows = 0;
+    // Live instances created by the create action (reset by Start and Stop).
+    std::size_t m_runtimeInstances = 0;
     bool m_running = false;
 };
 

@@ -8,6 +8,7 @@
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/ObjectMetrics.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/StringExpression.hpp>
 #include <eg/engine/ValueRange.hpp>
 
 #include <imgui.h>
@@ -185,6 +186,12 @@ std::vector<AutoCompleteSuggestion> SuggestionsFor(const Scene& scene,
             if (StartsWithIgnoreCase(value, prefix))
                 suggestions.push_back({value, EventIcon::Mouse});
         }
+        for (const char* value : {"SceneLoadingProgress", "ScenePreloaded", "SceneExists",
+                                  "IsScenePaused", "SceneIndex", "SceneCount",
+                                  "SceneStackDepth"}) {
+            if (StartsWithIgnoreCase(value, prefix))
+                suggestions.push_back({std::string(value) + "(", EventIcon::Function});
+        }
     }
     if (suggestions.size() > 8)
         suggestions.resize(8);
@@ -325,6 +332,15 @@ bool DrawFxPalette(const Scene& scene, std::string& insertion)
             inserted = true;
         }
     }
+    lineWidth = 0.0F;
+    ImGui::TextDisabled("Scene");
+    for (const char* item : {"SceneLoadingProgress(", "ScenePreloaded(", "SceneExists(",
+                             "IsScenePaused(", "SceneIndex(", "SceneCount(", "SceneStackDepth("}) {
+        if (wrappedButton(item)) {
+            insertion = item;
+            inserted = true;
+        }
+    }
 
     static char search[64]{};
     ImGui::TextDisabled("Functions");
@@ -387,6 +403,97 @@ struct ExpressionFeedback {
     std::string error;
     std::string warning;
 };
+
+// Same idea for a string-expression field: the error text shows under the
+// field and blocks OK until the expression parses.
+ExpressionFeedback StringExpressionCheck(const std::string& text, const Scene& scene)
+{
+    if (text.empty())
+        return {"Enter a text expression", {}};
+    ExpressionContext context;
+    context.resolveObject = ResolveSceneObjectName;
+    context.objectContext = const_cast<Scene*>(&scene);
+    eg::CompiledStringExpression compiled;
+    eg::StringExpressionError error;
+    if (!eg::CompileStringExpression(text, context, "", "", compiled, &error)) {
+        std::string hint = error.message.empty() ? "Invalid text expression" : error.message;
+        if (error.column > 0)
+            hint += " (column " + std::to_string(error.column) + ")";
+        return {hint, {}};
+    }
+    return {};
+}
+
+// True when the whole (trimmed) text is one quoted literal with only \"
+// and \\ escapes; name receives the unquoted text.
+bool ParseQuotedSceneName(const std::string& text, std::string& name)
+{
+    std::size_t position = 0;
+    const auto skipSpace = [&]() {
+        while (position < text.size() && (text[position] == ' ' || text[position] == '\t'))
+            ++position;
+    };
+    skipSpace();
+    if (position >= text.size() || text[position] != '"')
+        return false;
+    ++position;
+    name.clear();
+    for (;;) {
+        if (position >= text.size())
+            return false;
+        const char c = text[position++];
+        if (c == '"')
+            break;
+        if (c == '\\') {
+            if (position >= text.size())
+                return false;
+            const char escaped = text[position++];
+            if (escaped != '"' && escaped != '\\')
+                return false;
+            name.push_back(escaped);
+        } else {
+            name.push_back(c);
+        }
+    }
+    skipSpace();
+    return position == text.size();
+}
+
+std::string QuoteSceneName(const std::string& name)
+{
+    std::string quoted = "\"";
+    for (const char c : name) {
+        if (c == '"' || c == '\\')
+            quoted.push_back('\\');
+        quoted.push_back(c);
+    }
+    quoted.push_back('"');
+    return quoted;
+}
+
+// Text input for a string expression: red border + the reason underneath
+// while it does not parse (which also keeps OK disabled through DraftValid).
+bool StringExpressionField(const Scene& scene, const char* label, std::string& value)
+{
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    char buffer[EventSheet::MaxExpressionLength + 1];
+    std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());
+    const ExpressionFeedback feedback = StringExpressionCheck(value, scene);
+    const bool valid = feedback.error.empty();
+    if (!valid)
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0F, 0.35F, 0.35F, 1.0F));
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    const bool edited = ImGui::InputText("##text", buffer, sizeof(buffer));
+    if (!valid) {
+        ImGui::PopStyleColor();
+        ImGui::TextColored(ImVec4(1.0F, 0.35F, 0.35F, 1.0F), "%s", feedback.error.c_str());
+    }
+    ImGui::PopID();
+    if (edited)
+        value = buffer;
+    return edited;
+}
 
 ExpressionFeedback ExpressionCheck(const std::string& text, const Scene& scene)
 {
@@ -540,13 +647,18 @@ void DrawAutoCompleteOverlay(AutoCompleteContext* context)
     }
 }
 
-bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId)
+bool ObjectCombo(const char* label, const Scene& scene, std::uint64_t& objectId,
+                 const bool skipLights = false)
 {
     ImGui::SetNextItemWidth(260.0F);
     const SceneObject* selected = scene.FindObject(objectId);
     bool changed = false;
     if (ImGui::BeginCombo(label, selected != nullptr ? selected->name.c_str() : "Pick object")) {
         for (const SceneObject& object : scene.Objects()) {
+            // Lights are scene places, not instances: never offered as a
+            // runtime instance source.
+            if (skipLights && object.type == ObjectType::DirectionalLight)
+                continue;
             ImGui::PushID(static_cast<int>(object.id));
             if (ImGui::Selectable(object.name.c_str(), object.id == objectId)) {
                 objectId = object.id;
@@ -629,6 +741,7 @@ ArgumentLabelSet LabelsFor(const ActionKind kind)
     case ActionKind::SetMaterialNumber: return {value, 1};
     case ActionKind::SetMaterialColor: return {color, 3};
     case ActionKind::SetLightColor: return {color, 3};
+    case ActionKind::CreateObject: return {position, 3};
     case ActionKind::TweenMaterialNumber: return {targetSeconds, 2};
     case ActionKind::TweenMaterialColor: return {colorSeconds, 4};
     case ActionKind::FadeOpacity: return {targetSeconds, 2};
@@ -883,9 +996,59 @@ void MaterialRangeHint(const std::uint16_t field)
 
 } // namespace
 
+void EventPickerDialog::SceneNameField(const Scene& scene, const char* label,
+                                       std::string& value)
+{
+    const bool hasList = m_sceneNames != nullptr && !m_sceneNames->empty();
+    std::string literalName;
+    const bool quotedScene = hasList && ParseQuotedSceneName(value, literalName) &&
+        std::find(m_sceneNames->begin(), m_sceneNames->end(), literalName) !=
+            m_sceneNames->end();
+    // Dropdown shows for an empty value or a listed quoted scene; anything
+    // else is an expression. The manual choice (button) wins while it can.
+    bool expressionMode = !hasList || !(value.empty() || quotedScene);
+    if (m_sceneExpressionMode.has_value())
+        expressionMode = *m_sceneExpressionMode;
+    if (!hasList)
+        expressionMode = true;
+    if (expressionMode) {
+        StringExpressionField(scene, label, value);
+        if (hasList) {
+            // Switching back needs a value the list can show.
+            ImGui::BeginDisabled(!value.empty() && !quotedScene);
+            if (ImGui::Button("Select from list"))
+                m_sceneExpressionMode = false;
+            ImGui::EndDisabled();
+        }
+        return;
+    }
+    ImGui::PushID(label);
+    ImGui::TextUnformatted(label);
+    const char* preview = value.empty() ? "Choose a scene" : literalName.c_str();
+    ImGui::SetNextItemWidth(260.0F);
+    if (ImGui::BeginCombo("##sceneName", preview)) {
+        for (const std::string& name : *m_sceneNames) {
+            if (ImGui::Selectable(name.c_str(), name == literalName))
+                value = QuoteSceneName(name);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Use an expression"))
+        m_sceneExpressionMode = true;
+    ImGui::PopID();
+}
+
 void EventPickerDialog::OpenForNewCondition(const std::uint64_t eventId)
 {
     Open(eventId, true, 0, nullptr, nullptr);
+}
+
+void EventPickerDialog::OpenForNewConditionInContainer(const std::uint64_t eventId,
+                                                       const std::uint64_t parentConditionId)
+{
+    Open(eventId, true, 0, nullptr, nullptr);
+    m_parentConditionId = parentConditionId;
 }
 
 void EventPickerDialog::OpenForNewAction(const std::uint64_t eventId)
@@ -912,6 +1075,7 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_condition = condition;
     m_eventId = eventId;
     m_editingRowId = rowId;
+    m_parentConditionId = 0;
     m_page = Page::SourceChoice;
     m_parametersParent = Page::ObjectItems;
     m_objectId = 0;
@@ -921,6 +1085,8 @@ void EventPickerDialog::Open(const std::uint64_t eventId, const bool condition,
     m_keyListening = false;
     m_mouseListening = false;
     m_textureBrowseRequested = false;
+    m_sceneNames = nullptr;
+    m_sceneExpressionMode.reset();
     m_needsDisplayConversion = true;
     m_parameterError.clear();
     m_conditionDraft = conditionValue != nullptr ? *conditionValue : Condition{};
@@ -1535,6 +1701,104 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
             }
             ImGui::TreePop();
         }
+        IconItem(EventIcon::Object);
+        if (ImGui::TreeNodeEx("Others", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::TreeNodeEx("Object creation", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (MatchesSearch("Create an object", m_search)) {
+                    ImGui::PushID(9100);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Create an object");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::CreateObject;
+                        m_actionKind = ActionKind::CreateObject;
+                        m_actionDraft.args.assign(
+                            ActionArgumentCount(ActionKind::CreateObject), std::string{});
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                if (MatchesSearch("Delete an object", m_search)) {
+                    ImGui::PushID(9101);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Delete an object");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::DeleteObject;
+                        m_actionKind = ActionKind::DeleteObject;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                if (MatchesSearch("Preload an object", m_search)) {
+                    ImGui::PushID(9106);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Preload an object");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::PreloadObject;
+                        m_actionKind = ActionKind::PreloadObject;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                ImGui::TreePop();
+            }
+            ImGui::Separator();
+            ImGui::Spacing();
+            if (ImGui::TreeNodeEx("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (MatchesSearch("Change scene", m_search)) {
+                    ImGui::PushID(9102);
+                    const bool clicked = IconSelectable(EventIcon::Object, "Change scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::ChangeScene;
+                        m_actionKind = ActionKind::ChangeScene;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                if (MatchesSearch("Pause scene and start scene", m_search)) {
+                    ImGui::PushID(9103);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Pause scene and start scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::PauseSceneAndStart;
+                        m_actionKind = ActionKind::PauseSceneAndStart;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                if (MatchesSearch("Return to previous scene", m_search)) {
+                    ImGui::PushID(9104);
+                    const bool clicked =
+                        IconSelectable(EventIcon::Object, "Return to previous scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::ReturnToPreviousScene;
+                        m_actionKind = ActionKind::ReturnToPreviousScene;
+                        ImGui::TreePop();
+                        ImGui::TreePop();
+                        return Confirm(scene);
+                    }
+                }
+                if (MatchesSearch("Preload scene", m_search)) {
+                    ImGui::PushID(9105);
+                    const bool clicked = IconSelectable(EventIcon::Object, "Preload scene");
+                    ImGui::PopID();
+                    if (clicked) {
+                        m_actionDraft = Action{};
+                        m_actionDraft.kind = ActionKind::PreloadScene;
+                        m_actionKind = ActionKind::PreloadScene;
+                        OpenParameters(Page::GlobalItems);
+                    }
+                }
+                ImGui::TreePop();
+            }
+            ImGui::TreePop();
+        }
         return std::nullopt;
     }
     IconItem(EventIcon::Keyboard);
@@ -1615,6 +1879,48 @@ std::optional<EventPickerResult> EventPickerDialog::DrawGlobalItems(Scene& scene
         if (ImGui::TreeNodeEx("Objects", ImGuiTreeNodeFlags_DefaultOpen)) {
             for (const auto& item : objectItems)
                 mouseItem(item.label, item.kind);
+            ImGui::TreePop();
+        }
+        ImGui::TreePop();
+    }
+    IconItem(EventIcon::Object);
+    if (ImGui::TreeNodeEx("Others", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto othersItem = [&](const char* label, const ConditionKind kind,
+                                    const bool needsParameters) {
+            if (!MatchesSearch(label, m_search))
+                return;
+            ImGui::PushID(9200 + static_cast<int>(kind));
+            const bool clicked = IconSelectable(EventIcon::Object, label);
+            ImGui::PopID();
+            if (!clicked)
+                return;
+            m_conditionDraft = Condition{};
+            m_conditionDraft.kind = kind;
+            if (needsParameters) {
+                OpenParameters(Page::GlobalItems);
+            } else {
+                confirmed = Confirm(scene);
+            }
+        };
+        if (ImGui::TreeNodeEx("Events and control flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+            othersItem("And", ConditionKind::And, false);
+            othersItem("Or", ConditionKind::Or, false);
+            othersItem("Not", ConditionKind::Not, false);
+            othersItem("Trigger once while true", ConditionKind::TriggerOnceWhileTrue, false);
+            othersItem("Compare two numbers", ConditionKind::CompareNumbers, true);
+            othersItem("Compare two strings", ConditionKind::CompareStrings, true);
+            ImGui::TreePop();
+        }
+        ImGui::Separator();
+        ImGui::Spacing();
+        if (ImGui::TreeNodeEx("Scene", ImGuiTreeNodeFlags_DefaultOpen)) {
+            othersItem("At the beginning of the scene", ConditionKind::AtBeginningOfScene, false);
+            othersItem("Does scene exist", ConditionKind::SceneExists, true);
+            othersItem("Game has just resumed", ConditionKind::GameJustResumed, false);
+            othersItem("Scene has just resumed", ConditionKind::SceneJustResumed, false);
+            othersItem("Scene is preloaded", ConditionKind::ScenePreloaded, true);
+            othersItem("Object is preloaded", ConditionKind::ObjectPreloaded, true);
+            othersItem("Scene loading progress", ConditionKind::SceneLoadingProgress, true);
             ImGui::TreePop();
         }
         ImGui::TreePop();
@@ -1769,10 +2075,41 @@ bool EventPickerDialog::DraftValid(const Scene& scene) const
         case ConditionKind::LightEnabled:
         case ConditionKind::LightShadowsEnabled:
         case ConditionKind::LightShadowQuality: return m_conditionDraft.objectId != 0;
+        case ConditionKind::And:
+        case ConditionKind::Or:
+        case ConditionKind::Not:
+        case ConditionKind::TriggerOnceWhileTrue:
+        case ConditionKind::AtBeginningOfScene:
+        case ConditionKind::GameJustResumed:
+        case ConditionKind::SceneJustResumed: return true;
+        case ConditionKind::CompareNumbers:
+            return ExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
+                ExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
+        case ConditionKind::CompareStrings:
+            return StringExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
+                StringExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
+        case ConditionKind::SceneExists:
+        case ConditionKind::ScenePreloaded:
+            return StringExpressionCheck(m_conditionDraft.value, scene).error.empty();
+        case ConditionKind::ObjectPreloaded:
+            return m_conditionDraft.objectId != 0;
+        case ConditionKind::SceneLoadingProgress:
+            return StringExpressionCheck(m_conditionDraft.value, scene).error.empty() &&
+                ExpressionCheck(m_conditionDraft.secondValue, scene).error.empty();
         default: return false;
         }
     }
-    if (m_actionDraft.kind != ActionKind::SetCursorMode && m_actionDraft.objectId == 0)
+    const bool needsObject = m_actionDraft.kind != ActionKind::SetCursorMode &&
+        m_actionDraft.kind != ActionKind::ChangeScene &&
+        m_actionDraft.kind != ActionKind::PauseSceneAndStart &&
+        m_actionDraft.kind != ActionKind::ReturnToPreviousScene &&
+        m_actionDraft.kind != ActionKind::PreloadScene;
+    if (needsObject && m_actionDraft.objectId == 0)
+        return false;
+    if ((m_actionDraft.kind == ActionKind::ChangeScene ||
+         m_actionDraft.kind == ActionKind::PauseSceneAndStart ||
+         m_actionDraft.kind == ActionKind::PreloadScene) &&
+        !StringExpressionCheck(m_actionDraft.text, scene).error.empty())
         return false;
     if (NeedsOtherObject(m_actionDraft.kind) && m_actionDraft.otherObjectId == 0)
         return false;
@@ -1805,6 +2142,7 @@ std::optional<EventPickerResult> EventPickerDialog::Confirm(const Scene& scene)
     result.rowId = m_editingRowId;
     if (m_condition) {
         result.conditionValue = m_conditionDraft;
+        result.parentConditionId = m_editingRowId == 0 ? m_parentConditionId : 0;
         // Navigating to another item rebuilds the draft; an edited row keeps
         // its original id so the sheet row is updated, never orphaned.
         if (m_editingRowId != 0)
@@ -1821,10 +2159,26 @@ bool EventPickerDialog::NormalizeDraft(Scene& scene, std::string& error)
 {
     // The fields show object names; the sheet stores ids.
     if (m_condition) {
-        std::string stored;
-        if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
-            return false;
-        m_conditionDraft.value = std::move(stored);
+        // String-expression fields stay in display form: the numeric
+        // converter would mangle the quoted literals around them. Their
+        // ToString(...) numbers resolve names again at Play compile time.
+        const bool stringKind = m_conditionDraft.kind == ConditionKind::CompareStrings ||
+            m_conditionDraft.kind == ConditionKind::SceneExists ||
+            m_conditionDraft.kind == ConditionKind::ScenePreloaded ||
+            m_conditionDraft.kind == ConditionKind::SceneLoadingProgress;
+        if (!stringKind) {
+            std::string stored;
+            if (!ToStorageForm(m_conditionDraft.value, scene, stored, &error))
+                return false;
+            m_conditionDraft.value = std::move(stored);
+        }
+        if (m_conditionDraft.kind == ConditionKind::CompareNumbers ||
+            m_conditionDraft.kind == ConditionKind::SceneLoadingProgress) {
+            std::string storedSecond;
+            if (!ToStorageForm(m_conditionDraft.secondValue, scene, storedSecond, &error))
+                return false;
+            m_conditionDraft.secondValue = std::move(storedSecond);
+        }
         for (const RowDiagnostic& diagnostic : AnalyzeCondition(scene, m_conditionDraft)) {
             if (diagnostic.severity == RowDiagnosticSeverity::Error) {
                 error = diagnostic.message;
@@ -2080,8 +2434,137 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
                 }
             }
         }
+        else if (draft.kind == ConditionKind::CompareNumbers) {
+            compareAndValue();
+            ExpressionField(scene, "Second value to compare", draft.secondValue, overlay);
+        } else if (draft.kind == ConditionKind::CompareStrings) {
+            ImGui::TextUnformatted("Sign of the test");
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##stringCompare", CompareLabel(draft.compare).c_str())) {
+                for (const CompareOp op : {CompareOp::Equal, CompareOp::NotEqual}) {
+                    if (ImGui::Selectable(CompareLabel(op).c_str(), draft.compare == op))
+                        draft.compare = op;
+                }
+                ImGui::EndCombo();
+            }
+            StringExpressionField(scene, "First text", draft.value);
+            StringExpressionField(scene, "Second text", draft.secondValue);
+            ImGui::TextDisabled(
+                "Text expressions: \"literal\", SceneName(), CurrentSceneName(), "
+                "PreviousSceneName(), SceneNameAt(index), ToString(number), joined with +.");
+        } else if (draft.kind == ConditionKind::SceneExists) {
+            SceneNameField(scene, "Scene name or text expression", draft.value);
+            ImGui::TextDisabled("For example \"Level 2\" or SceneName() + \" copy\".");
+        } else if (draft.kind == ConditionKind::ScenePreloaded) {
+            SceneNameField(scene, "Scene name or text expression", draft.value);
+            ImGui::TextDisabled(
+                "True when every asset file of the scene has been read.\n"
+                "Pair it with a Preload scene action.");
+        } else if (draft.kind == ConditionKind::ObjectPreloaded) {
+            ImGui::TextUnformatted("Object");
+            ObjectCombo("##preloadedObject", scene, draft.objectId);
+            ImGui::TextDisabled(
+                "True when the object's model and texture files have been read.\n"
+                "An object without file assets is always ready.");
+        } else if (draft.kind == ConditionKind::SceneLoadingProgress) {
+            ImGui::TextUnformatted("Sign of the test");
+            ImGui::SetNextItemWidth(220.0F);
+            if (ImGui::BeginCombo("##progressCompare", CompareLabel(draft.compare).c_str())) {
+                for (std::size_t index = 0; index < static_cast<std::size_t>(CompareOp::Count);
+                     ++index) {
+                    const auto op = static_cast<CompareOp>(index);
+                    if (ImGui::Selectable(CompareLabel(op).c_str(), draft.compare == op))
+                        draft.compare = op;
+                }
+                ImGui::EndCombo();
+            }
+            SceneNameField(scene, "Scene name or text expression", draft.value);
+            ExpressionField(scene, "Progress to compare (0 to 1)", draft.secondValue, overlay);
+        } else if (draft.kind == ConditionKind::And || draft.kind == ConditionKind::Or ||
+                   draft.kind == ConditionKind::Not) {
+            ImGui::TextDisabled(
+                "Add conditions inside it with its + Add condition button.\n"
+                "An empty container never passes.");
+        } else if (draft.kind == ConditionKind::TriggerOnceWhileTrue) {
+            ImGui::TextDisabled(
+                "True once when everything before it becomes true.\n"
+                "It works best as the last condition of its group.");
+        } else if (draft.kind == ConditionKind::AtBeginningOfScene) {
+            ImGui::TextDisabled("True only on the first tick of the scene.");
+        } else if (draft.kind == ConditionKind::GameJustResumed) {
+            ImGui::TextDisabled("True for one tick after the game resumes from a pause.");
+        } else if (draft.kind == ConditionKind::SceneJustResumed) {
+            ImGui::TextDisabled(
+                "True for one tick when this scene becomes active again through\n"
+                "a Return to previous scene action.");
+        }
     } else {
         Action& draft = m_actionDraft;
+        if (draft.kind == ActionKind::CreateObject) {
+            ImGui::TextUnformatted("Object to create");
+            ObjectCombo("##createObject", scene, draft.objectId, true);
+        }
+        if (draft.kind == ActionKind::DeleteObject) {
+            ImGui::TextUnformatted("Object to delete");
+            ObjectCombo("##deleteObject", scene, draft.objectId, true);
+            ImGui::TextUnformatted("What to delete");
+            static constexpr const char* deleteModes[] = {
+                "This object only", "Every instance of it"};
+            const std::uint8_t safe = draft.mode < 2 ? draft.mode : 0;
+            ImGui::SetNextItemWidth(260.0F);
+            if (ImGui::BeginCombo("##deleteMode", deleteModes[safe])) {
+                for (std::uint8_t index = 0; index < 2; ++index) {
+                    if (ImGui::Selectable(deleteModes[index], draft.mode == index))
+                        draft.mode = index;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::TextDisabled(
+                "This object follows a created instance in the same event;\n"
+                "every instance removes the runtime copies and keeps the source.");
+        }
+        if (draft.kind == ActionKind::ChangeScene ||
+            draft.kind == ActionKind::PauseSceneAndStart) {
+            ImGui::TextUnformatted("Scene name");
+            SceneNameField(scene, "Scene name or text expression", draft.text);
+            ImGui::TextDisabled(
+                "For example \"Level 2\". The switch happens after the tick ends;\n"
+                "a scene that does not exist changes nothing.");
+            if (draft.kind == ActionKind::ChangeScene) {
+                ImGui::TextUnformatted("Stop any other paused scenes?");
+                const auto yesNoButton = [&draft](const char* label, const std::uint8_t mode,
+                                                  const bool selected) {
+                    if (selected)
+                        ImGui::PushStyleColor(ImGuiCol_Button,
+                                              ImVec4(0.26F, 0.59F, 0.98F, 1.0F));
+                    const bool clicked = ImGui::Button(label);
+                    if (selected)
+                        ImGui::PopStyleColor();
+                    if (clicked)
+                        draft.mode = mode;
+                };
+                yesNoButton("Yes", 1, draft.mode == 1);
+                ImGui::SameLine();
+                yesNoButton("No", 0, draft.mode != 1);
+            }
+        }
+        if (draft.kind == ActionKind::ReturnToPreviousScene) {
+            ImGui::TextDisabled(
+                "Returns to the scene below this one in the stack.\n"
+                "Does nothing when there is none.");
+        }
+        if (draft.kind == ActionKind::PreloadScene) {
+            ImGui::TextUnformatted("Scene name");
+            SceneNameField(scene, "Scene name or text expression", draft.text);
+            ImGui::TextDisabled(
+                "Reads the scene's asset files in the background.\n"
+                "Pair it with Scene is preloaded or Scene loading progress.");
+        }
+        if (draft.kind == ActionKind::PreloadObject) {
+            ImGui::TextUnformatted("Object to preload");
+            ObjectCombo("##preloadObject", scene, draft.objectId, true);
+            ImGui::TextDisabled("Reads the object's model and texture files in the background.");
+        }
         if (draft.kind == ActionKind::SetCursorMode) {
             ImGui::TextUnformatted("Cursor mode");
             static constexpr const char* modes[] = {"Normal", "Hidden", "Locked"};
@@ -2233,8 +2716,10 @@ std::optional<EventPickerResult> EventPickerDialog::DrawParameters(Scene& scene)
     return result;
 }
 
-std::optional<EventPickerResult> EventPickerDialog::Draw(Scene& scene)
+std::optional<EventPickerResult> EventPickerDialog::Draw(
+    Scene& scene, const std::vector<std::string>* sceneNames)
 {
+    m_sceneNames = sceneNames;
     if (!m_open)
         return std::nullopt;
     if (m_needsDisplayConversion) {

@@ -22,6 +22,18 @@ public:
         m_state = RuntimeState::Running;
     }
 
+    // Clock-only mode for hosts that own the runtime scene themselves (the
+    // editor's scene stack): same pause/tick bookkeeping, no scene copy.
+    void StartClockOnly()
+    {
+        m_scene.reset();
+        m_clock.Reset();
+        m_ticks = 0;
+        m_elapsedSeconds = 0.0;
+        m_lastDeltaSeconds = 0.0;
+        m_state = RuntimeState::Running;
+    }
+
     void Pause() { if (m_state == RuntimeState::Running) m_state = RuntimeState::Paused; }
     void Resume() { if (m_state == RuntimeState::Paused) m_state = RuntimeState::Running; }
     void Stop()
@@ -44,6 +56,21 @@ public:
             m_elapsedSeconds += deltaSeconds;
             ++m_ticks;
             update(*m_scene, deltaSeconds);
+        });
+    }
+
+    // Clock-only counterpart of Advance for StartClockOnly sessions: the
+    // update receives just the fixed delta.
+    template <typename Update>
+    std::size_t AdvanceClock(double frameSeconds, Update&& update)
+    {
+        if (m_state != RuntimeState::Running)
+            return 0;
+        return m_clock.Advance(frameSeconds, [&](double deltaSeconds) {
+            m_lastDeltaSeconds = deltaSeconds;
+            m_elapsedSeconds += deltaSeconds;
+            ++m_ticks;
+            update(deltaSeconds);
         });
     }
 

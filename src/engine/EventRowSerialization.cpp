@@ -86,6 +86,12 @@ bool ReadCondition(const json::JsonValue& value, Condition& result, std::string*
         return false;
     }
     result.mode = static_cast<std::uint8_t>(mode);
+    int depth = result.depth;
+    if (!json::ReadOptionalInt(*object, "depth", depth, 0, EventSheet::MaxConditionDepth)) {
+        json::SetError(error, "Event sheet condition has an invalid depth.");
+        return false;
+    }
+    result.depth = static_cast<std::uint8_t>(depth);
     if (const json::JsonValue* propertyValue = json::Find(*object, "materialProperty")) {
         const auto* propertyText = std::get_if<std::string>(&propertyValue->value);
         if (propertyText == nullptr) {
@@ -111,6 +117,11 @@ bool ReadCondition(const json::JsonValue& value, Condition& result, std::string*
     if (json::Find(*object, "value") != nullptr &&
         !json::ReadString(*object, "value", result.value)) {
         json::SetError(error, "Event sheet condition value must be a string.");
+        return false;
+    }
+    if (json::Find(*object, "secondValue") != nullptr &&
+        !json::ReadString(*object, "secondValue", result.secondValue)) {
+        json::SetError(error, "Event sheet condition second value must be a string.");
         return false;
     }
     return true;
@@ -259,8 +270,10 @@ bool ReadEvent(const json::JsonValue& value, Event& result, std::string* error)
 void WriteCondition(std::ostream& stream, const Condition& condition)
 {
     stream << "{\"id\": " << condition.id << ", \"type\": \"" << ToString(condition.kind)
-           << "\", \"negate\": " << (condition.negate ? "true" : "false")
-           << ", \"object\": " << condition.objectId;
+           << "\", \"negate\": " << (condition.negate ? "true" : "false");
+    if (condition.depth != 0)
+        stream << ", \"depth\": " << static_cast<unsigned>(condition.depth);
+    stream << ", \"object\": " << condition.objectId;
     if (condition.otherObjectId != 0)
         stream << ", \"other\": " << condition.otherObjectId;
     stream << ", \"property\": \"" << ToString(condition.property) << '"';
@@ -276,6 +289,10 @@ void WriteCondition(std::ostream& stream, const Condition& condition)
     if (!condition.value.empty()) {
         stream << ", \"value\": ";
         json::WriteEscaped(stream, condition.value);
+    }
+    if (!condition.secondValue.empty()) {
+        stream << ", \"secondValue\": ";
+        json::WriteEscaped(stream, condition.secondValue);
     }
     if (const MaterialPropertyInfo* material = MaterialPropertyAt(condition.materialProperty))
         stream << ", \"materialProperty\": \"" << material->id << '"';

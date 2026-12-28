@@ -118,6 +118,24 @@ enum class ConditionKind : std::uint8_t {
     LightEnabled,
     LightShadowsEnabled,
     LightShadowQuality, // mode: ShadowQuality value
+    // Others: condition containers. They group the following deeper rows
+    // (Condition::depth) and are the only kinds that may have children.
+    And, // every child true
+    Or,  // any child true
+    Not, // not every child true (invalid children stay invalid)
+    // Others: events and control flow.
+    TriggerOnceWhileTrue, // reached this tick, not reached on the previous one
+    CompareNumbers,       // value (left) vs secondValue (right)
+    CompareStrings,       // value vs secondValue, string expressions, = and != only
+    // Others: scene (the ones that need no scene stack or preloader yet).
+    AtBeginningOfScene, // true on the first tick of this scene instance only
+    SceneExists,        // value (string expression) names a project scene
+    GameJustResumed,    // true for one tick after EventRuntime::NotifyResumed
+    SceneJustResumed,   // true for one tick after this scene became active again
+    // Others: preloading (the scene stack's AssetPreloader).
+    ScenePreloaded,        // value (string expression) names the scene
+    ObjectPreloaded,       // the object's file assets are all ready
+    SceneLoadingProgress,  // value: scene name expression, secondValue: progress
     Count,
 };
 
@@ -152,13 +170,29 @@ enum class ActionKind : std::uint8_t {
     SetLightEnabled,        // mode: 0 off, 1 on, 2 toggle
     SetLightShadowsEnabled, // mode: 0 off, 1 on, 2 toggle
     SetLightShadowQuality,  // mode: ShadowQuality value
+    // Others: runtime instances.
+    CreateObject, // objectId = source, args: X, Y, Z
+    DeleteObject, // objectId = target, mode: 0 this object, 1 all instances of it
+    // Scene stack (global actions, no object). The scene name for the first
+    // two is a string expression in Action::text; the switch itself is
+    // applied by the scene stack after the current tick ends.
+    ChangeScene,            // replace the current scene with the named one
+    PauseSceneAndStart,     // keep the current scene paused under the named one
+    ReturnToPreviousScene,  // pop back to the scene below (no-op at the bottom)
+    // Others: preloading.
+    PreloadScene,  // text (string expression) names the scene to read assets for
+    PreloadObject, // objectId = the object whose assets to read
     Count,
 };
 
 struct Condition {
     std::uint64_t id = 0; // unique inside the sheet, never reused
     ConditionKind kind = ConditionKind::AnyKeyPressed;
-    bool negate = false; // "NOT" modifier
+    bool negate = false; // "NOT" modifier (never on containers)
+    // Nesting level inside one event's conditions: 0 = top level. The
+    // children of a container are the following rows with a greater depth,
+    // until one with depth <= its own appears (its subtree range).
+    std::uint8_t depth = 0;
     std::uint64_t objectId = 0; // 0 = none
     std::uint64_t otherObjectId = 0;
     ObjectProperty property = ObjectProperty::PositionX;
@@ -173,7 +207,8 @@ struct Condition {
     std::uint16_t materialProperty = 0;
     std::uint8_t slot = 0;
     std::string text;
-    std::string value; // expression source
+    std::string value; // expression source (left side for CompareNumbers)
+    std::string secondValue; // right side for CompareNumbers
     bool operator==(const Condition&) const = default;
 };
 
@@ -213,6 +248,9 @@ struct EventSheet {
     static constexpr std::size_t MaxEvents = 10000;
     // Deepest nesting level an event can have (0 = top level).
     static constexpr std::uint8_t MaxEventDepth = 8;
+    // Deepest nesting level a condition can have inside one event (0 = top
+    // level). Only the And/Or/Not containers may have children.
+    static constexpr std::uint8_t MaxConditionDepth = 8;
     static constexpr std::size_t MaxConditionsPerEvent = 256;
     static constexpr std::size_t MaxActionsPerEvent = 256;
     static constexpr std::size_t MaxExpressionLength = 2048;
@@ -280,8 +318,19 @@ struct EventSheet {
                          std::vector<Event> subtree);
 
     Condition* AddCondition(std::uint64_t eventId);
+    // Inserts a new last child of a container condition (fails when the
+    // parent is not an And/Or/Not container or the depth limit is reached).
+    Condition* AddChildCondition(std::uint64_t eventId, std::uint64_t parentConditionId);
+    // The subtree of condition `index` is [index, ConditionSubtreeEnd):
+    // the row itself and all of its descendant rows, contiguous.
+    static std::size_t ConditionSubtreeEnd(const std::vector<Condition>& conditions,
+                                           std::size_t index);
+    // Removes the condition and its whole subtree.
     bool RemoveCondition(std::uint64_t eventId, std::uint64_t conditionId);
+    // Moves the condition (with its subtree) among its siblings.
     bool MoveCondition(std::uint64_t eventId, std::uint64_t conditionId, int delta);
+    // Duplicates the condition and its whole subtree (fresh ids) right
+    // after the original block.
     Condition* DuplicateCondition(std::uint64_t eventId, std::uint64_t conditionId);
 
     Action* AddAction(std::uint64_t eventId);
@@ -289,6 +338,10 @@ struct EventSheet {
     bool MoveAction(std::uint64_t eventId, std::uint64_t actionId, int delta);
     Action* DuplicateAction(std::uint64_t eventId, std::uint64_t actionId);
 };
+
+// True for the And/Or/Not condition containers: the only kinds that may
+// have child rows (rows after them with a greater Condition::depth).
+bool IsConditionContainer(ConditionKind kind);
 
 // Checks the hard limits, enum ranges, id uniqueness and that nextId is ahead
 // of every stored id. The editor and the scene loader both call it; an empty
