@@ -1,5 +1,6 @@
 // Robustness tests: asset copying must never overwrite existing files.
 #include <eg/engine/AssetCopy.hpp>
+#include <eg/engine/AtomicFile.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 
 #include <cstdlib>
@@ -193,6 +194,50 @@ void TestWriteKeepExisting()
     Check(clash->filename() == eg::Utf8Path("n 2.bin"), "an identical numbered write is reused");
 }
 
+void TestDurableWriteKeepsBackup()
+{
+    TempDir root("durable");
+    const std::filesystem::path target = root.path / "nested" / "deep" / "project.egproj";
+    std::filesystem::path backup = target;
+    backup += ".bak";
+    std::filesystem::path temporary = target;
+    temporary += ".tmp";
+    std::filesystem::path backupTemporary = target;
+    backupTemporary += ".bak.tmp";
+
+    std::string error;
+    Check(eg::WriteFileDurably(target, "first-document", true, &error),
+          "the first durable write succeeds: " + error);
+    Check(ReadFile(target) == "first-document", "the first durable write lands");
+    Check(!std::filesystem::exists(backup), "the first write creates no backup");
+    Check(!std::filesystem::exists(temporary) && !std::filesystem::exists(backupTemporary),
+          "no temporary files remain after the first write");
+
+    Check(eg::WriteFileDurably(target, "second-document", true, &error),
+          "the second durable write succeeds: " + error);
+    Check(ReadFile(target) == "second-document", "the second durable write replaces the target");
+    Check(std::filesystem::exists(backup), "the second write creates the backup");
+    Check(ReadFile(backup) == "first-document", "the backup holds the first document");
+    Check(!std::filesystem::exists(temporary) && !std::filesystem::exists(backupTemporary),
+          "no temporary files remain after the second write");
+
+    WriteFile(target, "corrupt{{{");
+    Check(eg::WriteFileDurably(target, "third-document", false, &error),
+          "writing over a corrupt file succeeds: " + error);
+    Check(ReadFile(target) == "third-document", "the corrupt file was replaced");
+    Check(ReadFile(backup) == "first-document",
+          "a write without backup leaves the good .bak unchanged");
+    Check(!std::filesystem::exists(temporary) && !std::filesystem::exists(backupTemporary),
+          "no temporary files remain after the third write");
+
+    const std::filesystem::path fresh = root.path / "fresh.txt";
+    std::filesystem::path freshBackup = fresh;
+    freshBackup += ".bak";
+    Check(eg::WriteFileDurably(fresh, "fresh", false, &error),
+          "a fresh write without backup succeeds");
+    Check(!std::filesystem::exists(freshBackup), "keepBackup=false never creates a backup");
+}
+
 } // namespace
 
 int main()
@@ -203,6 +248,7 @@ int main()
     TestMissingSourceFails();
     TestNonAsciiName();
     TestWriteKeepExisting();
+    TestDurableWriteKeepsBackup();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }
