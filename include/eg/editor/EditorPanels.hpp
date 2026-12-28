@@ -1,5 +1,6 @@
 #pragma once
 
+#include <eg/engine/DirtyCheckPolicy.hpp>
 #include <eg/engine/EditorSettings.hpp>
 #include <eg/engine/EventRuntime.hpp>
 #include <eg/engine/Project.hpp>
@@ -283,8 +284,10 @@ private:
     bool m_dirtyCacheValid = false;
     bool m_dirtyCacheResult = false;
     std::uint64_t m_dirtyCacheStructureRevision = 0;
-    std::size_t m_dirtyCacheHistoryCursor = 0;
-    std::size_t m_dirtyCacheHistoryCount = 0;
+    std::uint64_t m_dirtyCacheHistoryGeneration = 0;
+    DirtyCheckPolicy m_dirtyCheckPolicy;
+    std::vector<bool> m_prevKeysDown;
+    bool m_itemWasActive = false;
     bool m_hasSavedScene = true; // Baseline: the empty startup scene.
     std::optional<FileDialogResult> m_projectDialogResult;
     std::optional<PendingProjectSwitch> m_pendingSwitch;

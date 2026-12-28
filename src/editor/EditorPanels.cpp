@@ -417,6 +417,8 @@ void EditorPanels::ProcessPendingActions(const std::uintptr_t ownerWindow, Scene
 {
     m_ownerWindow = ownerWindow;
     ProcessOnePendingAction(ownerWindow);
+    if (m_projectDialogResult.has_value() || !m_fileDialogResults.empty())
+        m_dirtyCacheValid = false;
     ApplyMaterialDialogResults(scene);
     // An image picked for the event picker goes to the next Events draw.
     while (!m_fileDialogResults.empty() &&
@@ -831,17 +833,29 @@ bool EditorPanels::IsSceneDirty(const Scene& scene)
 {
     if (!m_hasSavedScene)
         return false;
-    // Serializing two scenes every frame is wasteful. Recheck only when the
-    // user interacted, the object list changed shape, or the history moved;
-    // otherwise reuse the cached answer. Any scene edit needs one of those.
+    // Serializing two scenes every frame is wasteful (it dominates frame
+    // time on large scenes while the mouse merely moves). Recheck only
+    // after real input - mouse releases, key edges, a widget deactivating -
+    // which the policy defers by one frame because widgets apply their
+    // edits later in this frame, or after structure/history changes.
     const ImGuiIO& io = ImGui::GetIO();
-    const bool interacted = io.MouseDelta.x != 0.0F || io.MouseDelta.y != 0.0F ||
-        io.MouseDown[0] || io.MouseDown[1] || io.MouseWheel != 0.0F ||
-        ImGui::IsAnyItemActive();
+    bool inputEvent = false;
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button)
+        inputEvent = inputEvent || io.MouseReleased[button];
+    if (m_prevKeysDown.size() != static_cast<std::size_t>(ImGuiKey_COUNT))
+        m_prevKeysDown.assign(static_cast<std::size_t>(ImGuiKey_COUNT), false);
+    for (int key = 0; key < ImGuiKey_COUNT; ++key) {
+        const std::size_t index = static_cast<std::size_t>(key);
+        const bool downNow = io.KeysDown[key];
+        inputEvent = inputEvent || (downNow != static_cast<bool>(m_prevKeysDown[index]));
+        m_prevKeysDown[index] = downNow;
+    }
+    const bool itemActiveNow = ImGui::IsAnyItemActive();
+    inputEvent = inputEvent || (m_itemWasActive && !itemActiveNow);
+    m_itemWasActive = itemActiveNow;
     const bool stateChanged = scene.StructureRevision() != m_dirtyCacheStructureRevision ||
-        m_history.Cursor() != m_dirtyCacheHistoryCursor ||
-        m_history.Size() != m_dirtyCacheHistoryCount;
-    if (!m_dirtyCacheValid || interacted || stateChanged) {
+        m_history.Generation() != m_dirtyCacheHistoryGeneration;
+    if (m_dirtyCheckPolicy.Update(inputEvent, stateChanged, m_dirtyCacheValid)) {
         if (m_savedSceneText.empty() && !SerializeScene(m_savedScene, m_savedSceneText))
             return true;
         std::string current;
@@ -850,8 +864,7 @@ bool EditorPanels::IsSceneDirty(const Scene& scene)
         m_dirtyCacheResult = current != m_savedSceneText;
         m_dirtyCacheValid = true;
         m_dirtyCacheStructureRevision = scene.StructureRevision();
-        m_dirtyCacheHistoryCursor = m_history.Cursor();
-        m_dirtyCacheHistoryCount = m_history.Size();
+        m_dirtyCacheHistoryGeneration = m_history.Generation();
     }
     return m_dirtyCacheResult;
 }
@@ -896,6 +909,7 @@ bool EditorPanels::SaveCurrentSceneAndProject(Scene& scene)
 
 void EditorPanels::RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene)
 {
+    m_dirtyCacheValid = false;
     m_pendingSwitch = std::move(pending);
     m_switchDecision = IsSceneDirty(scene) ? SwitchDecision::Pending : SwitchDecision::Discard;
     m_unsavedPromptRequested = false;
@@ -1381,6 +1395,7 @@ void EditorPanels::PerformSaveAs(const std::filesystem::path& folder, Scene& sce
                                  eg::render::IRenderer& renderer,
                                  const std::uintptr_t ownerWindow)
 {
+    m_dirtyCacheValid = false;
     (void)renderer; // Relative references stay identical in the copy; caches remain valid.
     if (!m_hasProject) {
         // Nothing to copy yet: the first save asks for the project file.

@@ -1,6 +1,7 @@
 // Robustness tests: asset copying must never overwrite existing files.
 #include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/AtomicFile.hpp>
+#include <eg/engine/DirtyCheckPolicy.hpp>
 #include <eg/engine/Recovery.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
@@ -441,6 +442,22 @@ void TestRecoveryFiles()
           "the non-ASCII recovery round-trips the scene");
 }
 
+void TestDirtyCheckPolicy()
+{
+    eg::DirtyCheckPolicy policy;
+    // Movement only (no input event, no state change): never checks.
+    for (int attempt = 0; attempt < 5; ++attempt)
+        Check(!policy.Update(false, false, true),
+              "movement alone never triggers a dirty check");
+    // An input event schedules exactly one check on the next call.
+    Check(!policy.Update(true, false, true), "an input event defers its check by one frame");
+    Check(policy.Update(false, false, true), "the deferred check runs on the next call");
+    Check(!policy.Update(false, false, true), "the deferred check runs exactly once");
+    // State changes and an invalid cache check immediately.
+    Check(policy.Update(false, true, true), "a state change checks immediately");
+    Check(policy.Update(false, false, false), "an invalid cache checks immediately");
+}
+
 } // namespace
 
 int main()
@@ -454,6 +471,7 @@ int main()
     TestDurableWriteKeepsBackup();
     TestProjectRecovery();
     TestRecoveryFiles();
+    TestDirtyCheckPolicy();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }

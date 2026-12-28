@@ -134,6 +134,7 @@ void EditorHistory::PushObjectEdit(SceneObject before, SceneObject after)
     if (m_commands.size() > m_capacity)
         m_commands.erase(m_commands.begin());
     m_cursor = m_commands.size();
+    ++m_generation;
 }
 
 void EditorHistory::PushSceneSnapshot(SceneSnapshot before, SceneSnapshot after)
@@ -145,6 +146,7 @@ void EditorHistory::PushSceneSnapshot(SceneSnapshot before, SceneSnapshot after)
     if (m_commands.size() > m_capacity)
         m_commands.erase(m_commands.begin());
     m_cursor = m_commands.size();
+    ++m_generation;
 }
 
 void EditorHistory::Push(std::vector<TransformState> before, std::vector<TransformState> after)
@@ -157,6 +159,7 @@ void EditorHistory::Push(std::vector<TransformState> before, std::vector<Transfo
     if (m_commands.size() > m_capacity)
         m_commands.erase(m_commands.begin());
     m_cursor = m_commands.size();
+    ++m_generation;
 }
 
 void EditorHistory::PushEventSheetEdit(EventSheet before, EventSheet after)
@@ -169,12 +172,14 @@ void EditorHistory::PushEventSheetEdit(EventSheet before, EventSheet after)
     if (m_commands.size() > m_capacity)
         m_commands.erase(m_commands.begin());
     m_cursor = m_commands.size();
+    ++m_generation;
 }
 
 void EditorHistory::Clear()
 {
     m_commands.clear();
     m_cursor = 0;
+    ++m_generation;
 }
 
 bool EditorHistory::Undo(Scene& scene)
@@ -182,6 +187,7 @@ bool EditorHistory::Undo(Scene& scene)
     if (m_cursor == 0)
         return false;
     m_commands[--m_cursor]->Undo(scene);
+    ++m_generation;
     return true;
 }
 
@@ -190,6 +196,7 @@ bool EditorHistory::Redo(Scene& scene)
     if (m_cursor >= m_commands.size())
         return false;
     m_commands[m_cursor++]->Redo(scene);
+    ++m_generation;
     return true;
 }
 

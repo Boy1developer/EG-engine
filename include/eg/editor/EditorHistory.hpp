@@ -69,11 +69,13 @@ public:
     // Cheap state identifiers for caches that must notice history changes.
     std::size_t Cursor() const { return m_cursor; }
     std::size_t Size() const { return m_commands.size(); }
+    std::uint64_t Generation() const { return m_generation; }
 
 private:
     std::vector<std::unique_ptr<EditorCommand>> m_commands;
     std::size_t m_cursor = 0;
     std::size_t m_capacity;
+    std::uint64_t m_generation = 0;
 };
 
 } // namespace eg::editor
