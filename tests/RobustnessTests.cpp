@@ -1,0 +1,208 @@
+// Robustness tests: asset copying must never overwrite existing files.
+#include <eg/engine/AssetCopy.hpp>
+#include <eg/engine/ProjectPaths.hpp>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <string_view>
+
+namespace {
+
+void Check(const bool condition, const std::string_view message)
+{
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+// A fresh temporary folder per test, removed when the scope ends.
+struct TempDir {
+    std::filesystem::path path;
+
+    explicit TempDir(const std::string_view name)
+    {
+        static int counter = 0;
+        std::error_code error;
+        path = std::filesystem::temp_directory_path(error) /
+               ("eg_engine_robustness_" + std::to_string(counter++) + "_" + std::string(name));
+        Check(!error, "test setup: no temporary directory");
+        std::filesystem::remove_all(path, error);
+        std::filesystem::create_directories(path, error);
+        Check(!error, "test setup: could not create the temporary directory");
+    }
+
+    ~TempDir()
+    {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+void WriteFile(const std::filesystem::path& path, const std::string& contents)
+{
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    Check(static_cast<bool>(output), "test setup: could not create a file");
+    output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    Check(static_cast<bool>(output), "test setup: could not write a file");
+}
+
+std::string ReadFile(const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    Check(static_cast<bool>(input), "test: could not read a file back");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+std::size_t CountEntries(const std::filesystem::path& directory)
+{
+    std::size_t count = 0;
+    for (std::filesystem::directory_iterator it(directory);
+         it != std::filesystem::directory_iterator(); ++it)
+        ++count;
+    return count;
+}
+
+void TestTwoDifferentSourcesKeepBoth()
+{
+    TempDir root("two-sources");
+    const std::filesystem::path destination = root.path / "dest";
+    WriteFile(root.path / "one" / "texture.png", "first-bytes!");
+    WriteFile(root.path / "two" / "texture.png", "second-bytes-longer");
+
+    std::string error;
+    const auto first = eg::CopyAssetKeepExisting(root.path / "one" / "texture.png", destination, &error);
+    Check(first.has_value(), "the first import copies");
+    Check(first->filename() == eg::Utf8Path("texture.png"), "the first import keeps the plain name");
+    Check(ReadFile(*first) == "first-bytes!", "the first import has its own bytes");
+
+    const auto second = eg::CopyAssetKeepExisting(root.path / "two" / "texture.png", destination, &error);
+    Check(second.has_value(), "the second import copies");
+    Check(second->filename() == eg::Utf8Path("texture 2.png"),
+          "the second import takes the numbered name");
+    Check(ReadFile(*second) == "second-bytes-longer", "the second import has its own bytes");
+    Check(ReadFile(*first) == "first-bytes!", "the first file is unchanged by the second import");
+}
+
+void TestIdenticalBytesAreReused()
+{
+    TempDir root("identical");
+    const std::filesystem::path destination = root.path / "dest";
+    WriteFile(root.path / "src" / "data.bin", "same-bytes");
+
+    std::string error;
+    const auto first = eg::CopyAssetKeepExisting(root.path / "src" / "data.bin", destination, &error);
+    const auto second = eg::CopyAssetKeepExisting(root.path / "src" / "data.bin", destination, &error);
+    Check(first.has_value() && second.has_value(), "identical imports copy");
+    Check(*first == *second, "identical bytes reuse the same file");
+    Check(CountEntries(destination) == 1, "identical bytes create only one file");
+
+    WriteFile(destination / "clash.bin", "different");
+    WriteFile(destination / "clash 2.bin", "wanted");
+    WriteFile(root.path / "src2" / "clash.bin", "wanted");
+    const auto clash = eg::CopyAssetKeepExisting(root.path / "src2" / "clash.bin", destination, &error);
+    Check(clash.has_value(), "the clash import copies");
+    Check(clash->filename() == eg::Utf8Path("clash 2.bin"),
+          "an identical numbered file is reused");
+}
+
+void TestSourceAlreadyAtDestination()
+{
+    TempDir root("at-destination");
+    const std::filesystem::path destination = root.path / "dest";
+    const std::filesystem::path placed = destination / "texture.png";
+    WriteFile(placed, "already here");
+
+    std::string error;
+    const auto result = eg::CopyAssetKeepExisting(placed, destination, &error);
+    Check(result.has_value(), "copying onto itself succeeds");
+    Check(*result == placed, "copying onto itself returns the same path");
+    Check(ReadFile(placed) == "already here", "the placed file is unchanged");
+    Check(CountEntries(destination) == 1, "no extra file is created");
+}
+
+void TestMissingSourceFails()
+{
+    TempDir root("missing");
+    std::string error;
+    const auto result =
+        eg::CopyAssetKeepExisting(root.path / "nope.png", root.path / "dest", &error);
+    Check(!result.has_value(), "a missing source returns no path");
+    Check(!error.empty(), "a missing source reports an error");
+}
+
+void TestNonAsciiName()
+{
+    TempDir root("non-ascii");
+    const std::filesystem::path destination = root.path / "dest";
+    // "t\xC3\xA9xture-\xD8\xB5\xD9\x88\xD8\xB1\xD8\xA9.png" in UTF-8 bytes.
+    const std::string name = "t\xC3\xA9xture-\xD8\xB5\xD9\x88\xD8\xB1\xD8\xA9.png";
+    WriteFile(root.path / "a" / eg::Utf8Path(name), "alpha");
+    WriteFile(root.path / "b" / eg::Utf8Path(name), "beta");
+
+    std::string error;
+    const auto first = eg::CopyAssetKeepExisting(root.path / "a" / eg::Utf8Path(name), destination, &error);
+    Check(first.has_value(), "the non-ASCII import copies");
+    Check(eg::PathToUtf8(first->filename()) == name, "the non-ASCII name survives the copy");
+
+    const auto second = eg::CopyAssetKeepExisting(root.path / "b" / eg::Utf8Path(name), destination, &error);
+    Check(second.has_value(), "the second non-ASCII import copies");
+    const std::string numbered = name.substr(0, name.size() - 4) + " 2.png";
+    Check(eg::PathToUtf8(second->filename()) == numbered,
+          "the numbered non-ASCII name is built correctly");
+    Check(ReadFile(*first) == "alpha", "the first non-ASCII file is unchanged");
+    Check(ReadFile(*second) == "beta", "the second non-ASCII file has its own bytes");
+}
+
+void TestWriteKeepExisting()
+{
+    TempDir root("write");
+    const std::filesystem::path destination = root.path / "dest";
+    const std::string first = "embedded-bytes";
+    const std::string other = "other-bytes!!";
+
+    std::string error;
+    const auto written = eg::WriteAssetKeepExisting(first.data(), first.size(), destination,
+                                                    eg::Utf8Path("embedded.png"), &error);
+    Check(written.has_value(), "the embedded write succeeds");
+    Check(ReadFile(*written) == first, "the embedded write has its bytes");
+
+    const auto rewritten = eg::WriteAssetKeepExisting(first.data(), first.size(), destination,
+                                                      eg::Utf8Path("embedded.png"), &error);
+    Check(rewritten.has_value() && *rewritten == *written, "identical bytes reuse the written file");
+
+    const auto numbered = eg::WriteAssetKeepExisting(other.data(), other.size(), destination,
+                                                     eg::Utf8Path("embedded.png"), &error);
+    Check(numbered.has_value(), "different bytes write a second file");
+    Check(numbered->filename() == eg::Utf8Path("embedded 2.png"), "the second write is numbered");
+    Check(ReadFile(*written) == first, "the first written file is unchanged");
+
+    const std::filesystem::path clashDest = root.path / "clash";
+    WriteFile(clashDest / "n.bin", "old");
+    WriteFile(clashDest / "n 2.bin", "wanted-bytes");
+    const std::string wanted = "wanted-bytes";
+    const auto clash = eg::WriteAssetKeepExisting(wanted.data(), wanted.size(), clashDest,
+                                                  eg::Utf8Path("n.bin"), &error);
+    Check(clash.has_value(), "the clash write succeeds");
+    Check(clash->filename() == eg::Utf8Path("n 2.bin"), "an identical numbered write is reused");
+}
+
+} // namespace
+
+int main()
+{
+    TestTwoDifferentSourcesKeepBoth();
+    TestIdenticalBytesAreReused();
+    TestSourceAlreadyAtDestination();
+    TestMissingSourceFails();
+    TestNonAsciiName();
+    TestWriteKeepExisting();
+    std::cout << "Robustness tests passed\n";
+    return EXIT_SUCCESS;
+}

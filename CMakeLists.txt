@@ -94,6 +94,7 @@ add_library(eg_engine_core
     src/engine/SceneRuntime.cpp
     src/engine/SceneReferences.cpp
     src/engine/AssetPreloader.cpp
+    src/engine/AssetCopy.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -186,6 +187,14 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_event_hierarchy_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_event_hierarchy_tests)
     add_test(NAME eg_engine_event_hierarchy_tests COMMAND eg_engine_event_hierarchy_tests)
+
+    add_executable(eg_engine_robustness_tests
+        tests/RobustnessTests.cpp
+    )
+    target_link_libraries(eg_engine_robustness_tests PRIVATE eg_engine_core)
+    target_include_directories(eg_engine_robustness_tests PRIVATE include)
+    eg_engine_enable_strict_warnings(eg_engine_robustness_tests)
+    add_test(NAME eg_engine_robustness_tests COMMAND eg_engine_robustness_tests)
 endif()
 
 include(FetchContent)

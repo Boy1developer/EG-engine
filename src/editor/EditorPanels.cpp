@@ -7,6 +7,7 @@
 #include <eg/editor/EventInputMap.hpp>
 #include <eg/editor/NativeFileDialog.hpp>
 #include <eg/editor/StartupDiagnostics.hpp>
+#include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/ProjectCopy.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
@@ -161,17 +162,11 @@ bool CopyTextureIntoProject(const std::filesystem::path& source,
                             const eg::Project& project, std::string& storedPath)
 {
     const std::filesystem::path texturesDir = project.rootPath / "assets" / "textures";
-    std::error_code error;
-    std::filesystem::create_directories(texturesDir, error);
-    if (error)
-        return false;
-    const std::filesystem::path destination = texturesDir / source.filename();
-    std::filesystem::copy_file(source, destination,
-                               std::filesystem::copy_options::overwrite_existing, error);
-    if (error)
+    const auto destination = eg::CopyAssetKeepExisting(source, texturesDir, nullptr);
+    if (!destination)
         return false;
     storedPath = PathToUtf8(std::filesystem::path("assets") / "textures" /
-                            destination.filename());
+                            destination->filename());
     return true;
 }
 
@@ -204,52 +199,54 @@ bool CopyModelAssetsForImport(const ModelImportDialog& dialog,
         if (error != nullptr) *error = "Could not create the models folder: " + copyError.message();
         return false;
     }
-    std::filesystem::copy_file(sourcePath, modelsDir / sourcePath.filename(),
-                               std::filesystem::copy_options::overwrite_existing, copyError);
-    if (copyError) {
-        if (error != nullptr) *error = "Could not copy the model file: " + copyError.message();
+    std::string modelCopyError;
+    const auto copiedModel = eg::CopyAssetKeepExisting(sourcePath, modelsDir, &modelCopyError);
+    if (!copiedModel) {
+        if (error != nullptr) *error = "Could not copy the model file: " + modelCopyError;
         return false;
     }
     relativeModelPath = PathToUtf8(std::filesystem::path("assets") / "models" /
-                                   sourcePath.filename());
+                                   copiedModel->filename());
 
     const auto copyTexture = [&dialog, &texturesDir](std::string& field,
                                                     const Material& slot) {
         if (field.empty()) return false;
         const std::string leaf = LeafName(field);
         if (leaf.empty()) return false;
-        const std::filesystem::path destination = texturesDir / Utf8Path(leaf);
-        std::error_code textureError;
-        bool copied = false;
         std::filesystem::path source = Utf8Path(field);
+        std::error_code textureError;
         if (source.is_relative() && !slot.sourceFile.empty()) {
             const std::filesystem::path besideMaterial =
                 Utf8Path(slot.sourceFile).parent_path() / source;
             if (std::filesystem::is_regular_file(besideMaterial, textureError))
                 source = besideMaterial;
         }
+        std::filesystem::path written;
+        bool copied = false;
         if (std::filesystem::is_regular_file(source, textureError)) {
-            std::filesystem::create_directories(texturesDir, textureError);
-            std::filesystem::copy_file(source, destination,
-                                       std::filesystem::copy_options::overwrite_existing,
-                                       textureError);
-            copied = !textureError;
+            std::string copyError;
+            if (const auto destination =
+                    eg::CopyAssetKeepExisting(source, texturesDir, &copyError)) {
+                written = *destination;
+                copied = true;
+            }
         }
         if (!copied) {
             for (const EmbeddedTexture& embedded : dialog.Data().embeddedTextures) {
                 if (embedded.name != field) continue;
-                std::error_code directoryError;
-                std::filesystem::create_directories(texturesDir, directoryError);
-                std::ofstream output(destination, std::ios::binary | std::ios::trunc);
-                output.write(reinterpret_cast<const char*>(embedded.contents.data()),
-                             static_cast<std::streamsize>(embedded.contents.size()));
-                copied = static_cast<bool>(output);
+                std::string writeError;
+                if (const auto destination = eg::WriteAssetKeepExisting(
+                        embedded.contents.data(), embedded.contents.size(), texturesDir,
+                        Utf8Path(leaf), &writeError)) {
+                    written = *destination;
+                    copied = true;
+                }
                 break;
             }
         }
         if (copied)
             field = PathToUtf8(std::filesystem::path("assets") / "models" / "textures" /
-                               Utf8Path(leaf));
+                               written.filename());
         return copied;
     };
     for (Material& slot : slots) {
