@@ -80,4 +80,14 @@ void EditorApp::ProcessPendingActions(const std::uintptr_t ownerWindow,
     m_panels.ProcessPendingActions(ownerWindow, m_scene, renderer);
 }
 
+void EditorApp::RequestClose()
+{
+    m_panels.RequestClose(m_scene);
+}
+
+bool EditorApp::CloseApproved() const
+{
+    return m_panels.CloseApproved();
+}
+
 } // namespace eg::editor

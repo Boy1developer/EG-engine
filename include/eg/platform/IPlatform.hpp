@@ -72,6 +72,12 @@ public:
 
     virtual bool ShouldClose() const = 0;
     virtual void RequestClose() = 0;
+    // Clears a pending OS close request so the editor can ask about unsaved
+    // changes first. No-ops by default; hosts that intercept the close
+    // themselves (Win32 WM_CLOSE) never call this.
+    virtual void CancelClose() {}
+    // Un-minimizes the window so an unsaved-changes prompt is visible.
+    virtual void RestoreWindow() {}
 
     // Resizes the native window (the swap chain follows through the host).
     virtual void SetWindowSize(std::uint32_t width, std::uint32_t height) = 0;

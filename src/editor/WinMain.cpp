@@ -20,6 +20,7 @@ eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::CursorMode g_cursorMode = eg::CursorMode::Normal;
 bool g_windowFocused = true;
 bool g_windowMinimized = false;
+bool g_closeRequested = false;
 bool g_rawInputRegistered = false;
 POINT g_lockPoint{};
 std::int32_t g_rawDx = 0;
@@ -332,6 +333,11 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         if ((wParam & 0xfff0U) == SC_KEYMENU)
             return 0;
         break;
+    case WM_CLOSE:
+        // The editor decides through the unsaved-changes prompt; the loop
+        // stops only once the close is approved.
+        g_closeRequested = true;
+        return 0;
     case WM_DESTROY:
         // Never rely on the OS to release the clip after a crash; the normal
         // path releases here and again at shutdown.
@@ -439,6 +445,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         }
         if (!running)
             break;
+        if (g_closeRequested) {
+            g_closeRequested = false;
+            if (g_windowMinimized)
+                ShowWindow(window, SW_RESTORE);
+            app.RequestClose();
+        }
         if (g_windowMinimized) {
             WaitMessage();
             continue;
@@ -468,6 +480,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         ApplyCursorMode(window, g_windowFocused ? app.Panels().WantedCursorMode()
                                                 : eg::CursorMode::Normal);
         app.EndFrame(renderer, nullptr);
+        if (app.CloseApproved())
+            running = false;
     }
 
     g_renderer = nullptr;

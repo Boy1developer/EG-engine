@@ -127,7 +127,7 @@ private:
     // A validated project/scene switch waiting for the unsaved-changes
     // decision (or ready to finalize on the next processed frame).
     struct PendingProjectSwitch {
-        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject };
+        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject, Quit };
         Kind kind = Kind::OpenProject;
         eg::Project project{};
         Scene scene{};
@@ -146,6 +146,10 @@ private:
     bool SaveCurrentSceneAndProject(Scene& scene);
     void NoteSceneSaved(const Scene& scene);
     void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
+    // Stages a Quit switch (ignored while another switch is pending) so the
+    // unsaved-changes prompt decides whether the window may close.
+    void RequestClose(const Scene& scene);
+    bool CloseApproved() const;
     void FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
                         eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
     void ApplyProjectSwitch(eg::Project project, Scene&& loadedScene,
@@ -277,6 +281,7 @@ private:
     std::optional<FileDialogResult> m_projectDialogResult;
     std::optional<PendingProjectSwitch> m_pendingSwitch;
     SwitchDecision m_switchDecision = SwitchDecision::Pending;
+    bool m_closeApproved = false;
     bool m_unsavedPromptRequested = false;
     bool m_unsavedPromptShown = false;
     bool m_saveDialogForSwitch = false;

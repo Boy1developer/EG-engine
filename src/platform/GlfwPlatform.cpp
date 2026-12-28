@@ -106,6 +106,18 @@ public:
             glfwSetWindowShouldClose(m_window, GLFW_TRUE);
     }
 
+    void CancelClose() override
+    {
+        if (m_window != nullptr)
+            glfwSetWindowShouldClose(m_window, GLFW_FALSE);
+    }
+
+    void RestoreWindow() override
+    {
+        if (m_window != nullptr)
+            glfwRestoreWindow(m_window);
+    }
+
     void SetWindowSize(const std::uint32_t width, const std::uint32_t height) override
     {
         if (m_window != nullptr)

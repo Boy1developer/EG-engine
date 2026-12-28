@@ -668,7 +668,7 @@ void EditorPanels::ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& ren
     m_unsavedPromptShown = false;
     if (decision == SwitchDecision::Cancel) {
         m_pendingSwitch.reset();
-        SetStatus("Switch cancelled");
+        SetStatus("Cancelled");
         return;
     }
     if (decision == SwitchDecision::Save) {
@@ -740,10 +740,10 @@ bool EditorPanels::IsSceneDirty(const Scene& scene)
         m_history.Size() != m_dirtyCacheHistoryCount;
     if (!m_dirtyCacheValid || interacted || stateChanged) {
         if (m_savedSceneText.empty() && !SerializeScene(m_savedScene, m_savedSceneText))
-            return false;
+            return true;
         std::string current;
         if (!SerializeScene(scene, current))
-            return false;
+            return true;
         m_dirtyCacheResult = current != m_savedSceneText;
         m_dirtyCacheValid = true;
         m_dirtyCacheStructureRevision = scene.StructureRevision();
@@ -796,6 +796,20 @@ void EditorPanels::RequestSwitch(PendingProjectSwitch&& pending, const Scene& sc
     m_switchDecision = IsSceneDirty(scene) ? SwitchDecision::Pending : SwitchDecision::Discard;
     m_unsavedPromptRequested = false;
     m_unsavedPromptShown = false;
+}
+
+void EditorPanels::RequestClose(const Scene& scene)
+{
+    if (m_pendingSwitch.has_value())
+        return;
+    PendingProjectSwitch pending;
+    pending.kind = PendingProjectSwitch::Kind::Quit;
+    RequestSwitch(std::move(pending), scene);
+}
+
+bool EditorPanels::CloseApproved() const
+{
+    return m_closeApproved;
 }
 
 void EditorPanels::StageOpenProject(const std::filesystem::path& manifestPath, const Scene& scene)
@@ -937,6 +951,9 @@ void EditorPanels::FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
                            std::nullopt);
         break;
     }
+    case PendingProjectSwitch::Kind::Quit:
+        m_closeApproved = true;
+        break;
     }
 }
 

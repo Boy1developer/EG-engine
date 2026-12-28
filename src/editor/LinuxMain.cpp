@@ -178,9 +178,16 @@ int main(const int argc, char** argv)
     int frames = 0;
     float contentScale = 0.0F;
     std::string windowTitle;
-    while (running && !platform->ShouldClose()) {
+    while (running) {
         platform->PumpEvents();
         const eg::platform::PlatformEvents& events = platform->Events();
+        if (platform->ShouldClose()) {
+            // The editor asks about unsaved changes before closing.
+            platform->CancelClose();
+            if (events.minimized)
+                platform->RestoreWindow();
+            app.RequestClose();
+        }
         if (events.minimized) {
             if (options.smokeFrames > 0 && ++frames >= options.smokeFrames)
                 running = false;
@@ -218,6 +225,8 @@ int main(const int argc, char** argv)
             platform->SetWindowTitle(windowTitle);
         }
         if (options.smokeFrames > 0 && ++frames >= options.smokeFrames)
+            running = false;
+        if (app.CloseApproved())
             running = false;
     }
 
