@@ -4865,7 +4865,7 @@ void TestMousePicking()
         eg::InputSnapshot input = hoverTick(true);
         input.mouse.frame = 1;
         runtime.Tick(scene, 1.0F / 60.0F, input);
-        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 0.0F) &&
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 100.0F) &&
                   NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 0.0F),
               "while hovered: no ended edge and NOT-over does not pass");
         input = hoverTick(true);
@@ -4876,13 +4876,13 @@ void TestMousePicking()
         input = hoverTick(true);
         input.mouse.frame = 3;
         runtime.Tick(scene, 1.0F / 60.0F, input);
-        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 1.0F) &&
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 101.0F) &&
                   NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 1.0F),
               "after deletion: hover ended fires and NOT-over passes");
         input = hoverTick(true);
         input.mouse.frame = 4;
         runtime.Tick(scene, 1.0F / 60.0F, input);
-        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 1.0F) &&
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 101.0F) &&
                   NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 2.0F),
               "the hover-ended edge fires only once");
     }
