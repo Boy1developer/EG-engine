@@ -72,6 +72,10 @@ public:
     void QueueFileDialog(FileDialogPurpose purpose);
     void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene,
                                eg::render::IRenderer& renderer);
+    // Stages a Quit switch (ignored while another switch is pending) so the
+    // unsaved-changes prompt decides whether the window may close.
+    void RequestClose(const Scene& scene);
+    bool CloseApproved() const;
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
@@ -146,10 +150,6 @@ private:
     bool SaveCurrentSceneAndProject(Scene& scene);
     void NoteSceneSaved(const Scene& scene);
     void RequestSwitch(PendingProjectSwitch&& pending, const Scene& scene);
-    // Stages a Quit switch (ignored while another switch is pending) so the
-    // unsaved-changes prompt decides whether the window may close.
-    void RequestClose(const Scene& scene);
-    bool CloseApproved() const;
     void FinalizeSwitch(PendingProjectSwitch&& pending, Scene& scene,
                         eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
     void ApplyProjectSwitch(eg::Project project, Scene&& loadedScene,
