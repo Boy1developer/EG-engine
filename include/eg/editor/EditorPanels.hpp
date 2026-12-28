@@ -161,7 +161,7 @@ private:
                                 eg::render::IRenderer& renderer, std::uintptr_t ownerWindow);
     void SaveProjectStructure();
     void DrawSceneSwitcher(Scene& scene);
-    void DrawSceneRenamePopup();
+    void DrawSceneRenamePopup(Scene& scene);
     std::string CurrentSceneName() const;
     std::string NextSceneName() const;
     void SetProjectIniPath();

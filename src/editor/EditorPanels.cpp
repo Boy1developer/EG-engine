@@ -10,6 +10,7 @@
 #include <eg/engine/ProjectCopy.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/SceneReferences.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/assets/ImageData.hpp>
 #include <eg/engine/assets/MaterialSerializer.hpp>
@@ -1158,7 +1159,7 @@ void EditorPanels::DrawSceneSwitcher(Scene& scene)
     ImGui::EndDisabled();
 }
 
-void EditorPanels::DrawSceneRenamePopup()
+void EditorPanels::DrawSceneRenamePopup(Scene& scene)
 {
     if (m_renameSceneRequested) {
         ImGui::OpenPopup("Rename Scene");
@@ -1190,8 +1191,56 @@ void EditorPanels::DrawSceneRenamePopup()
     ImGui::BeginDisabled(!valid);
     if (ImGui::Button("Rename")) {
         if (m_hasProject && m_renameSceneIndex < m_project.scenes.size()) {
-            m_project.scenes[m_renameSceneIndex].name = candidate;
-            SaveProjectStructure();
+            const std::string oldName = m_project.scenes[m_renameSceneIndex].name;
+            if (candidate != oldName) {
+                // All or nothing: rewrite every document first, and only
+                // commit (documents, name, live sheets) when all read back.
+                std::vector<std::pair<std::size_t, std::string>> rewritten;
+                std::size_t changed = 0;
+                std::string error;
+                bool ok = true;
+                for (std::size_t index = 0; index < m_project.scenes.size() && ok; ++index) {
+                    eg::Scene documentScene;
+                    std::string readError;
+                    if (!eg::DeserializeScene(m_project.scenes[index].document, documentScene,
+                                              &readError)) {
+                        ok = false;
+                        error = readError;
+                        break;
+                    }
+                    const std::size_t fields =
+                        eg::RenameSceneReferences(documentScene.Events(), oldName, candidate);
+                    if (fields > 0) {
+                        std::string document;
+                        std::string writeError;
+                        if (!eg::SerializeScene(documentScene, document, &writeError)) {
+                            ok = false;
+                            error = writeError;
+                            break;
+                        }
+                        rewritten.emplace_back(index, std::move(document));
+                        changed += fields;
+                    }
+                }
+                if (!ok) {
+                    SetStatus("Rename failed: a scene document could not be processed (" +
+                              error + "). Nothing was renamed.");
+                } else {
+                    for (const auto& entry : rewritten)
+                        m_project.scenes[entry.first].document = entry.second;
+                    m_project.scenes[m_renameSceneIndex].name = candidate;
+                    changed += eg::RenameSceneReferences(scene.Events(), oldName, candidate);
+                    changed +=
+                        eg::RenameSceneReferences(m_savedScene.Events(), oldName, candidate);
+                    if (changed > 0) {
+                        // Undo must not bring the old name back.
+                        m_savedSceneText.clear();
+                        m_dirtyCacheValid = false;
+                        m_history.Clear();
+                    }
+                    SaveProjectStructure();
+                }
+            }
         }
         ImGui::CloseCurrentPopup();
     }
@@ -1975,7 +2024,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
         m_selectedObjectId = 0;
         m_selectedObjectIds.clear();
     }
-    DrawSceneRenamePopup();
+    DrawSceneRenamePopup(scene);
     DrawAddLightPopup(scene);
 }
 

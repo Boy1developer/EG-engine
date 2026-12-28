@@ -15,6 +15,7 @@
 #include <eg/engine/RayMath.hpp>
 #include <eg/engine/RuntimeSession.hpp>
 #include <eg/engine/Scene.hpp>
+#include <eg/engine/SceneReferences.hpp>
 #include <eg/engine/SceneRuntime.hpp>
 #include <eg/engine/SceneSerializer.hpp>
 #include <eg/engine/StringExpression.hpp>
@@ -3133,6 +3134,126 @@ void TestSceneStack()
                   roundTripped.actions[1].kind == eg::ActionKind::PauseSceneAndStart &&
                   roundTripped.actions[2].kind == eg::ActionKind::ReturnToPreviousScene,
               "every scene switch row survives the document round trip");
+    }
+}
+
+void TestSceneRenameReferences()
+{
+    const auto addCondition = [](eg::Scene& scene, const std::uint64_t eventId,
+                                 const eg::ConditionKind kind, const char* value) {
+        eg::Condition* row = scene.Events().AddCondition(eventId);
+        row->kind = kind;
+        row->value = value;
+        return row;
+    };
+    const auto addAction = [](eg::Scene& scene, const std::uint64_t eventId,
+                              const eg::ActionKind kind, const char* text) {
+        eg::Action* action = scene.Events().AddAction(eventId);
+        action->kind = kind;
+        action->text = text;
+        return action;
+    };
+    {
+        eg::Scene scene;
+        scene.AddObject(eg::ObjectType::Cube);
+        const std::uint64_t first = scene.Events().AddEvent()->id;
+        addCondition(scene, first, eg::ConditionKind::SceneExists, "\"A\"");
+        addCondition(scene, first, eg::ConditionKind::ScenePreloaded, "\"A\"");
+        eg::Condition* progress =
+            addCondition(scene, first, eg::ConditionKind::SceneLoadingProgress, "\"A\"");
+        progress->secondValue = "0.5";
+        eg::Condition* numeric =
+            addCondition(scene, first, eg::ConditionKind::CompareNumbers,
+                         "SceneIndex(\"A\")");
+        numeric->secondValue = "SceneExists(\"B\")";
+        eg::Condition* textRow =
+            addCondition(scene, first, eg::ConditionKind::CompareStrings,
+                         "ToString(SceneIndex(\"A\"))");
+        textRow->secondValue = "\"x\"";
+        addCondition(scene, first, eg::ConditionKind::CompareStrings, "\"A\" + \"B\"");
+        addCondition(scene, first, eg::ConditionKind::CompareStrings, "\"prefix A\"");
+        addCondition(scene, first, eg::ConditionKind::And, "");
+        eg::Condition* nested =
+            addCondition(scene, first, eg::ConditionKind::SceneExists, "\"A\"");
+        nested->depth = 1;
+        eg::Action* change =
+            addAction(scene, first, eg::ActionKind::ChangeScene, "\"A\"");
+        change->mode = 1;
+        addAction(scene, first, eg::ActionKind::PauseSceneAndStart, "\"A\"");
+        addAction(scene, first, eg::ActionKind::PreloadScene, "\"A\"");
+        eg::Action* numbered =
+            addAction(scene, first, eg::ActionKind::ObjectNumber, "");
+        numbered->args = {"SceneCount() + SceneIndex(\"A\")"};
+        const std::uint64_t second = scene.Events().AddEvent()->id;
+        addCondition(scene, second, eg::ConditionKind::SceneExists, "\"A\"");
+
+        const std::size_t changed = eg::RenameSceneReferences(scene.Events(), "A", "Arena");
+        Check(changed == 11, "rename touches all six rows, numeric fields and the nested row");
+        const eg::EventSheet& sheet = scene.Events();
+        Check(sheet.events[0].conditions[0].value == "\"Arena\"" &&
+                  sheet.events[0].conditions[1].value == "\"Arena\"" &&
+                  sheet.events[0].conditions[2].value == "\"Arena\"" &&
+                  sheet.events[0].conditions[2].secondValue == "0.5",
+              "the three scene-name conditions use the new name");
+        Check(sheet.events[0].conditions[3].value == "SceneIndex(\"Arena\")" &&
+                  sheet.events[0].conditions[3].secondValue == "SceneExists(\"B\")",
+              "numeric scene functions rewrite only the old name");
+        Check(sheet.events[0].conditions[4].value == "ToString(SceneIndex(\"Arena\"))",
+              "ToString inside a string field rewrites too");
+        Check(sheet.events[0].conditions[5].value == "\"A\" + \"B\"" &&
+                  sheet.events[0].conditions[6].value == "\"prefix A\"",
+              "concatenations and longer literals stay unchanged");
+        Check(sheet.events[0].conditions[8].value == "\"Arena\"",
+              "a nested child condition rewrites");
+        Check(sheet.events[0].actions[0].text == "\"Arena\"" &&
+                  sheet.events[0].actions[0].mode == 1 &&
+                  sheet.events[0].actions[1].text == "\"Arena\"" &&
+                  sheet.events[0].actions[2].text == "\"Arena\"",
+              "the three scene actions rewrite (mode kept)");
+        Check(sheet.events[0].actions[3].args[0] ==
+                  "SceneCount() + SceneIndex(\"Arena\")",
+              "numeric action arguments rewrite");
+        Check(sheet.events[1].conditions[0].value == "\"Arena\"",
+              "later events rewrite too");
+        Check(eg::RenameSceneReferences(scene.Events(), "Missing", "Other") == 0,
+              "an unknown old name changes nothing");
+        Check(eg::RenameSceneReferences(scene.Events(), "Arena", "Arena") == 0,
+              "renaming to the same name changes nothing");
+    }
+    {
+        // Names containing a quote and a backslash round trip through the
+        // quoted-literal escaping on both sides.
+        eg::Scene scene;
+        const std::uint64_t eventId = scene.Events().AddEvent()->id;
+        addCondition(scene, eventId, eg::ConditionKind::SceneExists, "\"A\\\"B\"");
+        addCondition(scene, eventId, eg::ConditionKind::CompareNumbers,
+                     "SceneIndex(\"A\\\"B\")");
+        Check(eg::RenameSceneReferences(scene.Events(), "A\"B", "C\\D") == 2,
+              "quoted names with escapes rewrite");
+        Check(scene.Events().events[0].conditions[0].value == "\"C\\\\D\"" &&
+                  scene.Events().events[0].conditions[1].value == "SceneIndex(\"C\\\\D\")",
+              "the new name is escaped as a quoted literal");
+    }
+    {
+        eg::Scene scene;
+        const std::uint64_t eventId = scene.Events().AddEvent()->id;
+        eg::Condition* row =
+            addCondition(scene, eventId, eg::ConditionKind::CompareNumbers,
+                         "sceneindex(\"A\")");
+        (void)row;
+        Check(eg::RenameSceneReferences(scene.Events(), "A", "Arena") == 1 &&
+                  scene.Events().events[0].conditions[0].value == "sceneindex(\"Arena\")",
+              "numeric scene function names match case-insensitively");
+    }
+    {
+        // A result beyond the field length limit leaves the field unchanged.
+        eg::Scene scene;
+        const std::uint64_t eventId = scene.Events().AddEvent()->id;
+        addCondition(scene, eventId, eg::ConditionKind::SceneExists, "\"A\"");
+        const std::string longName(3000, 'x');
+        Check(eg::RenameSceneReferences(scene.Events(), "A", longName) == 0 &&
+                  scene.Events().events[0].conditions[0].value == "\"A\"",
+              "an over-long result is left unchanged");
     }
 }
 
@@ -7591,6 +7712,7 @@ int main()
     TestStringComparison();
     TestBasicSceneConditions();
     TestSceneStack();
+    TestSceneRenameReferences();
     TestPreloader();
     TestRotationProperties();
     TestInputLatch();
