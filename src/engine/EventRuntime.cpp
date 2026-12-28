@@ -1859,14 +1859,23 @@ EventRuntime::ConditionOutcome EventRuntime::EvaluateLeafCondition(const std::si
     const std::uint32_t objectIndex = context.Resolve(condition.object);
     const std::uint32_t otherObjectIndex = context.Resolve(condition.otherObject);
     // A deleted object (or a redirect to one) makes the row invalid: it is
-    // false even when negated. Pair-relationship rows are the exception: a
-    // deleted object overlaps and contains nothing, so collision/inside
-    // read false instead (their helpers return that), and NOT can pass.
-    const bool pairRelationship = condition.opcode == ConditionOp::ObjectCollision ||
+    // false even when negated. Presence rows are the exception: they ask
+    // whether the object is there at all (colliding, inside, hovered,
+    // clicked, dragged, tweening), and a deleted object simply is not, so
+    // they read false instead (their helpers return that) and NOT can pass.
+    // Rows that read the object's own values stay invalid above: a deleted
+    // object's value does not exist.
+    const bool presenceRow = condition.opcode == ConditionOp::ObjectCollision ||
         condition.opcode == ConditionOp::ObjectCollisionStarted ||
         condition.opcode == ConditionOp::ObjectCollisionEnded ||
-        condition.opcode == ConditionOp::ObjectInside;
-    if (!pairRelationship &&
+        condition.opcode == ConditionOp::ObjectInside ||
+        condition.opcode == ConditionOp::MouseOverObject ||
+        condition.opcode == ConditionOp::MouseOverStarted ||
+        condition.opcode == ConditionOp::MouseOverEnded ||
+        condition.opcode == ConditionOp::ObjectClicked ||
+        condition.opcode == ConditionOp::ObjectDragging ||
+        condition.opcode == ConditionOp::MaterialTweening;
+    if (!presenceRow &&
         ((condition.object != kNoObjectIndex &&
           context.scene->IsRuntimeSlotDead(objectIndex)) ||
          (condition.otherObject != kNoObjectIndex &&

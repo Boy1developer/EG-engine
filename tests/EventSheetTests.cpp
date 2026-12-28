@@ -1618,7 +1618,7 @@ void TestDeleteObjectRuntime()
     {
         eg::Scene scene;
         const std::uint64_t platformId = scene.AddObject(eg::ObjectType::Cube).id;
-        const std::uint64_t capsuleId = scene.AddObject(eg::ObjectType::Capsule).id;
+        const std::uint64_t capsuleId = scene.AddObject(eg::ObjectType::Cube).id;
         eg::EventSheet& sheet = scene.Events();
         eg::Event* deleter = sheet.AddEvent();
         eg::Condition* pressed = sheet.AddCondition(deleter->id);
@@ -4829,6 +4829,62 @@ void TestMousePicking()
         runtime.Tick(scene, 1.0F / 60.0F, input);
         Check(runtime.Sheet().conditions[0].opcode == eg::ConditionOp::AlwaysFalse,
               "the row of a deleted dragged object becomes always false");
+    }
+    {
+        // Deleting the hovered object during play: it is no longer hovered
+        // (NOT MouseOverObject passes) and the hover-ended edge fires once.
+        eg::Scene scene;
+        const std::uint64_t targetId = scene.AddObject(eg::ObjectType::Cube).id;
+        const std::uint64_t watcherId = scene.AddObject(eg::ObjectType::Cube).id;
+        scene.FindObject(watcherId)->transform.position = {100.0F, 0.0F, 0.0F};
+        const EventFixture deleter = AddEventFixture(scene);
+        deleter.condition->kind = eg::ConditionKind::KeyPressed;
+        deleter.condition->key = eg::KeyCode::D;
+        deleter.action->kind = eg::ActionKind::DeleteObject;
+        deleter.action->objectId = targetId;
+        const EventFixture ended = AddEventFixture(scene);
+        ended.condition->kind = eg::ConditionKind::MouseOverEnded;
+        ended.condition->objectId = targetId;
+        ended.action->kind = eg::ActionKind::ObjectNumber;
+        ended.action->objectId = watcherId;
+        ended.action->property = eg::ObjectProperty::PositionX;
+        ended.action->modify = eg::ModifyOp::Add;
+        ended.action->args = {"1"};
+        const EventFixture notOver = AddEventFixture(scene);
+        notOver.condition->kind = eg::ConditionKind::MouseOverObject;
+        notOver.condition->objectId = targetId;
+        notOver.condition->negate = true;
+        notOver.action->kind = eg::ActionKind::ObjectNumber;
+        notOver.action->objectId = watcherId;
+        notOver.action->property = eg::ObjectProperty::PositionY;
+        notOver.action->modify = eg::ModifyOp::Add;
+        notOver.action->args = {"1"};
+
+        eg::EventRuntime runtime;
+        runtime.Start(scene, {});
+        eg::InputSnapshot input = hoverTick(true);
+        input.mouse.frame = 1;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 0.0F) &&
+                  NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 0.0F),
+              "while hovered: no ended edge and NOT-over does not pass");
+        input = hoverTick(true);
+        input.mouse.frame = 2;
+        input.down.set(static_cast<std::size_t>(eg::KeyCode::D));
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(scene.FindObject(targetId) == nullptr, "the hovered object was deleted");
+        input = hoverTick(true);
+        input.mouse.frame = 3;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 1.0F) &&
+                  NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 1.0F),
+              "after deletion: hover ended fires and NOT-over passes");
+        input = hoverTick(true);
+        input.mouse.frame = 4;
+        runtime.Tick(scene, 1.0F / 60.0F, input);
+        Check(NearlyEqual(scene.FindObject(watcherId)->transform.position.x, 1.0F) &&
+                  NearlyEqual(scene.FindObject(watcherId)->transform.position.y, 2.0F),
+              "the hover-ended edge fires only once");
     }
     {
         // One frame with eight ticks runs one pick.
