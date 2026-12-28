@@ -10,7 +10,7 @@ Real-time PBR renderer · FBX import · lights & shadows · Play mode
 
 [![Windows Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
 [![Linux Build](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml/badge.svg?branch=main)](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml)
-[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 ![Platforms: Windows x64 | Linux x64](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 ![Status: early prototype](https://img.shields.io/badge/status-early%20prototype-orange)
@@ -50,11 +50,11 @@ renderer.
 | **Language** | C++20 |
 | **Platform** | 64-bit Windows (Direct3D 11 capable GPU) and 64-bit Linux (Vulkan capable GPU) |
 | **Rendering** | [Diligent Engine](https://github.com/DiligentGraphics/DiligentEngine) (Direct3D 11 default and Direct3D 12 optional on Windows; Vulkan on Linux) |
-| **Scene format** | `.egscene` documents (JSON, v11) embedded in `.egproj` projects |
+| **Scene format** | `.egscene` documents (JSON, v21) embedded in `.egproj` projects |
 | **Model import** | Static `.fbx` |
 | **Logic** | Per-scene Event Sheets (conditions and actions), run in Play mode |
 | **UI** | Dear ImGui + ImGuizmo |
-| **License** | [AGPL-3.0](LICENSE) |
+| **License** | [Apache-2.0](LICENSE) |
 
 ### Platform support
 
@@ -192,8 +192,8 @@ discards them.
 - Old `.egscene` files are no longer opened directly: version 1 projects
   that reference them still load (their scenes are read into the project
   and saved in the new format), and loose scene files can be converted to
-  a project with the engine's conversion helper. Scene format v11 is
-  current; v1-v10 scene documents inside old projects load and are
+  a project with the engine's conversion helper. Scene format v21 is
+  current; v1-v20 scene documents inside old projects load and are
   upgraded on the next save.
 - **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
   puts the edit scene back.
@@ -243,7 +243,7 @@ document and runs in Play mode only; it is read-only while playing. Use the
 | **Material** | Any PBR property | Set (instant), tween, reset |
 | **Light** | Is on, casts shadows, shadow quality | Set color, on/off/toggle, shadows on/off/toggle, shadow quality |
 | **Cursor** | Cursor is locked | Set cursor mode |
-| **Others** | And, Or, Not (nested groups), Trigger once while true, Compare two numbers, Compare two strings, beginning of scene, scene exists, game/scene just resumed, scene/object preloaded, scene loading progress | Create an object, delete an object or its instances, change scene, pause scene and start another, return to previous scene, preload scene/object |
+| **Others** | And, Or, Not (nested groups), Trigger once while true, Compare two numbers, Compare two strings, beginning of scene, scene exists, scene is paused, game/scene just resumed, scene/object preloaded, scene loading progress | Create an object, delete an object or its instances, change scene (optionally stopping the other paused scenes), pause scene and start another, return to previous scene, preload scene/object |
 
 ### Conditions and control flow
 
@@ -253,19 +253,33 @@ Evaluation is three-state: a missing object or an undefined value is *invalid*,
 which is false even under Not, and an empty group never passes. **Trigger once
 while true** fires only on the tick the row is reached while it was not reached
 on the previous tick (put it last). Text comparisons use small text
-expressions: `"literal"`, `SceneName()`, `ToString(number)`, joined with `+`
-(`=` and `!=` only).
+expressions: `"literal"`, `SceneName()`, `CurrentSceneName()`,
+`PreviousSceneName()`, `SceneNameAt(n)` (the scene at stack position `n`),
+and `ToString(number)`, joined with `+` (`=` and `!=` only). Number
+expressions can also ask about the scene stack: `SceneExists(name)`,
+`IsScenePaused(name)`, `SceneIndex(name)`, `SceneCount()`,
+`SceneStackDepth()`, `ScenePreloaded(name)` and `SceneLoadingProgress(name)`
+(0 to 1). The scene-name field in the picker is a dropdown of the project's
+scenes when the name is picked from the list, or a free expression field.
 
 **Create an object** makes a runtime copy at a position; following rows in the
 same event then target the new instance. **Delete an object** removes that
 instance (or, in the all-instances mode, every runtime copy of the source).
-Lights are never created or deleted by events.
+Rows about an object deleted during play are invalid for value reads, but
+presence rows (colliding, inside, hovered, clicked, dragged, tweening) read
+false: the object is simply not there, so `NOT` passes and hover/collision
+ended edges fire. Lights are never created or deleted by events.
 
-**Scene switching:** `Change scene` replaces the current scene, `Pause scene
-and start scene` pushes another scene over the paused one (its state is kept),
-and `Return to previous scene` pops back (doing nothing at the bottom of the
-stack). Switches apply after the current tick finishes, and switching to a
-scene that does not exist does nothing. `Preload scene` / `Preload an object`
+**Scene switching:** `Change scene` replaces the current scene; with
+**Stop other paused scenes** set to Yes it also discards every paused scene
+under it in the stack. `Pause scene and start scene` pushes another scene
+over the paused one (its state is kept), and `Return to previous scene` pops
+back (doing nothing at the bottom of the stack). Switches apply after the
+current tick finishes, and switching to a scene that does not exist does
+nothing. Renaming a scene in the scene bar rewrites the event rows that
+referenced the old name (scene switches, preloads, and the scene expressions
+above), so sheets keep pointing at the renamed scene. `Preload scene` /
+`Preload an object`
 read asset files on a background thread; `Scene is preloaded`, `Object is
 preloaded` and `Scene loading progress` (0 to 1) report readiness — a missing
 file keeps progress below 1.
@@ -608,7 +622,7 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - [x] FBX import with live preview and Edit Object
 - [x] Hemisphere and directional lights with cached shadow maps and the Add Light window
 - [x] Project system: a single `.egproj` file with every scene embedded plus an assets folder, Save/Load project flows, the scene bar with rename and reorder, project switching without restarting, and migration of old scene-based projects
-- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including sub-events, copy/paste and drag & drop, full PBR material control from events and mouse input (conditions, picking, expressions), create/delete runtime instances, nested And/Or/Not and trigger-once conditions, scene switching with a stack, and background asset preloading
+- [x] Event Sheets: per-scene conditions and actions edited in the Events view and run in Play mode, including sub-events, copy/paste and drag & drop, full PBR material control from events and mouse input (conditions, picking, expressions), create/delete runtime instances, nested And/Or/Not and trigger-once conditions, scene switching with a stack (including stopping other paused scenes), scene-stack expressions (previous scene name, scene at a stack position, paused/exists/index/count queries), background asset preloading, and scene-rename propagation into saved event rows
 - [x] Linux editor: GLFW platform layer, Diligent Vulkan backend, CI on Ubuntu (lavapipe) with pixel probes
 
 **Next**
@@ -649,16 +663,17 @@ Dependency licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing
 
-Contributions are welcome, but every change starts with an issue: open one first and discuss what you want to add or change. Only after we agree that the work can start should a pull request appear - pull requests opened without that preparation are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree that your contribution is licensed under AGPL-3.0.
+Contributions are welcome, but every change starts with an issue: open one first and discuss what you want to add or change. Only after we agree that the work can start should a pull request appear - pull requests opened without that preparation are closed automatically. See [CONTRIBUTING.md](CONTRIBUTING.md). By submitting a pull request, you agree that your contribution is licensed under Apache-2.0.
 
 ## License
 
 EG Engine is licensed under the
-[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
+[Apache License 2.0](LICENSE).
 
-In short: you may use, study, modify, and share this software, but any modified
-version you distribute, or make available to users over a network, must be
-released with its complete source code under the same license.
+In short: you may use, study, modify, and share this software, including
+commercially. Redistribution must keep the license and the notices, and
+modified files must say that they were changed. The software is provided
+"as is", without warranty.
 
 Third-party libraries keep their own licenses; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
