@@ -226,7 +226,9 @@ void TestMoveSubtreeExhaustive()
             for (std::uint8_t depth = 0; depth <= EventSheet::MaxEventDepth; ++depth) {
                 EventSheet sheet = sample.sheet;
                 const std::size_t result = sheet.MoveSubtree(source, insertIndex, depth);
-                const bool inside = insertIndex >= sourceIndex && insertIndex < sourceEnd;
+                // The boundary gaps (== sourceIndex and == sourceEnd) are
+                // in-place moves, only the strict interior is inside.
+                const bool inside = insertIndex > sourceIndex && insertIndex < sourceEnd;
                 if (inside) {
                     Check(result == EventSheet::npos && sheet == sample.sheet,
                           "a drop inside the moved subtree is rejected and changes nothing");
