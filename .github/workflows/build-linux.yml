@@ -96,7 +96,7 @@ jobs:
           retention-days: 14
 
   sanitizers:
-    name: UndefinedBehaviorSanitizer
+    name: Address and UB sanitizers
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -112,11 +112,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev
 
       - name: Configure CMake
-        run: cmake -S . -B build-ubsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=undefined,float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all -O1"
+        run: cmake -S . -B build-ubsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined,float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer -O1" -DCMAKE_C_FLAGS="-fsanitize=address -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
 
       - name: Build engine and tests
-        run: cmake --build build-ubsan --target eg_engine_event_tests eg_engine_event_clipboard_tests eg_engine_event_hierarchy_tests eg_engine_math_safety_tests eg_engine_material_property_tests --parallel
+        run: cmake --build build-ubsan --target eg_engine_event_tests eg_engine_event_clipboard_tests eg_engine_event_hierarchy_tests eg_engine_math_safety_tests eg_engine_material_property_tests eg_engine_smoke_tests eg_engine_angle_tests eg_engine_collision_tests --parallel
 
       - name: Run under UndefinedBehaviorSanitizer
-        run: ctest --test-dir build-ubsan --output-on-failure -R "eg_engine_(event|event_clipboard|event_hierarchy|math_safety|material_property)_tests"
+        run: ctest --test-dir build-ubsan --output-on-failure -R "eg_engine_(event|event_clipboard|event_hierarchy|math_safety|material_property|smoke|angle|collision)_tests"
 
