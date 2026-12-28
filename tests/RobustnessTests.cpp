@@ -386,6 +386,10 @@ void TestRecoveryFiles()
 
     const std::filesystem::path manifest = root.path / "project.egproj";
     WriteFile(manifest, "saved-manifest");
+    // Backdate the manifest so the comparison does not depend on the file
+    // system timestamp granularity between two rapid writes.
+    std::filesystem::last_write_time(
+        manifest, std::filesystem::file_time_type::clock::now() - std::chrono::hours(1));
 
     eg::Scene scene;
     scene.AddObject(eg::ObjectType::Cube);
