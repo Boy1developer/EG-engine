@@ -123,7 +123,8 @@ std::string RewriteNumericField(const std::string& text, const std::string_view 
             const std::size_t start = index;
             while (index < text.size() && IsIdentifierChar(text[index]))
                 ++index;
-            const std::string_view word = text.substr(start, index - start);
+            const std::string_view word =
+                std::string_view(text).substr(start, index - start);
             bool replaced = false;
             if (IsSceneNameFunction(word)) {
                 std::size_t argument = index;
