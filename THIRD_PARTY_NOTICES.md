@@ -13,7 +13,7 @@ separate from the EG Engine license (Apache-2.0 WITH LLVM-exception) in `LICENSE
 - Full license text: <https://github.com/DiligentGraphics/DiligentEngine/blob/v2.5.6/License.txt>
 
 The Apache License, Version 2.0, applies to Diligent Engine and is not a replacement
-for or modification of the EG Engine MIT License. Diligent Engine includes additional
+for or modification of the EG Engine license (Apache-2.0 WITH LLVM-exception). Diligent Engine includes additional
 third-party components with their own licenses; consult the corresponding notices in
 the pinned upstream source before redistributing those components.
 
