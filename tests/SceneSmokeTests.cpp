@@ -125,6 +125,36 @@ void TestEditorCameraMouseDirection()
           "D moves the editor camera right on screen when looking down negative Z");
 }
 
+void TestEditorCameraVelocityTracksRotation()
+{
+    // Smoothed fly velocity lives in camera space: spinning the view while
+    // holding a movement key must redirect travel immediately instead of
+    // sliding along the old heading (world-space smoothing lagged ~80 ms
+    // behind the view, which read as broken rotation while moving).
+    eg::editor::EditorCamera camera;
+    eg::editor::CameraInput input{};
+    input.deltaTime = 1.0F / 60.0F;
+    input.viewportHovered = true;
+    input.rightPressed = true;
+    input.rightDown = true;
+    input.moveForward = true;
+    for (int frame = 0; frame < 30; ++frame)
+        camera.Update(input);
+    const eg::Vec3 beforeTurn = camera.Position();
+    Check(beforeTurn.z < -1.0F, "setup: flying forward moved the camera down -Z");
+
+    // One hard yaw turn (invertX defaults true, so a negative delta turns
+    // toward +X) with W still held.
+    input.rightPressed = false;
+    input.mouseDeltaX = -523.0F;
+    camera.Update(input);
+    const eg::Vec3 afterTurn = camera.Position();
+    const float stepX = afterTurn.x - beforeTurn.x;
+    const float stepZ = afterTurn.z - beforeTurn.z;
+    Check(stepX > 0.0F && stepX > -stepZ,
+          "travel follows the new heading immediately after a hard turn");
+}
+
 void TestRuntimeSession()
 {
     eg::Scene editScene;
@@ -2288,6 +2318,7 @@ int main()
 {
     TestSceneSerialization();
     TestEditorCameraMouseDirection();
+    TestEditorCameraVelocityTracksRotation();
     TestFixedTimestep();
     TestRuntimeSession();
     TestRecentScenes();

@@ -225,10 +225,17 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
         input.gizmoUsing = ImGuizmo::IsUsing();
         input.handTool = m_gizmoMode == GizmoMode::Hand;
         input.scroll = editorMouse && (viewportHovered || m_camera.IsFlying()) ? io.MouseWheel : 0.0F;
+        // On the frame the cursor mode changes, the first raw delta is the
+        // lock jump: discard it for the camera too (Play input already does).
+        const bool discardMouseDelta = m_cursorLockDecision.discardNextDelta;
         input.mouseDeltaX = editorMouse
-            ? (m_camera.IsFlying() ? m_rawMouseDeltaX : io.MouseDelta.x) : 0.0F;
+            ? (m_camera.IsFlying() ? (discardMouseDelta ? 0.0F : m_rawMouseDeltaX)
+                                   : io.MouseDelta.x)
+            : 0.0F;
         input.mouseDeltaY = editorMouse
-            ? (m_camera.IsFlying() ? m_rawMouseDeltaY : io.MouseDelta.y) : 0.0F;
+            ? (m_camera.IsFlying() ? (discardMouseDelta ? 0.0F : m_rawMouseDeltaY)
+                                   : io.MouseDelta.y)
+            : 0.0F;
         if (cameraInputAllowed) {
             if (viewportHovered && ImGui::IsKeyPressed(ImGuiKey_F) && m_selectedObjectId != 0) {
                 if (const SceneObject* selected = scene.FindObject(m_selectedObjectId)) {

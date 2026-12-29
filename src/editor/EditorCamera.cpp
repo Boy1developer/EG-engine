@@ -183,25 +183,29 @@ void EditorCamera::Update(const CameraInput& input)
             SetSpeed(m_settings.moveSpeed * std::exp(input.scroll * m_settings.zoomSensitivity));
         }
 
-        Vec3 direction{};
-        direction = Add(direction, Multiply(Forward(), input.moveForward ? 1.0F : 0.0F));
-        direction = Add(direction, Multiply(Forward(), input.moveBackward ? -1.0F : 0.0F));
-        direction = Add(direction, Multiply(Right(), input.moveRight ? 1.0F : 0.0F));
-        direction = Add(direction, Multiply(Right(), input.moveLeft ? -1.0F : 0.0F));
-        direction.y += input.moveUp ? 1.0F : 0.0F;
-        direction.y -= input.moveDown ? 1.0F : 0.0F;
-        direction = Normalize(direction);
+        // Velocity is smoothed in camera space (forward, right, world up):
+        // turning the view then rotates the travel direction immediately
+        // instead of lagging behind it, which made strafing and forward
+        // motion slide sideways while looking around.
+        Vec3 localDirection{};
+        localDirection.x = (input.moveForward ? 1.0F : 0.0F) - (input.moveBackward ? 1.0F : 0.0F);
+        localDirection.y = (input.moveRight ? 1.0F : 0.0F) - (input.moveLeft ? 1.0F : 0.0F);
+        localDirection.z = (input.moveUp ? 1.0F : 0.0F) - (input.moveDown ? 1.0F : 0.0F);
+        localDirection = Normalize(localDirection);
         float speedScale = input.shift ? 2.0F : 1.0F;
         if (input.control || input.alt)
             speedScale *= 0.25F;
-        const Vec3 targetVelocity = Multiply(direction, m_settings.moveSpeed * speedScale);
+        const Vec3 targetVelocity = Multiply(localDirection, m_settings.moveSpeed * speedScale);
         if (m_settings.smoothing) {
             const float blend = 1.0F - std::exp(-m_settings.acceleration * deltaTime);
             m_velocity = Add(m_velocity, Multiply(Subtract(targetVelocity, m_velocity), blend));
         } else {
             m_velocity = targetVelocity;
         }
-        m_position = Add(m_position, Multiply(m_velocity, deltaTime));
+        const Vec3 worldVelocity =
+            Add(Add(Multiply(Forward(), m_velocity.x), Multiply(Right(), m_velocity.y)),
+                Multiply(Vec3{0.0F, 1.0F, 0.0F}, m_velocity.z));
+        m_position = Add(m_position, Multiply(worldVelocity, deltaTime));
         m_orbitDistance = (std::max)(Length(Subtract(m_position, m_pivot)), kMinimumOrbitDistance);
     } else {
         m_velocity = {};
