@@ -69,6 +69,9 @@ public:
     // Drains the OS event queue and refreshes Events().
     virtual void PumpEvents() = 0;
     virtual const PlatformEvents& Events() const = 0;
+    // Blocks until an OS event arrives or the timeout (seconds) elapses.
+    // Hosts wait here instead of busy-looping while minimized.
+    virtual void WaitEvents(double timeoutSeconds) = 0;
 
     virtual bool ShouldClose() const = 0;
     virtual void RequestClose() = 0;

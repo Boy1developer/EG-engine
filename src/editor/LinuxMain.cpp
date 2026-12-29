@@ -193,8 +193,13 @@ int main(const int argc, char** argv)
             app.RequestClose();
         }
         if (events.minimized) {
-            if (options.smokeFrames > 0 && ++frames >= options.smokeFrames)
-                running = false;
+            if (options.smokeFrames > 0) {
+                if (++frames >= options.smokeFrames)
+                    running = false;
+            } else {
+                // Block on the OS queue while minimized instead of spinning.
+                platform->WaitEvents(0.1);
+            }
             continue;
         }
         // HiDPI: the swap chain uses the framebuffer size and the UI font

@@ -93,6 +93,12 @@ public:
         Refresh();
     }
 
+    void WaitEvents(const double timeoutSeconds) override
+    {
+        if (m_window != nullptr)
+            glfwWaitEventsTimeout(timeoutSeconds);
+    }
+
     const PlatformEvents& Events() const override { return m_events; }
 
     bool ShouldClose() const override
