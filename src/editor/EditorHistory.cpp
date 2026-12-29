@@ -6,6 +6,58 @@
 namespace eg::editor {
 namespace {
 
+// Rough memory accounting for the undo byte budget: fixed struct sizes plus
+// string payloads. Estimates only - every string member is counted so a
+// large payload cannot slip under the budget unnoticed.
+std::size_t MaterialStringBytes(const Material& material)
+{
+    return material.albedoMap.size() + material.normalMap.size() + material.ormMap.size() +
+           material.roughnessMap.size() + material.metallicMap.size() +
+           material.aoMap.size() + material.emissiveMap.size() + material.sourceFile.size() +
+           material.specularMap.size() + material.heightMap.size() +
+           material.detailMaskMap.size() + material.detailAlbedoMap.size() +
+           material.detailNormalMap.size() + material.clearCoatMaskMap.size() +
+           material.clearCoatRoughnessMap.size();
+}
+
+std::size_t EstimateObjectBytes(const SceneObject& object)
+{
+    std::size_t bytes = sizeof(SceneObject) + object.name.size() + object.modelPath.size() +
+                        sizeof(Material) + MaterialStringBytes(object.material) +
+                        object.materialSlots.size() * sizeof(Material);
+    for (const Material& slot : object.materialSlots)
+        bytes += MaterialStringBytes(slot);
+    return bytes;
+}
+
+std::size_t EstimateEventSheetBytes(const EventSheet& sheet)
+{
+    std::size_t bytes = sizeof(EventSheet) + sheet.events.size() * sizeof(Event);
+    for (const Event& event : sheet.events) {
+        bytes += event.conditions.size() * sizeof(Condition);
+        for (const Condition& condition : event.conditions)
+            bytes += condition.text.size() + condition.value.size() +
+                     condition.secondValue.size();
+        bytes += event.actions.size() * sizeof(Action);
+        for (const Action& action : event.actions) {
+            bytes += action.text.size() + action.args.size() * sizeof(std::string);
+            for (const std::string& arg : action.args)
+                bytes += arg.size();
+        }
+    }
+    return bytes;
+}
+
+std::size_t EstimateSnapshotBytes(const SceneSnapshot& snapshot)
+{
+    std::size_t bytes = sizeof(SceneSnapshot) +
+                        snapshot.hemisphereLights.size() * sizeof(HemisphereLight) +
+                        EstimateEventSheetBytes(snapshot.eventSheet);
+    for (const SceneObject& object : snapshot.objects)
+        bytes += EstimateObjectBytes(object);
+    return bytes;
+}
+
 class ObjectEditCommand final : public EditorCommand {
 public:
     ObjectEditCommand(SceneObject before, SceneObject after)
@@ -15,6 +67,10 @@ public:
 
     void Undo(Scene& scene) const override { Apply(scene, m_before); }
     void Redo(Scene& scene) const override { Apply(scene, m_after); }
+    std::size_t ApproximateBytes() const override
+    {
+        return EstimateObjectBytes(m_before) + EstimateObjectBytes(m_after);
+    }
 
 private:
     static void Apply(Scene& scene, const SceneObject& state)
@@ -36,6 +92,10 @@ public:
 
     void Undo(Scene& scene) const override { Apply(scene, m_before); }
     void Redo(Scene& scene) const override { Apply(scene, m_after); }
+    std::size_t ApproximateBytes() const override
+    {
+        return EstimateSnapshotBytes(m_before) + EstimateSnapshotBytes(m_after);
+    }
 
 private:
     static void Apply(Scene& scene, const SceneSnapshot& state)
@@ -105,6 +165,11 @@ void TransformCommand::Redo(Scene& scene) const
     Apply(scene, m_after);
 }
 
+std::size_t TransformCommand::ApproximateBytes() const
+{
+    return sizeof(*this) + (m_before.size() + m_after.size()) * sizeof(TransformState);
+}
+
 EventSheetEditCommand::EventSheetEditCommand(EventSheet before, EventSheet after)
     : m_before(std::move(before)), m_after(std::move(after))
 {
@@ -125,14 +190,33 @@ void EventSheetEditCommand::Redo(Scene& scene) const
     Apply(scene, m_after);
 }
 
+std::size_t EventSheetEditCommand::ApproximateBytes() const
+{
+    return EstimateEventSheetBytes(m_before) + EstimateEventSheetBytes(m_after);
+}
+
+void EditorHistory::EvictOverBudget()
+{
+    std::size_t totalBytes = 0;
+    for (const std::unique_ptr<EditorCommand>& command : m_commands)
+        totalBytes += command->ApproximateBytes();
+    // Always keep the newest command, even if it alone busts both budgets.
+    while (m_commands.size() > 1 &&
+           (m_commands.size() > m_capacity || totalBytes > m_maxBytes)) {
+        totalBytes -= m_commands.front()->ApproximateBytes();
+        m_commands.erase(m_commands.begin());
+        if (m_cursor > 0)
+            --m_cursor;
+    }
+}
+
 void EditorHistory::PushObjectEdit(SceneObject before, SceneObject after)
 {
     if (SameObject(before, after)) return;
     if (m_cursor < m_commands.size())
         m_commands.erase(m_commands.begin() + static_cast<std::ptrdiff_t>(m_cursor), m_commands.end());
     m_commands.push_back(std::make_unique<ObjectEditCommand>(std::move(before), std::move(after)));
-    if (m_commands.size() > m_capacity)
-        m_commands.erase(m_commands.begin());
+    EvictOverBudget();
     m_cursor = m_commands.size();
     ++m_generation;
 }
@@ -143,8 +227,7 @@ void EditorHistory::PushSceneSnapshot(SceneSnapshot before, SceneSnapshot after)
     if (m_cursor < m_commands.size())
         m_commands.erase(m_commands.begin() + static_cast<std::ptrdiff_t>(m_cursor), m_commands.end());
     m_commands.push_back(std::make_unique<SnapshotCommand>(std::move(before), std::move(after)));
-    if (m_commands.size() > m_capacity)
-        m_commands.erase(m_commands.begin());
+    EvictOverBudget();
     m_cursor = m_commands.size();
     ++m_generation;
 }
@@ -156,8 +239,7 @@ void EditorHistory::Push(std::vector<TransformState> before, std::vector<Transfo
     if (m_cursor < m_commands.size())
         m_commands.erase(m_commands.begin() + static_cast<std::ptrdiff_t>(m_cursor), m_commands.end());
     m_commands.push_back(std::make_unique<TransformCommand>(std::move(before), std::move(after)));
-    if (m_commands.size() > m_capacity)
-        m_commands.erase(m_commands.begin());
+    EvictOverBudget();
     m_cursor = m_commands.size();
     ++m_generation;
 }
@@ -169,8 +251,7 @@ void EditorHistory::PushEventSheetEdit(EventSheet before, EventSheet after)
     if (m_cursor < m_commands.size())
         m_commands.erase(m_commands.begin() + static_cast<std::ptrdiff_t>(m_cursor), m_commands.end());
     m_commands.push_back(std::make_unique<EventSheetEditCommand>(std::move(before), std::move(after)));
-    if (m_commands.size() > m_capacity)
-        m_commands.erase(m_commands.begin());
+    EvictOverBudget();
     m_cursor = m_commands.size();
     ++m_generation;
 }

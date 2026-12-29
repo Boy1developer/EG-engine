@@ -1,4 +1,5 @@
 // Robustness tests: asset copying must never overwrite existing files.
+#include <eg/editor/EditorHistory.hpp>
 #include <eg/editor/ModelCache.hpp>
 #include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/AtomicFile.hpp>
@@ -728,6 +729,41 @@ void TestFindObjectCache()
           "lookup finds objects added by ReplaceObjects");
 }
 
+void TestUndoByteBudget()
+{
+    eg::Scene scene;
+    eg::SceneObject& objectRef = scene.AddObject(eg::ObjectType::Cube);
+    objectRef.name = "a";
+    const std::uint64_t objectId = objectRef.id;
+    const eg::SceneObject beforeFirst = objectRef;
+    eg::SceneObject afterFirst = beforeFirst;
+    afterFirst.name = "b";
+    eg::SceneObject afterSecond = afterFirst;
+    afterSecond.name = "c";
+
+    // A one-byte budget can never hold two commands: only the newest stays,
+    // and undoing it still works.
+    eg::editor::EditorHistory tiny(128, 1);
+    tiny.PushObjectEdit(beforeFirst, afterFirst);
+    tiny.PushObjectEdit(afterFirst, afterSecond);
+    Check(tiny.Size() == 1, "a tiny byte budget keeps only the newest command");
+
+    *scene.FindObject(objectId) = afterSecond;
+    Check(tiny.Undo(scene), "undo works with only the newest command kept");
+    Check(scene.FindObject(objectId)->name == "b",
+          "undo restores the newest command's before state");
+
+    // The default byte budget is generous, so the 128-entry count rules.
+    eg::editor::EditorHistory history;
+    for (int step = 0; step < 200; ++step) {
+        eg::Transform beforeTransform;
+        eg::Transform afterTransform;
+        afterTransform.position.x = static_cast<float>(step + 1);
+        history.Push({{objectId, beforeTransform}}, {{objectId, afterTransform}});
+    }
+    Check(history.Size() == 128, "the default history keeps 128 entries");
+}
+
 } // namespace
 
 int main()
@@ -747,6 +783,7 @@ int main()
     TestClearWhileModelLoading();
     TestTransformInterpolation();
     TestFindObjectCache();
+    TestUndoByteBudget();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }

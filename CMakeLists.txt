@@ -194,6 +194,7 @@ if(BUILD_TESTING)
 
     add_executable(eg_engine_robustness_tests
         tests/RobustnessTests.cpp
+        src/editor/EditorHistory.cpp
         src/editor/ModelCache.cpp
     )
     target_link_libraries(eg_engine_robustness_tests PRIVATE eg_engine_core eg_null_renderer Threads::Threads)
