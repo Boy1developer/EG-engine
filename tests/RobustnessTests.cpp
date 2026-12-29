@@ -503,11 +503,13 @@ void TestFailedModelLoadRemembered()
     UploadingRenderer renderer;
     eg::editor::ModelCache cache;
     std::string error;
-    Check(!cache.EnsureUploaded(object, modelPath, renderer, &error),
+    Check(cache.EnsureUploaded(object, modelPath, renderer, true, &error) ==
+              eg::editor::ModelLoadState::Failed,
           "a broken model must not upload");
     Check(!error.empty(), "a broken model must report an error");
     const std::string firstError = error;
-    Check(!cache.EnsureUploaded(object, modelPath, renderer, &error),
+    Check(cache.EnsureUploaded(object, modelPath, renderer, true, &error) ==
+              eg::editor::ModelLoadState::Failed,
           "an unchanged broken model must stay unloaded");
     Check(error == firstError, "the stored error is reported without reimporting");
     Check(cache.ImportAttempts() == 1, "an unchanged broken model is imported only once");
@@ -519,10 +521,68 @@ void TestFailedModelLoadRemembered()
         modelPath, std::filesystem::file_time_type::clock::now() + std::chrono::hours(1),
         timeError);
     Check(!timeError, "test setup: could not future-date the rewritten model");
-    Check(cache.EnsureUploaded(object, modelPath, renderer, &error),
+    Check(cache.EnsureUploaded(object, modelPath, renderer, true, &error) ==
+              eg::editor::ModelLoadState::Ready,
           "the rewritten model uploads: " + error);
     Check(cache.ImportAttempts() == 2, "a changed model file is imported again");
     Check(cache.Find(object) != nullptr, "the imported model is cached");
+}
+
+void TestModelLoadsInBackground()
+{
+    const std::filesystem::path cubePath =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+
+    eg::SceneObject object;
+    object.type = eg::ObjectType::Model;
+    object.modelPath = "cube.fbx";
+    object.modelHash = 777;
+
+    UploadingRenderer renderer;
+    eg::editor::ModelCache cache;
+    std::string error;
+    // The import runs on a worker: the first non-blocking call only starts it.
+    Check(cache.EnsureUploaded(object, cubePath, renderer, false, &error) ==
+              eg::editor::ModelLoadState::Loading,
+          "a non-blocking call starts the import without waiting");
+    Check(cache.HasPending(), "the started import is pending");
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    eg::editor::ModelLoadState state = eg::editor::ModelLoadState::Loading;
+    while (state == eg::editor::ModelLoadState::Loading &&
+           std::chrono::steady_clock::now() < deadline) {
+        state = cache.EnsureUploaded(object, cubePath, renderer, false, &error);
+    }
+    Check(state == eg::editor::ModelLoadState::Ready,
+          "polling eventually reports the model ready: " + error);
+    Check(!cache.HasPending(), "nothing remains pending once ready");
+    Check(cache.ImportAttempts() == 1, "the model was imported exactly once");
+    Check(cache.Find(object) != nullptr, "the imported model is cached");
+}
+
+void TestClearWhileModelLoading()
+{
+    const std::filesystem::path cubePath =
+        std::filesystem::path(EG_ENGINE_TEST_DATA_DIR) / "data" / "cube.fbx";
+
+    eg::SceneObject object;
+    object.type = eg::ObjectType::Model;
+    object.modelPath = "cube.fbx";
+    object.modelHash = 888;
+
+    UploadingRenderer renderer;
+    eg::editor::ModelCache cache;
+    std::string error;
+    Check(cache.EnsureUploaded(object, cubePath, renderer, false, &error) ==
+              eg::editor::ModelLoadState::Loading,
+          "setup: the import started");
+    // Clearing must retire the in-flight import without blocking or crashing.
+    cache.Clear(renderer);
+    Check(cache.Size() == 0, "clear drops cached entries while loading");
+    Check(cache.EnsureUploaded(object, cubePath, renderer, true, &error) ==
+              eg::editor::ModelLoadState::Ready,
+          "the model loads again after a clear during loading: " + error);
+    Check(cache.Find(object) != nullptr, "the model is cached after reloading");
 }
 
 } // namespace
@@ -540,6 +600,8 @@ int main()
     TestRecoveryFiles();
     TestDirtyCheckPolicy();
     TestFailedModelLoadRemembered();
+    TestModelLoadsInBackground();
+    TestClearWhileModelLoading();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }

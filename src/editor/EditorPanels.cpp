@@ -2008,37 +2008,42 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
     if (!m_runtimeSession.IsPlaying()) {
         toolbar.Place(62.0F);
         if (ImGui::Button("Play")) {
-            // Refresh the stored document of the open scene so a switch back
-            // to it loads the current edits, not the last save.
-            if (m_hasProject && m_currentSceneIndex < m_project.scenes.size()) {
-                std::string document;
-                std::string error;
-                if (SerializeScene(scene, document, &error))
-                    m_project.scenes[m_currentSceneIndex].document = std::move(document);
+            EnsureModelsUploaded(scene, renderer);
+            if (m_modelCache.HasPending()) {
+                SetStatus("Models are still loading");
+            } else {
+                // Refresh the stored document of the open scene so a switch back
+                // to it loads the current edits, not the last save.
+                if (m_hasProject && m_currentSceneIndex < m_project.scenes.size()) {
+                    std::string document;
+                    std::string error;
+                    if (SerializeScene(scene, document, &error))
+                        m_project.scenes[m_currentSceneIndex].document = std::move(document);
+                }
+                if (m_hasProject)
+                    m_untitledPlayScene.reset();
+                else
+                    m_untitledPlayScene = scene;
+                m_runtimeSession.StartClockOnly();
+                m_sceneRuntime.SetSwitchSink(&EditorPanels::PlaySceneSwitch, this);
+                m_inputLatch.ReleaseAll();
+                EventRuntimeSettings runtimeSettings;
+                runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
+                runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
+                runtimeSettings.sceneProvider = {this, &EditorPanels::LoadPlayScene};
+                runtimeSettings.logSink = RuntimeLogSink;
+                runtimeSettings.logContext = &m_consoleMessages;
+                runtimeSettings.projectRoot = m_project.rootPath;
+                runtimeSettings.sceneName = CurrentSceneName();
+                if (m_hasProject) {
+                    for (const ProjectScene& entry : m_project.scenes)
+                        runtimeSettings.sceneNames.push_back(entry.name);
+                }
+                m_sceneRuntime.Start(CurrentSceneName(), Scene(scene), runtimeSettings);
+                m_playSceneSwitched = false;
+                NotePlaySceneStarted(renderer);
+                SetStatus("Play mode (fixed 60 Hz)");
             }
-            if (m_hasProject)
-                m_untitledPlayScene.reset();
-            else
-                m_untitledPlayScene = scene;
-            m_runtimeSession.StartClockOnly();
-            m_sceneRuntime.SetSwitchSink(&EditorPanels::PlaySceneSwitch, this);
-            m_inputLatch.ReleaseAll();
-            EventRuntimeSettings runtimeSettings;
-            runtimeSettings.bounds = {&m_modelCache, RuntimeModelBounds};
-            runtimeSettings.mesh = {&m_modelCache, RuntimeCollisionMesh};
-            runtimeSettings.sceneProvider = {this, &EditorPanels::LoadPlayScene};
-            runtimeSettings.logSink = RuntimeLogSink;
-            runtimeSettings.logContext = &m_consoleMessages;
-            runtimeSettings.projectRoot = m_project.rootPath;
-            runtimeSettings.sceneName = CurrentSceneName();
-            if (m_hasProject) {
-                for (const ProjectScene& entry : m_project.scenes)
-                    runtimeSettings.sceneNames.push_back(entry.name);
-            }
-            m_sceneRuntime.Start(CurrentSceneName(), Scene(scene), runtimeSettings);
-            m_playSceneSwitched = false;
-            NotePlaySceneStarted(renderer);
-            SetStatus("Play mode (fixed 60 Hz)");
         }
         toolbar.Record();
     } else {
@@ -2795,10 +2800,15 @@ std::filesystem::path EditorPanels::ResolveModelPath(const SceneObject& object) 
 void EditorPanels::EnsureModelsUploaded(const Scene& scene,
                                         eg::render::IRenderer& renderer)
 {
+    // While playing, models must be present immediately (bounds/collision
+    // read them), so imports block; in edit mode they load in the background
+    // and the placeholder shows meanwhile.
+    const bool blocking = m_runtimeSession.IsPlaying();
     for (const SceneObject& object : scene.Objects()) {
         if (object.type != ObjectType::Model) continue;
         std::string error;
-        if (m_modelCache.EnsureUploaded(object, ResolveModelPath(object), renderer, &error))
+        if (m_modelCache.EnsureUploaded(object, ResolveModelPath(object), renderer,
+                                        blocking, &error) != ModelLoadState::Failed)
             continue;
         const std::string key =
             eg::render::ModelMeshKey(object.modelPath, object.modelHash);
