@@ -469,19 +469,27 @@ bool Scene::SetParent(const std::uint64_t id, const std::uint64_t parentId)
 
 SceneObject* Scene::FindObject(const std::uint64_t id)
 {
-    // A dead runtime slot is gone for every consumer; its id is never found.
-    for (SceneObject& object : m_objects) {
-        if (object.id == id && !object.runtimeDead)
-            return &object;
-    }
-    return nullptr;
+    return const_cast<SceneObject*>(static_cast<const Scene&>(*this).FindObject(id));
 }
 
 const SceneObject* Scene::FindObject(const std::uint64_t id) const
 {
-    for (const SceneObject& object : m_objects) {
-        if (object.id == id && !object.runtimeDead)
+    // The cache is only a hint: callers mutate Objects() directly, so a
+    // cached index is trusted only when it is in range and still holds the
+    // same live object. Anything else falls back to the linear search.
+    const auto cached = m_indexCache.find(id);
+    if (cached != m_indexCache.end() && cached->second < m_objects.size()) {
+        const SceneObject& candidate = m_objects[cached->second];
+        if (candidate.id == id && !candidate.runtimeDead)
+            return &candidate;
+    }
+    // A dead runtime slot is gone for every consumer; its id is never found.
+    for (std::size_t index = 0; index < m_objects.size(); ++index) {
+        const SceneObject& object = m_objects[index];
+        if (object.id == id && !object.runtimeDead) {
+            m_indexCache[id] = index;
             return &object;
+        }
     }
     return nullptr;
 }

@@ -683,6 +683,51 @@ void TestTransformInterpolation()
           "apply after clear does nothing");
 }
 
+void TestFindObjectCache()
+{
+    eg::Scene scene;
+    eg::SceneObject& firstRef = scene.AddObject(eg::ObjectType::Cube);
+    firstRef.name = "first";
+    const std::uint64_t firstId = firstRef.id;
+    eg::SceneObject& secondRef = scene.AddObject(eg::ObjectType::Cube);
+    secondRef.name = "second";
+    const std::uint64_t secondId = secondRef.id;
+    eg::SceneObject& thirdRef = scene.AddObject(eg::ObjectType::Cube);
+    thirdRef.name = "third";
+    const std::uint64_t thirdId = thirdRef.id;
+
+    // Prime the cache, then remove an earlier object: indices shift.
+    Check(scene.FindObject(secondId) != nullptr, "setup: second object found");
+    Check(scene.RemoveObject(firstId), "setup: first object removed");
+    const eg::SceneObject* second = scene.FindObject(secondId);
+    Check(second != nullptr && second->name == "second",
+          "lookup stays correct after an earlier removal shifts indices");
+    Check(scene.FindObject(firstId) == nullptr, "a removed object is not found");
+
+    // Reorder through Objects() directly (the cache is not invalidated).
+    std::swap(scene.Objects().front(), scene.Objects().back());
+    Check(scene.FindObject(secondId)->name == "second",
+          "lookup stays correct after reordering Objects()");
+    Check(scene.FindObject(thirdId)->name == "third",
+          "lookup stays correct after reordering Objects() (third)");
+
+    // A runtimeDead object is never returned, even when the cache knows it.
+    scene.FindObject(secondId)->runtimeDead = true;
+    Check(scene.FindObject(secondId) == nullptr,
+          "a runtimeDead object is never returned, even if cached");
+
+    // ReplaceObjects swaps the whole list under the cache.
+    std::vector<eg::SceneObject> replacements;
+    replacements.push_back(eg::SceneObject{});
+    replacements.back().id = 4242;
+    replacements.back().name = "replacement";
+    Check(scene.ReplaceObjects(replacements), "setup: objects replaced");
+    Check(scene.FindObject(thirdId) == nullptr, "replaced-away objects are not found");
+    const eg::SceneObject* replacement = scene.FindObject(4242);
+    Check(replacement != nullptr && replacement->name == "replacement",
+          "lookup finds objects added by ReplaceObjects");
+}
+
 } // namespace
 
 int main()
@@ -701,6 +746,7 @@ int main()
     TestModelLoadsInBackground();
     TestClearWhileModelLoading();
     TestTransformInterpolation();
+    TestFindObjectCache();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }
