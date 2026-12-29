@@ -502,6 +502,9 @@ public:
     std::unordered_map<std::string, MeshHandle> meshKeys;
     std::unordered_map<MeshHandle, CachedMesh> meshes;
     MeshHandle nextMeshHandle = 1;
+    // Bumped whenever the mesh set changes; cached shadow maps record the
+    // generation they rendered at and re-render when it moves.
+    std::uint64_t meshGeneration = 0;
     struct MaterialBinding {
         RefCntAutoPtr<IShaderResourceBinding> resources;
         std::array<TextureHandle, 11> textures{};
@@ -604,6 +607,10 @@ public:
         Uint32 size = 0;
         eg::DirectionalShadowKey key{};
         bool hasKey = false;
+        // Mesh generation at render time: mesh availability is not part of
+        // the engine key, so a model that finished importing after the map
+        // rendered (or vanished on device recovery) must invalidate it.
+        std::uint64_t meshGeneration = 0;
     };
     std::unordered_map<std::uint64_t, ShadowMapEntry> shadowMaps;
     std::array<ITextureView*, 8> currentShadowViews{};
@@ -1048,6 +1055,7 @@ public:
             if (entry.size != mapSize && !CreateShadowMapTexture(entry, mapSize))
                 continue;
             const bool cacheValid = entry.hasKey && entry.shaderView != nullptr &&
+                entry.meshGeneration == meshGeneration &&
                 ShadowKeyMatchesScene(entry.key, scene);
             if (!cacheValid) {
                 RenderShadowMap(entry, scene, lightViewProjection);
@@ -1061,6 +1069,7 @@ public:
                     }
                 }
                 entry.hasKey = true;
+                entry.meshGeneration = meshGeneration;
             }
             currentShadowViews[slot] = entry.shaderView;
             lightShadowMapSizes[slot] = static_cast<float>(mapSize);
@@ -1405,6 +1414,7 @@ public:
         const MeshHandle handle = nextMeshHandle++;
         meshKeys.emplace(entry.key, handle);
         meshes.emplace(handle, std::move(entry));
+        ++meshGeneration;
         return handle;
     }
 
@@ -1415,6 +1425,7 @@ public:
         if (--found->second.references > 0) return;
         meshKeys.erase(found->second.key);
         meshes.erase(found);
+        ++meshGeneration;
     }
 
     bool HasMesh(const std::string_view cacheKey) const
@@ -1435,6 +1446,7 @@ public:
         meshes.clear();
         meshKeys.clear();
         nextMeshHandle = 1;
+        ++meshGeneration;
     }
 
     std::filesystem::path ResolveMaterialPath(const eg::Material& material,
