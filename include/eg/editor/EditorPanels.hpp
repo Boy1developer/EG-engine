@@ -3,6 +3,7 @@
 #include <eg/engine/DirtyCheckPolicy.hpp>
 #include <eg/engine/EditorSettings.hpp>
 #include <eg/engine/EventRuntime.hpp>
+#include <eg/engine/Interpolation.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneRuntime.hpp>
@@ -232,6 +233,8 @@ private:
     // The clock lives in m_runtimeSession; the scenes and their event
     // runtimes live in the stack (switch actions push/pop/replace entries).
     SceneRuntime m_sceneRuntime;
+    // Pre-tick transforms for rendering between fixed ticks during Play.
+    eg::TransformInterpolator m_interpolator;
     // Copy of the untitled scene at Play start, so a switch back to it (its
     // name is empty without a project) can reload it from the provider.
     std::optional<Scene> m_untitledPlayScene;

@@ -54,6 +54,25 @@ constexpr FileDialogFilter kTextureFilters[] = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.tga"}, {L"All Files", L"*.*"}};
 constexpr FileDialogFilter kProjectFilters[] = {{L"EG Engine Projects", L"*.egproj"}};
 
+// Applies interpolated transforms for the duration of one render call and
+// restores the simulated transforms immediately after, so picking, events
+// and the next tick capture only ever see real values.
+struct InterpolatedRenderScope {
+    InterpolatedRenderScope(eg::TransformInterpolator& interpolator, Scene& scene,
+                            const float alpha)
+        : m_interpolator(interpolator), m_scene(scene)
+    {
+        m_interpolator.Apply(m_scene, alpha);
+    }
+    ~InterpolatedRenderScope() { m_interpolator.Restore(m_scene); }
+    InterpolatedRenderScope(const InterpolatedRenderScope&) = delete;
+    InterpolatedRenderScope& operator=(const InterpolatedRenderScope&) = delete;
+
+private:
+    eg::TransformInterpolator& m_interpolator;
+    Scene& m_scene;
+};
+
 // Adapters for the event runtime: model bounds come from the editor cache and
 // runtime diagnostics go to the Console panel.
 bool RuntimeModelBounds(void* context, const SceneObject& object, Vec3& minimum, Vec3& maximum)
@@ -797,6 +816,7 @@ void EditorPanels::RestoreRecovery(Scene& scene)
         m_runtimeSession.Stop();
         m_sceneRuntime.Stop();
         m_untitledPlayScene.reset();
+        m_interpolator.Clear();
         m_inputLatch.ReleaseAll();
     }
     m_eventSheetPanel.Reset();
@@ -1082,6 +1102,7 @@ void EditorPanels::ResetSceneState(Scene&& loadedScene, Scene& scene,
         m_runtimeSession.Stop();
         m_sceneRuntime.Stop();
         m_untitledPlayScene.reset();
+        m_interpolator.Clear();
         m_inputLatch.ReleaseAll();
     }
     m_eventSheetPanel.Reset();
@@ -1693,6 +1714,8 @@ void EditorPanels::Draw(Scene& scene, SceneViewportRenderer& viewport,
                                    m_centerView == CenterView::Events);
     m_runtimeSession.AdvanceClock(ImGui::GetIO().DeltaTime,
                                   [this](double fixedDelta) {
+                                      if (Scene* active = m_sceneRuntime.ActiveScene())
+                                          m_interpolator.Capture(*active);
                                       m_sceneRuntime.Tick(static_cast<float>(fixedDelta),
                                                           m_inputLatch.ConsumeForTick());
                                   });
@@ -1841,7 +1864,9 @@ bool EditorPanels::LoadPlayScene(void* context, const std::string& name, Scene& 
 void EditorPanels::PlaySceneSwitch(void* context, SceneRuntime& runtime)
 {
     (void)runtime;
-    static_cast<EditorPanels*>(context)->m_playSceneSwitched = true;
+    EditorPanels* panels = static_cast<EditorPanels*>(context);
+    panels->m_interpolator.Clear();
+    panels->m_playSceneSwitched = true;
 }
 
 void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& renderer)
@@ -2025,6 +2050,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
                 else
                     m_untitledPlayScene = scene;
                 m_runtimeSession.StartClockOnly();
+                m_interpolator.Clear();
                 m_sceneRuntime.SetSwitchSink(&EditorPanels::PlaySceneSwitch, this);
                 m_inputLatch.ReleaseAll();
                 EventRuntimeSettings runtimeSettings;
@@ -2070,6 +2096,7 @@ void EditorPanels::DrawSceneToolbar(Scene& scene, eg::render::IRenderer& rendere
             m_runtimeSession.Stop();
             m_sceneRuntime.Stop();
             m_untitledPlayScene.reset();
+            m_interpolator.Clear();
             renderer.ClearMaterialCache();
             m_inputLatch.ReleaseAll();
             SetStatus("Edit mode");
@@ -3224,7 +3251,15 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
                                 static_cast<std::uint32_t>(size.y));
         renderer.SetAssetBasePath(AssetBaseDirectory());
         EnsureModelsUploaded(scene, renderer);
+        // Between fixed ticks, draw interpolated transforms; the scope
+        // restores the real ones immediately after rendering.
+        std::optional<InterpolatedRenderScope> interpolated;
+        if (m_runtimeSession.IsPlaying() && !m_runtimeSession.IsPaused()) {
+            interpolated.emplace(m_interpolator, scene,
+                                 static_cast<float>(m_runtimeSession.InterpolationAlpha()));
+        }
         renderer.RenderScene(scene, m_camera);
+        interpolated.reset();
         const auto textureId = reinterpret_cast<ImTextureID>(renderer.ViewportTexture());
         ImGui::Image(textureId, size);
         if (!m_runtimeSession.IsPlaying() && ImGui::BeginDragDropTarget()) {

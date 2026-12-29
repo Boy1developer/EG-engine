@@ -3,6 +3,7 @@
 #include <eg/engine/AssetCopy.hpp>
 #include <eg/engine/AtomicFile.hpp>
 #include <eg/engine/DirtyCheckPolicy.hpp>
+#include <eg/engine/Interpolation.hpp>
 #include <eg/engine/Recovery.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/ProjectSerializer.hpp>
@@ -585,6 +586,103 @@ void TestClearWhileModelLoading()
     Check(cache.Find(object) != nullptr, "the model is cached after reloading");
 }
 
+void TestTransformInterpolation()
+{
+    eg::Transform previous;
+    previous.position = {0.0F, 0.0F, 0.0F};
+    previous.rotation = {0.0F, 350.0F, 0.0F};
+    previous.scale = {1.0F, 2.0F, 3.0F};
+    eg::Transform current;
+    current.position = {2.0F, 4.0F, 6.0F};
+    current.rotation = {0.0F, 10.0F, 30.0F};
+    current.scale = {3.0F, 4.0F, 5.0F};
+
+    const eg::Transform atStart = eg::InterpolateTransform(previous, current, 0.0F);
+    Check(atStart.position.x == 0.0F && atStart.position.y == 0.0F &&
+              atStart.position.z == 0.0F,
+          "alpha 0 keeps the previous position");
+    Check(atStart.scale.x == 1.0F && atStart.scale.y == 2.0F && atStart.scale.z == 3.0F,
+          "alpha 0 keeps the previous scale");
+
+    const eg::Transform middle = eg::InterpolateTransform(previous, current, 0.5F);
+    Check(middle.position.x == 1.0F && middle.position.y == 2.0F && middle.position.z == 3.0F,
+          "alpha 0.5 halves the position");
+    Check(middle.scale.x == 2.0F && middle.scale.y == 3.0F && middle.scale.z == 4.0F,
+          "alpha 0.5 halves the scale");
+    // 350 -> 10 takes the short way through 0/360, never backwards through 180.
+    Check(eg::WrapDegrees360(middle.rotation.y) == 0.0F,
+          "rotation wraps through 0 along the shortest arc");
+    Check(middle.rotation.z == 15.0F, "rotation lerps along the shortest arc");
+
+    const eg::Transform atEnd = eg::InterpolateTransform(previous, current, 1.0F);
+    Check(atEnd.position.x == 2.0F && atEnd.position.y == 4.0F && atEnd.position.z == 6.0F,
+          "alpha 1 reaches the current position");
+
+    eg::Transform teleported = current;
+    teleported.position = {100.0F, 0.0F, 0.0F};
+    const eg::Transform snapped = eg::InterpolateTransform(previous, teleported, 0.5F);
+    Check(snapped.position.x == 100.0F, "a teleport snaps to the current transform");
+
+    // Capture/Apply/Restore around a simulated tick.
+    eg::Scene scene;
+    eg::SceneObject& movingRef = scene.AddObject(eg::ObjectType::Cube);
+    movingRef.transform = previous;
+    const std::uint64_t movingId = movingRef.id;
+    eg::SceneObject& deadRef = scene.AddObject(eg::ObjectType::Cube);
+    deadRef.transform = previous;
+    const std::uint64_t deadId = deadRef.id;
+
+    eg::TransformInterpolator interpolator;
+    interpolator.Capture(scene);
+    eg::SceneObject& ticked = *scene.FindObject(movingId);
+    ticked.transform = current;
+    eg::SceneObject& died = *scene.FindObject(deadId);
+    died.transform.position = {7.0F, 7.0F, 7.0F};
+    died.runtimeDead = true;
+
+    // An object created after the capture (mid-tick) is left alone.
+    eg::SceneObject& createdRef = scene.AddObject(eg::ObjectType::Cube);
+    const std::uint64_t createdId = createdRef.id;
+    createdRef.transform.position = {9.0F, 9.0F, 9.0F};
+
+    // Applying to a different scene is a no-op.
+    eg::Scene other;
+    eg::SceneObject& outsider = other.AddObject(eg::ObjectType::Cube);
+    outsider.transform.position = {5.0F, 5.0F, 5.0F};
+    interpolator.Apply(other, 0.5F);
+    Check(outsider.transform.position.x == 5.0F,
+          "apply ignores a scene other than the captured one");
+
+    interpolator.Apply(scene, 0.5F);
+    const eg::SceneObject& movingNow = *scene.FindObject(movingId);
+    Check(movingNow.transform.position.x == 1.0F && movingNow.transform.position.y == 2.0F,
+          "apply renders between ticks");
+    const eg::SceneObject& createdNow = *scene.FindObject(createdId);
+    Check(createdNow.transform.position.x == 9.0F,
+          "objects created after capture keep their transform");
+    // FindObject never returns runtimeDead objects, so scan Objects() here.
+    const eg::SceneObject* deadNow = nullptr;
+    for (const eg::SceneObject& object : scene.Objects()) {
+        if (object.id == deadId)
+            deadNow = &object;
+    }
+    Check(deadNow != nullptr && deadNow->transform.position.x == 7.0F,
+          "runtimeDead objects are never interpolated");
+
+    interpolator.Restore(scene);
+    const eg::SceneObject& restored = *scene.FindObject(movingId);
+    Check(restored.transform.position.x == 2.0F && restored.transform.position.y == 4.0F &&
+              restored.transform.position.z == 6.0F,
+          "restore returns the exact ticked values");
+    Check(eg::WrapDegrees360(restored.transform.rotation.y) == 10.0F,
+          "restore returns the exact ticked rotation");
+
+    interpolator.Clear();
+    interpolator.Apply(scene, 0.5F);
+    Check(scene.FindObject(movingId)->transform.position.x == 2.0F,
+          "apply after clear does nothing");
+}
+
 } // namespace
 
 int main()
@@ -602,6 +700,7 @@ int main()
     TestFailedModelLoadRemembered();
     TestModelLoadsInBackground();
     TestClearWhileModelLoading();
+    TestTransformInterpolation();
     std::cout << "Robustness tests passed\n";
     return EXIT_SUCCESS;
 }

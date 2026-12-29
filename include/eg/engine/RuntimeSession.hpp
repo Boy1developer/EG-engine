@@ -83,6 +83,7 @@ public:
     double ElapsedSeconds() const { return m_elapsedSeconds; }
     double LastDeltaSeconds() const { return m_lastDeltaSeconds; }
     double FixedDeltaSeconds() const { return m_clock.StepSeconds(); }
+    double InterpolationAlpha() const { return m_clock.InterpolationAlpha(); }
 
 private:
     std::optional<Scene> m_scene;
