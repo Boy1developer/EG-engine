@@ -1,5 +1,9 @@
 #include "EditorPanelsInternal.hpp"
 
+#include <eg/editor/EditorHistory.hpp>
+#include <eg/engine/Scene.hpp>
+
+#include <algorithm>
 #include <cstdlib>
 
 namespace eg::editor::detail {
@@ -42,6 +46,21 @@ std::filesystem::path RecentProjectsStoragePath()
     if (directory.empty())
         return {};
     return directory / "recent-projects.txt";
+}
+
+SceneSnapshot CaptureSceneSnapshot(const Scene& scene)
+{
+    return {scene.Objects(), scene.HemisphereLights(), scene.Events()};
+}
+
+bool NumericFloat(const char* label, float& value, const float step, const float minimum,
+                  const float maximum, const char* format)
+{
+    const bool changed = ImGui::InputFloat(label, &value, step, step * 10.0F, format);
+    const float clamped = (std::clamp)(value, minimum, maximum);
+    const bool clampedChanged = clamped != value;
+    value = clamped;
+    return changed || clampedChanged;
 }
 
 } // namespace eg::editor::detail

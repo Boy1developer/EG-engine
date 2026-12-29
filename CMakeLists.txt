@@ -380,7 +380,9 @@ add_library(eg_editor_panels STATIC
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
     src/editor/EditorPanelsInternal.cpp
+    src/editor/EditorPanelsModels.cpp
     src/editor/EditorPanelsProject.cpp
+    src/editor/EditorPanelsViewport.cpp
     src/editor/EventInputMap.cpp
     src/editor/EventIcons.cpp
     src/editor/EventPickerDialog.cpp
