@@ -1,7 +1,7 @@
 # Third-party notices
 
 This project incorporates the following third-party software. Its license remains
-separate from the EG Engine license (AGPL-3.0) in `LICENSE`.
+separate from the EG Engine license (Apache-2.0) in `LICENSE`.
 
 ## Diligent Engine
 
