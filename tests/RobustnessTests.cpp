@@ -593,7 +593,7 @@ void TestTransformInterpolation()
     previous.rotation = {0.0F, 350.0F, 0.0F};
     previous.scale = {1.0F, 2.0F, 3.0F};
     eg::Transform current;
-    current.position = {2.0F, 4.0F, 6.0F};
+    current.position = {1.0F, 2.0F, 2.0F};
     current.rotation = {0.0F, 10.0F, 30.0F};
     current.scale = {3.0F, 4.0F, 5.0F};
 
@@ -605,7 +605,7 @@ void TestTransformInterpolation()
           "alpha 0 keeps the previous scale");
 
     const eg::Transform middle = eg::InterpolateTransform(previous, current, 0.5F);
-    Check(middle.position.x == 1.0F && middle.position.y == 2.0F && middle.position.z == 3.0F,
+    Check(middle.position.x == 0.5F && middle.position.y == 1.0F && middle.position.z == 1.0F,
           "alpha 0.5 halves the position");
     Check(middle.scale.x == 2.0F && middle.scale.y == 3.0F && middle.scale.z == 4.0F,
           "alpha 0.5 halves the scale");
@@ -615,7 +615,7 @@ void TestTransformInterpolation()
     Check(middle.rotation.z == 15.0F, "rotation lerps along the shortest arc");
 
     const eg::Transform atEnd = eg::InterpolateTransform(previous, current, 1.0F);
-    Check(atEnd.position.x == 2.0F && atEnd.position.y == 4.0F && atEnd.position.z == 6.0F,
+    Check(atEnd.position.x == 1.0F && atEnd.position.y == 2.0F && atEnd.position.z == 2.0F,
           "alpha 1 reaches the current position");
 
     eg::Transform teleported = current;
@@ -655,7 +655,7 @@ void TestTransformInterpolation()
 
     interpolator.Apply(scene, 0.5F);
     const eg::SceneObject& movingNow = *scene.FindObject(movingId);
-    Check(movingNow.transform.position.x == 1.0F && movingNow.transform.position.y == 2.0F,
+    Check(movingNow.transform.position.x == 0.5F && movingNow.transform.position.y == 1.0F,
           "apply renders between ticks");
     const eg::SceneObject& createdNow = *scene.FindObject(createdId);
     Check(createdNow.transform.position.x == 9.0F,
@@ -671,15 +671,15 @@ void TestTransformInterpolation()
 
     interpolator.Restore(scene);
     const eg::SceneObject& restored = *scene.FindObject(movingId);
-    Check(restored.transform.position.x == 2.0F && restored.transform.position.y == 4.0F &&
-              restored.transform.position.z == 6.0F,
+    Check(restored.transform.position.x == 1.0F && restored.transform.position.y == 2.0F &&
+              restored.transform.position.z == 2.0F,
           "restore returns the exact ticked values");
     Check(eg::WrapDegrees360(restored.transform.rotation.y) == 10.0F,
           "restore returns the exact ticked rotation");
 
     interpolator.Clear();
     interpolator.Apply(scene, 0.5F);
-    Check(scene.FindObject(movingId)->transform.position.x == 2.0F,
+    Check(scene.FindObject(movingId)->transform.position.x == 1.0F,
           "apply after clear does nothing");
 }
 
