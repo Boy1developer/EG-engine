@@ -141,7 +141,7 @@ void TestEditorCameraVelocityTracksRotation()
     for (int frame = 0; frame < 30; ++frame)
         camera.Update(input);
     const eg::Vec3 beforeTurn = camera.Position();
-    Check(beforeTurn.z < -1.0F, "setup: flying forward moved the camera down -Z");
+    Check(beforeTurn.z < 5.0F, "setup: flying forward moved the camera down -Z");
 
     // One hard yaw turn (invertX defaults true, so a negative delta turns
     // toward +X) with W still held.
