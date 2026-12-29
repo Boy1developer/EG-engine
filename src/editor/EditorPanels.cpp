@@ -862,10 +862,12 @@ bool EditorPanels::IsSceneDirty(const Scene& scene)
     bool inputEvent = false;
     for (int button = 0; button < ImGuiMouseButton_COUNT; ++button)
         inputEvent = inputEvent || io.MouseReleased[button];
-    if (m_prevKeysDown.size() != static_cast<std::size_t>(ImGuiKey_COUNT))
-        m_prevKeysDown.assign(static_cast<std::size_t>(ImGuiKey_COUNT), false);
-    for (int key = 0; key < ImGuiKey_COUNT; ++key) {
-        const std::size_t index = static_cast<std::size_t>(key);
+    if (m_prevKeysDown.size() != static_cast<std::size_t>(ImGuiKey_NamedKey_COUNT))
+        m_prevKeysDown.assign(static_cast<std::size_t>(ImGuiKey_NamedKey_COUNT), false);
+    // Only named keys are valid for IsKeyDown (unnamed indices trip an ImGui
+    // debug assertion; 0..511 are not keys).
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
+        const std::size_t index = static_cast<std::size_t>(key - ImGuiKey_NamedKey_BEGIN);
         const bool downNow = ImGui::IsKeyDown(static_cast<ImGuiKey>(key));
         inputEvent = inputEvent || (downNow != static_cast<bool>(m_prevKeysDown[index]));
         m_prevKeysDown[index] = downNow;
