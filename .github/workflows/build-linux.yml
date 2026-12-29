@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [Release]
+        configuration: [Release, Debug]
     steps:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-fetchcontent-${{ hashFiles('CMakeLists.txt') }}
+          key: ${{ runner.os }}-cmake-fetchcontent-${{ matrix.configuration }}-${{ hashFiles('CMakeLists.txt') }}
 
       - name: Install X11, XCB, Vulkan, GTK and Xvfb packages
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev vulkan-tools vulkan-validationlayers mesa-vulkan-drivers libgtk-3-dev xvfb xauth
