@@ -1,7 +1,7 @@
 # Third-party notices
 
 This project incorporates the following third-party software. Its license remains
-separate from the EG Engine MIT License in `LICENSE`.
+separate from the EG Engine license (Apache-2.0 WITH LLVM-exception) in `LICENSE`.
 
 ## Diligent Engine
 
