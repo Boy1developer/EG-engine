@@ -13,6 +13,7 @@
 #include <cstring>
 #include <cwchar>
 #include <exception>
+#include <vector>
 
 namespace {
 
@@ -237,14 +238,13 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         if (g_cursorMode != eg::CursorMode::Locked)
             return DefWindowProcW(window, message, wParam, lParam);
         // Batched drain: a high polling-rate mouse sends many events per
-        // frame. Fixed stack buffer, no heap allocation.
-        alignas(RAWINPUT) BYTE buffer[16 * sizeof(RAWINPUT) + 8 * sizeof(RAWINPUTHEADER)]{};
-        UINT size = sizeof(buffer);
-        const UINT count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(buffer), &size,
-                                            sizeof(RAWINPUTHEADER));
-        if (count != static_cast<UINT>(-1)) {
-            ++g_rawBatchCalls;
-            RAWINPUT* input = reinterpret_cast<RAWINPUT*>(buffer);
+        // frame. The stack buffer covers ordinary frames; when more events
+        // are queued than it holds (slow frames at a high polling rate),
+        // GetRawInputBuffer fails without consuming anything, so retry once
+        // with a heap buffer sized to the request - dropping the batch
+        // instead would freeze mouse look until the queue shrank again,
+        // then apply the whole backlog as one jump.
+        const auto drainEvents = [](RAWINPUT* input, const UINT count) {
             for (UINT index = 0; index < count; ++index) {
                 ++g_rawEventsThisFrame;
                 if (input->header.dwType == RIM_TYPEMOUSE) {
@@ -258,6 +258,22 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
                     }
                 }
                 input = NextRawInputBlock(input);
+            }
+        };
+        alignas(RAWINPUT) BYTE buffer[16 * sizeof(RAWINPUT) + 8 * sizeof(RAWINPUTHEADER)]{};
+        UINT size = sizeof(buffer);
+        UINT count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(buffer), &size,
+                                            sizeof(RAWINPUTHEADER));
+        if (count != static_cast<UINT>(-1)) {
+            ++g_rawBatchCalls;
+            drainEvents(reinterpret_cast<PRAWINPUT>(buffer), count);
+        } else if (size > sizeof(buffer)) {
+            std::vector<BYTE> heapBuffer(size);
+            count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(heapBuffer.data()), &size,
+                                      sizeof(RAWINPUTHEADER));
+            if (count != static_cast<UINT>(-1)) {
+                ++g_rawBatchCalls;
+                drainEvents(reinterpret_cast<PRAWINPUT>(heapBuffer.data()), count);
             }
         }
         DefWindowProcW(window, message, wParam, lParam);
