@@ -257,7 +257,62 @@ void EditorPanels::DrawViewport(Scene& scene, SceneViewportRenderer& viewport,
             input.moveDown = ImGui::IsKeyDown(ImGuiKey_Q);
             input.moveUp = ImGui::IsKeyDown(ImGuiKey_E);
         }
+        const bool flyingBefore = m_camera.IsFlying();
+        const float yawBefore = m_camera.Yaw();
+        const float pitchBefore = m_camera.Pitch();
+        const Vec3 positionBefore = m_camera.Position();
         m_camera.Update(input);
+        // TEMPORARY camera diagnostic (owner report: rotation breaks while
+        // RMB is held and WASD is pressed, still present after two fixes;
+        // remove after diagnosis). One line per relevant frame to
+        // %TEMP%\eg-camera-debug.log.
+        if (input.rightPressed || input.rightDown || flyingBefore || m_camera.IsFlying()) {
+            static std::ofstream cameraDebugLog;
+            static int cameraDebugLines = 0;
+            if (!cameraDebugLog.is_open() && cameraDebugLines == 0) {
+                std::error_code tempError;
+                cameraDebugLog.open(
+                    std::filesystem::temp_directory_path(tempError) / "eg-camera-debug.log",
+                    std::ios::trunc);
+                if (cameraDebugLog)
+                    cameraDebugLog << "# eg-camera-debug build=" EG_ENGINE_BUILD_COMMIT
+                                      " mode:N=Normal H=Hidden L=Locked keys:W1 A2 S4 D8 Q16 E32\n";
+            }
+            if (cameraDebugLog && cameraDebugLines < 20000) {
+                const Vec3 positionAfter = m_camera.Position();
+                int keyBits = 0;
+                if (input.moveForward) keyBits |= 1;
+                if (input.moveLeft) keyBits |= 2;
+                if (input.moveBackward) keyBits |= 4;
+                if (input.moveRight) keyBits |= 8;
+                if (input.moveDown) keyBits |= 16;
+                if (input.moveUp) keyBits |= 32;
+                const char modeChar = m_cursorLockDecision.effective == eg::CursorMode::Locked
+                                          ? 'L'
+                                          : (m_cursorLockDecision.effective ==
+                                                     eg::CursorMode::Hidden
+                                                 ? 'H'
+                                                 : 'N');
+                char line[640];
+                std::snprintf(
+                    line, sizeof(line),
+                    "f=%d dt=%.1f src=%s inDx=%.2f inDy=%.2f rawDx=%.2f rawDy=%.2f ioDx=%.2f "
+                    "ioDy=%.2f disc=%d mode=%c R=%d/%d keys=%d scroll=%.1f spd=%.2f fly=%d->%d "
+                    "yaw=%.4f->%.4f pitch=%.4f->%.4f dPos=%.3f,%.3f,%.3f rawEv=%llu\n",
+                    cameraDebugLines, input.deltaTime * 1000.0F, flyingBefore ? "raw" : "io",
+                    input.mouseDeltaX, input.mouseDeltaY, m_rawMouseDeltaX, m_rawMouseDeltaY,
+                    io.MouseDelta.x, io.MouseDelta.y, discardMouseDelta ? 1 : 0, modeChar,
+                    input.rightPressed ? 1 : 0, input.rightDown ? 1 : 0, keyBits,
+                    input.scroll, m_camera.Speed(), flyingBefore ? 1 : 0,
+                    m_camera.IsFlying() ? 1 : 0, yawBefore, m_camera.Yaw(), pitchBefore,
+                    m_camera.Pitch(), positionAfter.x - positionBefore.x,
+                    positionAfter.y - positionBefore.y, positionAfter.z - positionBefore.z,
+                    static_cast<unsigned long long>(m_debugRawEvents));
+                cameraDebugLog << line;
+                cameraDebugLog.flush();
+                ++cameraDebugLines;
+            }
+        }
         if (viewportShortcutsAllowed) {
             const bool command = io.KeyCtrl || io.KeySuper;
             if (command && ImGui::IsKeyPressed(ImGuiKey_D, false)) {
