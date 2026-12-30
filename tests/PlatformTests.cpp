@@ -70,6 +70,12 @@ int main(const int argc, char** argv)
     Check(platform->ClipboardText() == "EG Engine platform clipboard",
           "clipboard round trip");
 
+    // Waiting for events must return (after at most the timeout), not hang.
+    const auto waitStart = std::chrono::steady_clock::now();
+    platform->WaitEvents(0.01);
+    Check(std::chrono::steady_clock::now() - waitStart < std::chrono::seconds(5),
+          "WaitEvents returns promptly");
+
     platform->SetCursorMode(eg::CursorMode::Hidden);
     Check(platform->GetCursorMode() == eg::CursorMode::Hidden, "hidden cursor mode");
     platform->SetCursorMode(eg::CursorMode::Locked);

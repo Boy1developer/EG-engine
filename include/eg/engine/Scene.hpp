@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace eg {
@@ -250,6 +251,9 @@ public:
 
 private:
     std::vector<SceneObject> m_objects;
+    // Last known index per object id (see FindObject); validated on every
+    // use, so direct mutation of Objects() cannot stale it into a wrong hit.
+    mutable std::unordered_map<std::uint64_t, std::size_t> m_indexCache;
     std::vector<ObjectTemplate> m_templates;
     std::vector<HemisphereLight> m_hemisphereLights;
     EventSheet m_eventSheet;

@@ -288,7 +288,7 @@ void ModelImportDialog::DrawPreview(eg::render::IRenderer& renderer, ModelCache&
         previewScene.Objects().push_back(preview);
         std::string uploadError;
         cache.EnsureUploaded(previewScene.Objects().front(), m_sourcePath, renderer,
-                             &uploadError);
+                             false, &uploadError);
         if (!m_focusDone) {
             if (const ModelData* cached =
                     cache.Find(previewScene.Objects().front())) {

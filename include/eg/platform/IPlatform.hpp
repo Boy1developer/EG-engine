@@ -69,9 +69,18 @@ public:
     // Drains the OS event queue and refreshes Events().
     virtual void PumpEvents() = 0;
     virtual const PlatformEvents& Events() const = 0;
+    // Blocks until an OS event arrives or the timeout (seconds) elapses.
+    // Hosts wait here instead of busy-looping while minimized.
+    virtual void WaitEvents(double timeoutSeconds) = 0;
 
     virtual bool ShouldClose() const = 0;
     virtual void RequestClose() = 0;
+    // Clears a pending OS close request so the editor can ask about unsaved
+    // changes first. No-ops by default; hosts that intercept the close
+    // themselves (Win32 WM_CLOSE) never call this.
+    virtual void CancelClose() {}
+    // Un-minimizes the window so an unsaved-changes prompt is visible.
+    virtual void RestoreWindow() {}
 
     // Resizes the native window (the swap chain follows through the host).
     virtual void SetWindowSize(std::uint32_t width, std::uint32_t height) = 0;

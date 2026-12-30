@@ -197,6 +197,13 @@ discards them.
   restarting. Switching with unsaved changes asks first (Save / Discard /
   Cancel), and the window title shows the project name with a `*` while
   the scene is dirty.
+- **Your work is protected**: projects and scenes are written durably (the
+  previous copy stays intact until the new one is safely on disk, so a crash
+  mid-save never leaves a missing file), a damaged project file falls back
+  to its `.bak` backup, unsaved changes are prompted for when the window
+  closes, and the scene autosaves every 60 seconds to a recovery file -
+  reopening asks whether to restore it (a successful Save clears it). If the
+  editor itself crashes, it tries to write an emergency recovery copy first.
 - The scene bar in the top row lists every scene of the project: pick one
   to switch, use the up/down arrows to reorder them, or right-click a name
   to rename it (new scenes get automatic names). **New Scene** adds one.

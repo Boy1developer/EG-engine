@@ -10,7 +10,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
+#include <exception>
+#include <vector>
 
 namespace {
 
@@ -20,6 +23,7 @@ eg::render::DiligentRenderer* g_renderer = nullptr;
 eg::CursorMode g_cursorMode = eg::CursorMode::Normal;
 bool g_windowFocused = true;
 bool g_windowMinimized = false;
+bool g_closeRequested = false;
 bool g_rawInputRegistered = false;
 POINT g_lockPoint{};
 std::int32_t g_rawDx = 0;
@@ -234,14 +238,13 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         if (g_cursorMode != eg::CursorMode::Locked)
             return DefWindowProcW(window, message, wParam, lParam);
         // Batched drain: a high polling-rate mouse sends many events per
-        // frame. Fixed stack buffer, no heap allocation.
-        alignas(RAWINPUT) BYTE buffer[16 * sizeof(RAWINPUT) + 8 * sizeof(RAWINPUTHEADER)]{};
-        UINT size = sizeof(buffer);
-        const UINT count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(buffer), &size,
-                                            sizeof(RAWINPUTHEADER));
-        if (count != static_cast<UINT>(-1)) {
-            ++g_rawBatchCalls;
-            RAWINPUT* input = reinterpret_cast<RAWINPUT*>(buffer);
+        // frame. The stack buffer covers ordinary frames; when more events
+        // are queued than it holds (slow frames at a high polling rate),
+        // GetRawInputBuffer fails without consuming anything, so retry once
+        // with a heap buffer sized to the request - dropping the batch
+        // instead would freeze mouse look until the queue shrank again,
+        // then apply the whole backlog as one jump.
+        const auto drainEvents = [](RAWINPUT* input, const UINT count) {
             for (UINT index = 0; index < count; ++index) {
                 ++g_rawEventsThisFrame;
                 if (input->header.dwType == RIM_TYPEMOUSE) {
@@ -255,6 +258,22 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
                     }
                 }
                 input = NextRawInputBlock(input);
+            }
+        };
+        alignas(RAWINPUT) BYTE buffer[16 * sizeof(RAWINPUT) + 8 * sizeof(RAWINPUTHEADER)]{};
+        UINT size = sizeof(buffer);
+        UINT count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(buffer), &size,
+                                            sizeof(RAWINPUTHEADER));
+        if (count != static_cast<UINT>(-1)) {
+            ++g_rawBatchCalls;
+            drainEvents(reinterpret_cast<PRAWINPUT>(buffer), count);
+        } else if (size > sizeof(buffer)) {
+            std::vector<BYTE> heapBuffer(size);
+            count = GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(heapBuffer.data()), &size,
+                                      sizeof(RAWINPUTHEADER));
+            if (count != static_cast<UINT>(-1)) {
+                ++g_rawBatchCalls;
+                drainEvents(reinterpret_cast<PRAWINPUT>(heapBuffer.data()), count);
             }
         }
         DefWindowProcW(window, message, wParam, lParam);
@@ -332,6 +351,11 @@ LRESULT WINAPI WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM 
         if ((wParam & 0xfff0U) == SC_KEYMENU)
             return 0;
         break;
+    case WM_CLOSE:
+        // The editor decides through the unsaved-changes prompt; the loop
+        // stops only once the close is approved.
+        g_closeRequested = true;
+        return 0;
     case WM_DESTROY:
         // Never rely on the OS to release the clip after a crash; the normal
         // path releases here and again at shutdown.
@@ -428,6 +452,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
     eg::editor::EditorApp app;
     MSG message{};
     bool running = true;
+    try {
     while (running) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) {
@@ -439,6 +464,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         }
         if (!running)
             break;
+        if (g_closeRequested) {
+            g_closeRequested = false;
+            if (g_windowMinimized)
+                ShowWindow(window, SW_RESTORE);
+            app.RequestClose();
+        }
         if (g_windowMinimized) {
             WaitMessage();
             continue;
@@ -468,6 +499,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int showCo
         ApplyCursorMode(window, g_windowFocused ? app.Panels().WantedCursorMode()
                                                 : eg::CursorMode::Normal);
         app.EndFrame(renderer, nullptr);
+        if (app.CloseApproved())
+            running = false;
+    }
+    } catch (const std::exception& exception) {
+        app.Panels().EmergencySave(app.Scene());
+        std::wstring text = L"Unhandled exception: ";
+        text += std::wstring(exception.what(),
+                             exception.what() + std::strlen(exception.what()));
+        eg::editor::WriteStartupLog(text.c_str());
+        MessageBoxW(window, text.c_str(), L"EG Engine", MB_OK | MB_ICONERROR);
+        return 1;
+    } catch (...) {
+        app.Panels().EmergencySave(app.Scene());
+        eg::editor::WriteStartupLog(L"Unhandled unknown exception in the editor loop.");
+        MessageBoxW(window,
+                    L"The editor hit an unexpected error. An emergency recovery file was "
+                    L"written when possible.",
+                    L"EG Engine", MB_OK | MB_ICONERROR);
+        return 1;
     }
 
     g_renderer = nullptr;

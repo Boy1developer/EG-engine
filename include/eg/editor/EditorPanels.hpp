@@ -1,7 +1,9 @@
 #pragma once
 
+#include <eg/engine/DirtyCheckPolicy.hpp>
 #include <eg/engine/EditorSettings.hpp>
 #include <eg/engine/EventRuntime.hpp>
+#include <eg/engine/Interpolation.hpp>
 #include <eg/engine/Project.hpp>
 #include <eg/engine/Scene.hpp>
 #include <eg/engine/SceneRuntime.hpp>
@@ -72,6 +74,14 @@ public:
     void QueueFileDialog(FileDialogPurpose purpose);
     void ProcessPendingActions(std::uintptr_t ownerWindow, Scene& scene,
                                eg::render::IRenderer& renderer);
+    // Stages a Quit switch (ignored while another switch is pending) so the
+    // unsaved-changes prompt decides whether the window may close.
+    void RequestClose(const Scene& scene);
+    bool CloseApproved() const;
+    // Best-effort emergency recovery write used by the hosts' crash handlers.
+    void EmergencySave(const Scene& scene) noexcept;
+    // Suppresses the startup restore prompt (CI smoke runs).
+    void SetSuppressRestorePrompt(const bool suppress) { m_suppressRestorePrompt = suppress; }
     std::optional<FileDialogResult> TakeFileDialogResult();
     std::uint64_t SelectedObjectId() const { return m_selectedObjectId; }
     void AddRawMouseDelta(float deltaX, float deltaY);
@@ -127,7 +137,7 @@ private:
     // A validated project/scene switch waiting for the unsaved-changes
     // decision (or ready to finalize on the next processed frame).
     struct PendingProjectSwitch {
-        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject };
+        enum class Kind { OpenProject, NewProject, SwitchScene, NewSceneInProject, Quit };
         Kind kind = Kind::OpenProject;
         eg::Project project{};
         Scene scene{};
@@ -142,6 +152,10 @@ private:
     void ResolvePendingSwitch(Scene& scene, eg::render::IRenderer& renderer,
                               std::uintptr_t ownerWindow);
     void DrawUnsavedChangesPrompt();
+    void DrawRestorePrompt(Scene& scene);
+    void RestoreRecovery(Scene& scene);
+    void CheckForRecovery();
+    std::filesystem::path CurrentRecoveryPath() const;
     bool IsSceneDirty(const Scene& scene);
     bool SaveCurrentSceneAndProject(Scene& scene);
     void NoteSceneSaved(const Scene& scene);
@@ -219,6 +233,8 @@ private:
     // The clock lives in m_runtimeSession; the scenes and their event
     // runtimes live in the stack (switch actions push/pop/replace entries).
     SceneRuntime m_sceneRuntime;
+    // Pre-tick transforms for rendering between fixed ticks during Play.
+    eg::TransformInterpolator m_interpolator;
     // Copy of the untitled scene at Play start, so a switch back to it (its
     // name is empty without a project) can reload it from the provider.
     std::optional<Scene> m_untitledPlayScene;
@@ -271,12 +287,15 @@ private:
     bool m_dirtyCacheValid = false;
     bool m_dirtyCacheResult = false;
     std::uint64_t m_dirtyCacheStructureRevision = 0;
-    std::size_t m_dirtyCacheHistoryCursor = 0;
-    std::size_t m_dirtyCacheHistoryCount = 0;
+    std::uint64_t m_dirtyCacheHistoryGeneration = 0;
+    DirtyCheckPolicy m_dirtyCheckPolicy;
+    std::vector<bool> m_prevKeysDown;
+    bool m_itemWasActive = false;
     bool m_hasSavedScene = true; // Baseline: the empty startup scene.
     std::optional<FileDialogResult> m_projectDialogResult;
     std::optional<PendingProjectSwitch> m_pendingSwitch;
     SwitchDecision m_switchDecision = SwitchDecision::Pending;
+    bool m_closeApproved = false;
     bool m_unsavedPromptRequested = false;
     bool m_unsavedPromptShown = false;
     bool m_saveDialogForSwitch = false;
@@ -284,6 +303,12 @@ private:
     RecentProjects m_recentProjects;
     bool m_recentProjectsLoaded = false;
     bool m_frameDirty = false;
+    float m_autosaveTimer = 0.0F;
+    bool m_restorePromptPending = false;
+    bool m_restorePromptRequested = false;
+    bool m_restorePromptShown = false;
+    bool m_startupRecoveryChecked = false;
+    bool m_suppressRestorePrompt = false;
     std::string m_lastWindowTitle;
     std::string m_projectIniPath;
     const std::string m_defaultIniPath = "imgui.ini";

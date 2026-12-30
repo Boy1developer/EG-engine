@@ -1,4 +1,5 @@
 #include <eg/engine/SceneSerializer.hpp>
+#include <eg/engine/AtomicFile.hpp>
 #include <eg/engine/EventCatalog.hpp>
 #include <eg/engine/MaterialProperties.hpp>
 #include <eg/engine/ProjectPaths.hpp>
@@ -1267,44 +1268,11 @@ bool SaveScene(const Scene& scene, const std::filesystem::path& path, std::strin
 {
     std::string document;
     if (!SerializeScene(scene, document, error)) return false;
-    std::filesystem::path temporary = path;
-    temporary += ".tmp";
-    {
-        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-        if (!stream) {
-            SetError(error, "Could not open temporary scene file for writing: " + PathToUtf8(temporary));
-            return false;
-        }
-        stream.write(document.data(), static_cast<std::streamsize>(document.size()));
-        stream.flush();
-        if (!stream) {
-            stream.close();
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            SetError(error, "Failed to write the scene file: " + PathToUtf8(temporary));
-            return false;
-        }
-    }
-#ifdef _WIN32
-    if (MoveFileExW(temporary.c_str(), path.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-        const DWORD code = GetLastError();
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        SetError(error, "Could not replace the scene file (Windows error " +
-                            std::to_string(code) + ").");
+    std::string writeError;
+    if (!WriteFileDurably(path, document, false, &writeError)) {
+        SetError(error, "Could not save the scene file " + PathToUtf8(path) + ": " + writeError);
         return false;
     }
-#else
-    std::error_code renameError;
-    std::filesystem::rename(temporary, path, renameError);
-    if (renameError) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        SetError(error, "Could not replace the scene file: " + renameError.message());
-        return false;
-    }
-#endif
     if (error != nullptr) error->clear();
     return true;
 }

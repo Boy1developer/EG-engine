@@ -1,6 +1,9 @@
 #include <eg/engine/ProjectSerializer.hpp>
+#include <eg/engine/AtomicFile.hpp>
 #include <eg/engine/ProjectPaths.hpp>
 #include <eg/engine/SceneSerializer.hpp>
+
+#include "JsonText.hpp"
 
 #include <algorithm>
 #include <array>
@@ -525,67 +528,12 @@ std::filesystem::path UniqueChildPath(const std::filesystem::path& directory,
 bool WriteTextFileAtomically(const std::filesystem::path& target, const std::string& contents,
                              std::string* error, const char* description)
 {
-    std::error_code ec;
-    const std::filesystem::path parent = target.parent_path();
-    if (!parent.empty() && !std::filesystem::exists(parent, ec)) {
-        ec.clear();
-        std::filesystem::create_directories(parent, ec);
-        if (ec) {
-            SetError(error, std::string("Could not create folder ") + PathToUtf8(parent) + ": " +
-                                ec.message());
-            return false;
-        }
-    }
-
-    std::filesystem::path temporary = target;
-    temporary += ".tmp";
-    {
-        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-        if (!stream) {
-            SetError(error, std::string("Could not open temporary ") + description +
-                                " file for writing: " + PathToUtf8(temporary));
-            return false;
-        }
-        stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-        stream.flush();
-        if (!stream) {
-            stream.close();
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            SetError(error, std::string("Failed to write ") + description +
-                                " file: " + PathToUtf8(temporary));
-            return false;
-        }
-    }
-
-    std::filesystem::path backup = target;
-    backup += ".bak";
-    bool haveBackup = false;
-    if (std::filesystem::exists(target, ec)) {
-        ec.clear();
-        std::error_code ignored;
-        std::filesystem::remove(backup, ignored);
-        std::filesystem::rename(target, backup, ec);
-        if (ec) {
-            std::filesystem::remove(temporary, ignored);
-            SetError(error, std::string("Could not set aside the previous ") + description +
-                                " file " + PathToUtf8(target) + ": " + ec.message());
-            return false;
-        }
-        haveBackup = true;
-    }
-
-    std::filesystem::rename(temporary, target, ec);
-    if (ec) {
-        std::error_code ignored;
-        if (haveBackup)
-            std::filesystem::rename(backup, target, ignored);
-        std::filesystem::remove(temporary, ignored);
-        SetError(error, std::string("Could not replace ") + description + " file " +
-                            PathToUtf8(target) + ": " + ec.message());
+    std::string writeError;
+    if (!WriteFileDurably(target, contents, true, &writeError)) {
+        SetError(error, std::string("Could not write ") + description + " file " +
+                            PathToUtf8(target) + ": " + writeError);
         return false;
     }
-
     if (error != nullptr) error->clear();
     return true;
 }
@@ -1016,69 +964,28 @@ bool SaveProject(const Project& project, std::string* error)
         return false;
 
     const std::filesystem::path target = project.manifestPath;
-    std::error_code fileError;
-    const std::filesystem::path parent = target.parent_path();
-    if (!parent.empty() && !std::filesystem::exists(parent, fileError)) {
-        fileError.clear();
-        std::filesystem::create_directories(parent, fileError);
-        if (fileError) {
-            SetError(error, "Could not create the project folder " + PathToUtf8(parent) +
-                                ": " + fileError.message());
-            return false;
+    // A corrupt existing manifest must never replace a good .bak, so the
+    // backup is only refreshed when the current file still parses.
+    bool keepBackup = true;
+    std::error_code existsError;
+    if (std::filesystem::exists(target, existsError)) {
+        keepBackup = false;
+        std::ifstream existing(target, std::ios::binary);
+        if (existing) {
+            const std::string existingDocument((std::istreambuf_iterator<char>(existing)),
+                                               std::istreambuf_iterator<char>());
+            json::JsonValue parsed;
+            std::string parseError;
+            keepBackup = json::JsonParser(existingDocument).Parse(parsed, parseError);
         }
     }
 
-    std::filesystem::path temporary = target;
-    temporary += ".tmp";
-    {
-        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
-        if (!stream) {
-            SetError(error, "Could not open the temporary manifest file for writing: " +
-                                PathToUtf8(temporary));
-            return false;
-        }
-        stream.write(document.data(), static_cast<std::streamsize>(document.size()));
-        stream.flush();
-        if (!stream) {
-            stream.close();
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            SetError(error, "Failed to write the manifest file: " + PathToUtf8(temporary));
-            return false;
-        }
-    }
-
-    // Keep the previous manifest as .bak, then move the new file into place.
-    // Both renames target a name that does not exist yet, which keeps the
-    // replace step portable without platform-specific APIs.
-    std::filesystem::path backup = target;
-    backup += ".bak";
-    bool haveBackup = false;
-    if (std::filesystem::exists(target, fileError)) {
-        fileError.clear();
-        std::error_code ignored;
-        std::filesystem::remove(backup, ignored);
-        std::filesystem::rename(target, backup, fileError);
-        if (fileError) {
-            std::filesystem::remove(temporary, ignored);
-            SetError(error, "Could not set aside the previous manifest " + PathToUtf8(target) +
-                                ": " + fileError.message());
-            return false;
-        }
-        haveBackup = true;
-    }
-
-    std::filesystem::rename(temporary, target, fileError);
-    if (fileError) {
-        std::error_code ignored;
-        if (haveBackup)
-            std::filesystem::rename(backup, target, ignored);
-        std::filesystem::remove(temporary, ignored);
-        SetError(error, "Could not replace the manifest file " + PathToUtf8(target) + ": " +
-                            fileError.message());
+    std::string writeError;
+    if (!WriteFileDurably(target, document, keepBackup, &writeError)) {
+        SetError(error, "Could not save the manifest file " + PathToUtf8(target) + ": " +
+                            writeError);
         return false;
     }
-
     if (error != nullptr) error->clear();
     return true;
 }
@@ -1141,6 +1048,49 @@ bool LoadProject(const std::filesystem::path& manifestPath, Project& project, st
     }
     project = std::move(loaded);
     if (error != nullptr) error->clear();
+    return true;
+}
+
+bool LoadProjectWithRecovery(const std::filesystem::path& manifestPath, Project& project,
+                             bool& usedBackup, std::string* error)
+{
+    usedBackup = false;
+    if (LoadProject(manifestPath, project, error))
+        return true;
+
+    // The backup only covers a manifest that is missing, empty or not JSON
+    // at all. A readable document (including a newer-version one) keeps its
+    // original failure instead of silently opening older data.
+    const auto needsRecovery = [&]() {
+        std::error_code sizeError;
+        const std::uintmax_t fileSize = std::filesystem::file_size(manifestPath, sizeError);
+        if (sizeError || fileSize == 0)
+            return true;
+        if (fileSize > kMaximumProjectDocumentBytes)
+            return false;
+        std::ifstream stream(manifestPath, std::ios::binary);
+        if (!stream)
+            return true;
+        const std::string document((std::istreambuf_iterator<char>(stream)),
+                                   std::istreambuf_iterator<char>());
+        json::JsonValue parsed;
+        std::string parseError;
+        return !json::JsonParser(document).Parse(parsed, parseError);
+    };
+    if (!needsRecovery())
+        return false;
+
+    std::filesystem::path backupPath = manifestPath;
+    backupPath += ".bak";
+    Project recovered;
+    std::string backupError;
+    if (!LoadProject(backupPath, recovered, &backupError))
+        return false;
+    recovered.manifestPath = manifestPath;
+    project = std::move(recovered);
+    usedBackup = true;
+    if (error != nullptr)
+        error->clear();
     return true;
 }
 

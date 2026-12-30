@@ -98,6 +98,7 @@ private:
     CameraSettings m_settings{};
     Vec3 m_position{0.0F, 1.5F, 6.0F};
     Vec3 m_pivot{0.0F, 0.0F, 0.0F};
+    // Smoothed fly velocity in camera space (forward, right, world up).
     Vec3 m_velocity{};
     float m_yaw = 0.0F;
     float m_pitch = -0.22F;

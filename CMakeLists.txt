@@ -3,6 +3,8 @@ cmake_minimum_required(VERSION 3.24)
 project(EGEngine VERSION 0.1.2 LANGUAGES CXX)
 enable_language(C)
 
+find_package(Threads REQUIRED)
+
 if(NOT WIN32)
     message(STATUS "EG Engine: building the Linux editor (Vulkan in progress, null renderer today), the portable engine, editor panels and tests.")
 endif()
@@ -94,6 +96,9 @@ add_library(eg_engine_core
     src/engine/SceneRuntime.cpp
     src/engine/SceneReferences.cpp
     src/engine/AssetPreloader.cpp
+    src/engine/AssetCopy.cpp
+    src/engine/AtomicFile.cpp
+    src/engine/Recovery.cpp
 )
 target_include_directories(eg_engine_core PUBLIC include)
 eg_engine_enable_strict_warnings(eg_engine_core)
@@ -186,6 +191,18 @@ if(BUILD_TESTING)
     target_include_directories(eg_engine_event_hierarchy_tests PRIVATE include)
     eg_engine_enable_strict_warnings(eg_engine_event_hierarchy_tests)
     add_test(NAME eg_engine_event_hierarchy_tests COMMAND eg_engine_event_hierarchy_tests)
+
+    add_executable(eg_engine_robustness_tests
+        tests/RobustnessTests.cpp
+        src/editor/EditorHistory.cpp
+        src/editor/ModelCache.cpp
+    )
+    target_link_libraries(eg_engine_robustness_tests PRIVATE eg_engine_core eg_null_renderer Threads::Threads)
+    target_include_directories(eg_engine_robustness_tests PRIVATE include)
+    target_compile_definitions(eg_engine_robustness_tests PRIVATE
+        EG_ENGINE_TEST_DATA_DIR="${EG_ENGINE_TEST_DATA_DIR}")
+    eg_engine_enable_strict_warnings(eg_engine_robustness_tests)
+    add_test(NAME eg_engine_robustness_tests COMMAND eg_engine_robustness_tests)
 endif()
 
 include(FetchContent)
@@ -362,6 +379,10 @@ add_library(eg_editor_panels STATIC
     src/editor/EditorCamera.cpp
     src/editor/EditorHistory.cpp
     src/editor/EditorPanels.cpp
+    src/editor/EditorPanelsInternal.cpp
+    src/editor/EditorPanelsModels.cpp
+    src/editor/EditorPanelsProject.cpp
+    src/editor/EditorPanelsViewport.cpp
     src/editor/EventInputMap.cpp
     src/editor/EventIcons.cpp
     src/editor/EventPickerDialog.cpp
@@ -374,7 +395,7 @@ add_library(eg_editor_panels STATIC
 target_include_directories(eg_editor_panels PUBLIC include)
 target_compile_definitions(eg_editor_panels PRIVATE
     EG_ENGINE_BUILD_COMMIT="${EG_ENGINE_BUILD_COMMIT}")
-target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath)
+target_link_libraries(eg_editor_panels PUBLIC eg_engine_core eg_imgui imguizmo DirectXMath Threads::Threads)
 eg_engine_enable_strict_warnings(eg_editor_panels)
 
 # Fetch Diligent after ImGui/GLFW: DiligentTools' ImGui integration links them.

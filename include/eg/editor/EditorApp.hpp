@@ -34,6 +34,10 @@ public:
     // Finalizes the ImGui frame and presents through the renderer.
     void EndFrame(eg::render::IRenderer& renderer, IUiBackend* uiBackend);
     void ProcessPendingActions(std::uintptr_t ownerWindow, eg::render::IRenderer& renderer);
+    // Asks before closing (unsaved-changes prompt); the host stops once
+    // CloseApproved reports the user confirmed.
+    void RequestClose();
+    bool CloseApproved() const;
 
     eg::Scene& Scene() { return m_scene; }
     EditorPanels& Panels() { return m_panels; }
