@@ -451,6 +451,256 @@ EG-engine/
 ├── assets/         icons and shaders
 ├── compat/         portable shims (sal.h for DirectXMath outside Windows)
 ├── docs/           manual test checklists
+├── resources/      We project
+  and saved in the new format), and loose scene files can be converted to
+  a project with the engine's conversion helper. Scene format v21 is
+  current; v1-v20 scene documents inside old projects load and are
+  upgraded on the next save.
+- **Play / Pause / Stop** runs a copy of the scene at a fixed 60 Hz, so Stop
+  puts the edit scene back.
+- **Event Sheets** add per-scene visual logic that runs in Play mode; see
+  [Event Sheets](#event-sheets).
+
+---
+
+## Event Sheets
+
+Per-scene visual logic, saved inside the scene document and run in Play mode.
+An **event** is a set of conditions and a list of actions that run in order.
+
+- Nested sub-events (up to 8 levels) and And / Or / Not condition groups.
+- Keyboard, mouse, transform, collision, material, light, cursor and scene
+  switching rows.
+- Numeric and text expressions, validated as you type.
+- Multi-select, copy/paste and drag and drop between events and scenes.
+
+**[Read the full Event Sheets guide](docs/event-sheets.md)**: every row,
+expression variables, mouse and cursor control, and math safety rules.
+
+---
+
+## Controls
+
+### Camera
+
+| Input | Action |
+| --- | --- |
+| Right mouse + `W` `A` `S` `D` | Fly |
+| Right mouse + `Q` / `E` | Down / up |
+| `Shift` / `Ctrl` or `Alt` while flying | Faster / slower |
+| Scroll while flying | Change fly speed |
+| `Alt` + left mouse | Orbit |
+| Middle mouse | Pan |
+| Scroll | Zoom |
+| `F` or double-click in the object list | Focus selected object |
+| `P` | Perspective / orthographic |
+
+> [!NOTE]
+> Horizontal mouse-look is inverted by default. You can change that in
+> Camera Settings. While flying, the cursor is captured and the camera reads
+> raw mouse movement; `Alt` releases it.
+
+### Editing
+
+| Input | Action |
+| --- | --- |
+| `Q` `W` `E` `R` `T` | Hand, Move, Rotate, Scale, Universal (when not flying) |
+| `L` | Local / Global space |
+| `U` | Pivot / Center |
+| `Ctrl` + `Z` | Undo |
+| `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo |
+| `Ctrl` + `D` | Duplicate |
+| `Delete` | Delete |
+| `Ctrl` + `S` | Save project |
+| `Ctrl` + `Shift` + `S` | Save As (project copy) |
+| `Ctrl` + `O` | Open project |
+| `Ctrl` + `N` | New project |
+
+### Adding things
+
+- **Objects:** right-click the object list.
+- **Library masters:** drag them from the Library tab into the viewport or
+  the object list.
+- **Lights:** use the **Add Light** toolbar button.
+
+> [!NOTE]
+> Directional lights can be moved and rotated, but not scaled. While one is
+> selected, Scale and Universal are unavailable and `R`/`T` fall back to
+> Move.
+
+---
+
+## Build instructions
+
+**Requirements:** 64-bit Windows with a Direct3D 11 capable GPU, or 64-bit
+Linux with a Vulkan capable GPU. Release builds do not need AVX2. Building
+from source needs [CMake](https://cmake.org/) 3.24+ and Git; the first
+configure downloads the dependencies, so you need an internet connection.
+
+### Option 1: download a CI build (easiest)
+
+1. Open the
+   [build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-windows.yml)
+   (you have to be signed in to GitHub to download artifacts).
+2. Pick the latest successful run on `main`.
+3. Download `EGEngine-windows-x64-Release` and unzip it.
+4. Run `EGEngine.exe`.
+
+On Linux the artifact is `EGEngine-linux-x64-Release.tar.gz` from the
+[Linux build runs](https://github.com/Boy1developer/EG-engine/actions/workflows/build-linux.yml):
+extract it and run `./EGEngine` (Vulkan driver required).
+
+> [!WARNING]
+> These are development builds, not releases, and GitHub deletes them after
+> 14 days.
+
+### Option 2: Visual Studio 2022 (what CI uses)
+
+```powershell
+git clone https://github.com/Boy1developer/EG-engine.git
+cd EG-engine
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\EGEngine.exe
+```
+
+### Option 3: Zig + Ninja (no Visual Studio)
+
+Needs Python available as `python`.
+
+```powershell
+python -m pip install --user ziglang ninja
+.\scripts\build.ps1
+```
+
+The output goes to `%TEMP%\eg_engine_build`. Set `EG_ENGINE_BUILD_DIR`
+before running the script if you want a different folder.
+
+### Linux
+
+The editor runs on Linux through Vulkan (the only graphics backend there);
+Windows keeps Direct3D 11/12. Install the build dependencies first (Ubuntu):
+
+```bash
+sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+    libxi-dev libxcb1-dev libx11-xcb-dev libvulkan-dev vulkan-tools \
+    mesa-vulkan-drivers libgtk-3-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/EGEngine
+```
+
+GTK 3 is optional: without it the editor still builds, but the file dialogs
+do nothing. The startup log is written to
+`$XDG_STATE_HOME/EGEngine/startup.log` (default
+`~/.local/state/EGEngine/startup.log`), and per-user settings live in
+`$XDG_CONFIG_HOME/EGEngine` (default `~/.config/EGEngine`).
+
+### Picking a renderer
+
+On Windows the startup picker, the `--renderer` flag, and the
+`EG_ENGINE_RENDERER_BACKEND` environment variable all select which Diligent
+backend to use (Direct3D 11 or Direct3D 12 underneath); every rendering path
+goes through Diligent. On Linux there is no picker: Vulkan is the only
+graphics backend, and `--renderer=null` exists for GPU-less CI.
+
+| Backend | Platform | Status |
+| --- | --- | --- |
+| **Direct3D 11** | Windows | Default, and the safe choice |
+| **Direct3D 12** | Windows | Builds in CI, but has not had a full manual test pass yet |
+| **Vulkan** | Linux | Default (and only) backend on Linux |
+| **Null** | Any | Headless runs and CI; draws nothing |
+
+```powershell
+.\EGEngine.exe --renderer=d3d12
+# or
+$env:EG_ENGINE_RENDERER_BACKEND = 'D3D12'
+# or
+.\EGEngine.exe --renderer=d3d11
+```
+
+```bash
+./EGEngine --renderer=vulkan   # Linux default
+./EGEngine --renderer=null --smoke-test=60
+```
+
+### Troubleshooting
+
+If the editor will not start, it shows which initialization step failed and
+writes a log: `%TEMP%\EGEngine-startup.log` on Windows and
+`~/.local/state/EGEngine/startup.log` on Linux. Attach that file if you
+[open an issue](https://github.com/Boy1developer/EG-engine/issues). The
+window title shows the build commit (for example `EG Engine [a2a0852]`), so
+you can tell exactly which artifact is running.
+
+---
+
+## Running the tests
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+```
+
+CI runs the tests on every push to `main` and every pull request, on Windows
+and Linux. A separate Linux job runs some of them under
+UndefinedBehaviorSanitizer.
+
+| Binary | Covers |
+| --- | --- |
+| Smoke tests | Scene serialization (including light round trips), hierarchy, templates, undo/redo, camera input guards, image loading, light and shadow math, DirectXMath matrices |
+| Renderer guard | Renderer backend naming |
+| Platform tests | GLFW window/input layer: window creation, native handles, clipboard, cursor modes, backend availability |
+| Vulkan tests *(Linux)* | Real Diligent Vulkan device and swap chain, scene rendering with shadows, offscreen render targets and resize, shadow pixel probe |
+| Event tests | Event sheet data model (sub-event hierarchy and subtree operations, Others conditions including nested And/Or/Not, trigger once, number/string comparisons, basic scene conditions, the scene stack and asset preloading), expressions, object metrics, keyboard and mouse input latching, compiled runtime (zero allocations per tick, parent gating), material control (conditions, clamped writes, reset, tweens, texture swaps, 600-tick soak), mouse picking, cursor lock policy, sheet history and dirty detection, event clipboard (copy/paste/duplicate, hostile input), drop math |
+| Material property tests | PBR registry, allocation-free binding keys, binding LRU |
+| Angle tests | Shared rotation math: wrapping, Euler extraction, look-at, azimuth, elevation |
+| Math safety tests | Strict numeric kernel, value-range analysis, invalid-condition and invalid-write semantics, fuzz and soak pass |
+
+<details>
+<summary><strong>Verifying visual or runtime fixes</strong></summary>
+
+<br>
+
+A green CI build is not the same as a working editor, so visual and runtime
+fixes are verified interactively before they are called done:
+
+1. Download the Release CI artifact for the exact commit under test (see
+   [Build instructions](#build-instructions)) and extract the full folder
+   (executable plus `assets`), not just `EGEngine.exe`.
+2. Reproduce the problem in a small controlled scene with known object
+   transforms and settings, and capture the editor viewport.
+3. Compute what should happen independently (for example, project the scene
+   through the light/shadow math) and compare it with what the GPU shows. If
+   the math predicts one thing and the screen shows another, the bug is in
+   GPU data or binding, not in the math.
+4. Measure the result numerically (sample pixel colors at named points: lit
+   surface, caster, shadow) against baselines with the feature turned off,
+   instead of judging a screenshot by eye alone.
+5. Check the wiring before tuning parameters: committed shader-resource
+   bindings, bound samplers, input-layout strides matching the vertex
+   format, and the pipeline state for the pass being drawn.
+6. After the fix, repeat the same reproduction scenes on a fresh CI artifact
+   for the fix commit. Only then is the fix considered verified.
+
+</details>
+
+---
+
+## Project layout
+
+```text
+EG-engine/
+├── include/eg/     public headers (engine, editor, platform, render)
+├── src/
+│   ├── engine/     scene, lights, projects, serialization, FBX/image loading
+│   ├── editor/     camera, history, panels, viewport, platform hosts
+│   ├── platform/   window/input layer (GLFW) and UI platform backends
+│   └── render/     renderer (viewport drawn through Diligent Engine)
+├── assets/         icons and shaders
+├── compat/         portable shims (sal.h for DirectXMath outside Windows)
+├── docs/           manual test checklists
 ├── resources/      Windows icon resource template
 ├── scripts/        local build helper
 ├── tests/          smoke, platform, Vulkan and engine tests
